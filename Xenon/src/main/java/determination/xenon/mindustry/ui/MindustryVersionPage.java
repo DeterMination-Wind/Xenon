@@ -80,8 +80,10 @@ public final class MindustryVersionPage extends DecoratorAnimatedPage implements
     private final Path dataDir;
 
     /// Data directory the next launch will actually write to; differs from
-    /// {@link #dataDir} when a save archive runtime is selected.
-    private final Path launchDataDir;
+    /// {@link #dataDir} when a save archive runtime is selected. Recomputed
+    /// when the launch target changes so the tabs never keep auditing the
+    /// previous directory.
+    private Path launchDataDir;
     private final Runnable modPaneRefreshListener = this::refreshModPaneAfterProcessExit;
 
     /// Creates the management page for one instance.
@@ -104,7 +106,8 @@ public final class MindustryVersionPage extends DecoratorAnimatedPage implements
         // archive selected the game reads mods and settings from the runtime
         // copy, so managing the base `.data` directory would be a silent no-op.
         modTab.setNodeSupplier(() -> new MindustryModListPane(launchDataDir, version, versionRoot));
-        saveTab.setNodeSupplier(() -> new MindustrySaveListPane(repo, version, versionRoot));
+        saveTab.setNodeSupplier(() -> new MindustrySaveListPane(repo, version, versionRoot,
+                this::onLaunchTargetChanged));
         schematicTab.setNodeSupplier(() -> new MindustrySchematicListPane(dataDir));
         crashTab.setNodeSupplier(() -> new MindustryCrashListPane(launchDataDir, versionRoot, version.getVariant()));
         // The health report audits the same directory the next launch reads:
@@ -187,6 +190,34 @@ public final class MindustryVersionPage extends DecoratorAnimatedPage implements
     private void refreshModPaneAfterProcessExit() {
         if (modTab.isInitialized()) {
             modTab.getNode().refreshFromDisk();
+        }
+    }
+
+    /// Rebuilds every tab that depends on the effective launch data directory.
+    ///
+    /// Selecting or clearing a save archive changes where the game reads mods
+    /// and `settings.bin` from. Without this callback the already-created tab
+    /// nodes kept pointing at the old directory and silently edited/audited
+    /// the wrong files until the instance page was reopened.
+    private void onLaunchTargetChanged() {
+        launchDataDir = MindustryLaunchSaveService.resolveLaunchDataDir(
+                versionRoot, dataDir, version.getLaunchSaveFile());
+        invalidateTabNode(modTab);
+        invalidateTabNode(crashTab);
+        invalidateTabNode(healthTab);
+        invalidateTabNode(settingsTab);
+        invalidateTabNode(devTab);
+    }
+
+    /// Drops a tab's cached node so its supplier rebuilds it on next selection.
+    ///
+    /// The currently displayed tab is left alone: rebuilding a node that the
+    /// transition pane is showing would detach the live control.
+    ///
+    /// @param target tab whose node should be rebuilt
+    private void invalidateTabNode(TabHeader.Tab<?> target) {
+        if (target.isInitialized() && target != tab.getSelectionModel().getSelectedItem()) {
+            target.setNode(null);
         }
     }
 

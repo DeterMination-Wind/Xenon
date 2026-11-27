@@ -32,10 +32,12 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.zip.InflaterInputStream;
 
 /**
@@ -97,6 +99,15 @@ public final class MindustrySettingsBin {
     private static final byte TYPE_FLOAT = 3;
     private static final byte TYPE_STRING = 4;
     private static final byte TYPE_BYTES = 5;
+
+    /// How many times one write/rename cycle is retried before the caller sees
+    /// the failure. Windows antivirus scanners and the game itself hold short
+    /// read handles on `settings.bin`, which makes a single rename fail with
+    /// "access denied" for a few milliseconds.
+    private static final int WRITE_ATTEMPTS = 3;
+
+    /// Backoff before retry number {@code n} is {@code n * RETRY_DELAY_MILLIS}.
+    private static final long RETRY_DELAY_MILLIS = 10L;
 
     private MindustrySettingsBin() {}
 
@@ -452,8 +463,50 @@ public final class MindustrySettingsBin {
                 && (second == 0x01 || second == 0x5e || second == 0x9c || second == 0xda);
     }
 
+    /// Writes one entry set and proves the result by reading it back.
+    ///
+    /// <p>A single {@code ATOMIC_MOVE} is not enough on Windows: a game or
+    /// scanner holding a read handle makes the rename fail, and the previous
+    /// fallback replaced the file non-atomically on the first failure. This
+    /// method retries the whole write/rename cycle, then parses the file it
+    /// just produced and compares it with the requested entries, so a torn or
+    /// partially flushed file is reported instead of silently accepted.</p>
+    ///
+    /// <p>Verification compares by value (arrays included) and runs before
+    /// {@code settings_backup.bin} is refreshed, so a failed write never
+    /// mirrors itself into Mindustry's recovery copy.</p>
+    ///
+    /// @param file    destination file
+    /// @param entries complete entry set to persist
+    /// @throws IOException when every attempt failed or the written file does
+    ///     not parse back to {@code entries}
     private static void writeAtomically(Path file, Map<String, Object> entries) throws IOException {
-        Path tmp = file.resolveSibling(file.getFileName() + ".xenon-tmp");
+        @Nullable IOException lastFailure = null;
+        for (int attempt = 1; attempt <= WRITE_ATTEMPTS; attempt++) {
+            try {
+                writeOnce(file, entries);
+                verifyWritten(file, entries);
+                return;
+            } catch (IOException ex) {
+                lastFailure = ex;
+                deleteQuietly(temporaryFile(file));
+                if (attempt < WRITE_ATTEMPTS) {
+                    sleepBeforeRetry(attempt);
+                }
+            }
+        }
+        throw new IOException("Cannot write " + file.getFileName() + " after "
+                + WRITE_ATTEMPTS + " attempt(s): "
+                + (lastFailure == null ? "unknown error" : lastFailure.getMessage()), lastFailure);
+    }
+
+    /// One write attempt: stage the bytes next to the target, then rename.
+    ///
+    /// @param file    destination file
+    /// @param entries complete entry set to persist
+    /// @throws IOException when staging or naming the file failed
+    private static void writeOnce(Path file, Map<String, Object> entries) throws IOException {
+        Path tmp = temporaryFile(file);
         try (DataOutputStream out = new DataOutputStream(
                 new BufferedOutputStream(Files.newOutputStream(tmp,
                         StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
@@ -483,14 +536,105 @@ public final class MindustrySettingsBin {
                 }
             }
         }
+        moveWithRetry(tmp, file);
+    }
+
+    /// Renames the staged file over the target, retrying short-lived refusals.
+    ///
+    /// @param tmp  staged file
+    /// @param file destination
+    /// @throws IOException when both the atomic and the plain move kept failing
+    private static void moveWithRetry(Path tmp, Path file) throws IOException {
+        @Nullable IOException lastFailure = null;
+        for (int attempt = 1; attempt <= WRITE_ATTEMPTS; attempt++) {
+            try {
+                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE);
+                return;
+            } catch (IOException atomicFailed) {
+                lastFailure = atomicFailed;
+            }
+            try {
+                // Some filesystems reject ATOMIC_MOVE — fall back to a plain
+                // replace. Both writes hit disk; the read-back check below is
+                // what turns a torn file into a reported failure.
+                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+                return;
+            } catch (IOException plainFailed) {
+                lastFailure = plainFailed;
+            }
+            if (attempt < WRITE_ATTEMPTS) {
+                sleepBeforeRetry(attempt);
+            }
+        }
+        throw lastFailure == null
+                ? new IOException("Cannot replace " + file.getFileName())
+                : lastFailure;
+    }
+
+    /// Confirms the file on disk parses back to exactly {@code entries}.
+    ///
+    /// @param file    written file
+    /// @param entries expected entry set
+    /// @throws IOException when the file is unreadable or differs
+    private static void verifyWritten(Path file, Map<String, Object> entries) throws IOException {
+        if (entries.isEmpty()) {
+            // An empty settings file is not valid for Mindustry; leave the
+            // historical behavior alone instead of failing the write.
+            return;
+        }
+        LinkedHashMap<String, Object> written = readFileOrThrow(file);
+        if (!sameEntries(entries, written)) {
+            throw new IOException("settings.bin read-back mismatch after write: expected "
+                    + entries.size() + " value(s), read " + written.size());
+        }
+    }
+
+    /// Compares two entry maps by value, treating {@code byte[]} as content.
+    ///
+    /// @param expected requested entries
+    /// @param actual   entries parsed back from disk
+    /// @return whether every key and value matches
+    private static boolean sameEntries(Map<String, Object> expected, Map<String, Object> actual) {
+        if (!expected.keySet().equals(actual.keySet())) {
+            return false;
+        }
+        for (Map.Entry<String, Object> entry : expected.entrySet()) {
+            Object a = entry.getValue();
+            Object b = actual.get(entry.getKey());
+            if (a instanceof byte[] left && b instanceof byte[] right) {
+                if (!Arrays.equals(left, right)) {
+                    return false;
+                }
+            } else if (!Objects.equals(a, b)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// Staged file used by one write attempt; always the same name so a
+    /// crash can never leave more than one leftover behind.
+    ///
+    /// @param file destination file
+    /// @return sibling temporary path
+    private static Path temporaryFile(Path file) {
+        return file.resolveSibling(file.getFileName() + ".xenon-tmp");
+    }
+
+    private static void deleteQuietly(Path file) {
         try {
-            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE);
-        } catch (IOException atomicFailed) {
-            // Some filesystems reject ATOMIC_MOVE — fall back to a plain
-            // replace. Both writes will hit disk; worst case is a torn
-            // primary that Mindustry recovers from settings_backup.bin.
-            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+            Files.deleteIfExists(file);
+        } catch (IOException ignored) {
+            // The next attempt truncates the same name anyway.
+        }
+    }
+
+    private static void sleepBeforeRetry(int attempt) {
+        try {
+            Thread.sleep(RETRY_DELAY_MILLIS * attempt);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
         }
     }
 }

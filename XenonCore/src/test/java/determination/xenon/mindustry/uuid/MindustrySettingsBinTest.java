@@ -204,6 +204,47 @@ public final class MindustrySettingsBinTest {
         assertEquals(2, values.get("count"));
     }
 
+    /// Every supported value type survives a verified write and reads back.
+    @Test
+    public void writeRoundTripsEveryValueType(@TempDir Path tempDir) throws IOException {
+        LinkedHashMap<String, Object> values = new LinkedHashMap<>();
+        values.put("flag", Boolean.TRUE);
+        values.put("count", 7);
+        values.put("total", 9_000_000_000L);
+        values.put("speed", 1.5f);
+        values.put("name", "Xenon");
+        values.put("blob", new byte[]{1, 2, 3, -4});
+
+        MindustrySettingsBin.putValuesOrThrow(tempDir, values);
+
+        LinkedHashMap<String, Object> read = MindustrySettingsBin.read(tempDir).values();
+        assertEquals(Boolean.TRUE, read.get("flag"));
+        assertEquals(7, read.get("count"));
+        assertEquals(9_000_000_000L, read.get("total"));
+        assertEquals(1.5f, read.get("speed"));
+        assertEquals("Xenon", read.get("name"));
+        assertArrayEquals(new byte[]{1, 2, 3, -4}, (byte[]) read.get("blob"));
+    }
+
+    /// A successful write leaves no staging file behind.
+    @Test
+    public void writeLeavesNoTemporaryFile(@TempDir Path tempDir) throws IOException {
+        MindustrySettingsBin.putValuesOrThrow(tempDir, Map.of("name", "Xenon"));
+
+        assertFalse(Files.exists(tempDir.resolve(
+                MindustrySettingsBin.FILE_NAME + ".xenon-tmp")));
+    }
+
+    /// A value type Arc cannot store is reported instead of written.
+    @Test
+    public void rejectsUnsupportedValueType(@TempDir Path tempDir) {
+        LinkedHashMap<String, Object> values = new LinkedHashMap<>();
+        values.put("bad", new Object());
+
+        assertThrows(IOException.class,
+                () -> MindustrySettingsBin.putValuesOrThrow(tempDir, values));
+    }
+
     private static void writeSettings(Path dataDir,
                                       boolean compressed,
                                       Map<String, Object> values) throws IOException {

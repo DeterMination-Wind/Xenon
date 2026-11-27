@@ -110,12 +110,12 @@ public final class MindustryClientRuntimeRegistry {
         try {
             handle.start();
         } catch (IOException ex) {
-            emit(listener, new LaunchFailed(id, ex));
+            emit(listener, new LaunchFailed(id, ex, false));
             throw ex;
         } catch (RuntimeException ex) {
             // Emitted before propagating so a relaunch after a windowless
             // process termination can close its still-open playtime session.
-            emit(listener, new LaunchFailed(id, ex));
+            emit(listener, new LaunchFailed(id, ex, false));
             throw ex;
         }
         handles.put(id, handle);
@@ -155,7 +155,7 @@ public final class MindustryClientRuntimeRegistry {
         } catch (IOException | RuntimeException ex) {
             // Unchecked launcher errors must reach the listener too, so a
             // still-open playtime session can be closed instead of leaking.
-            emit(handle.listener, new LaunchFailed(handle.id, ex));
+            emit(handle.listener, new LaunchFailed(handle.id, ex, true));
             return true;
         }
         handles.put(handle.id, replacement);
@@ -187,7 +187,8 @@ public final class MindustryClientRuntimeRegistry {
 
     /// Events emitted by client runtime handles.
     public sealed interface ClientEvent
-            permits Started, AlreadyRunning, Exited, LaunchFailed, WindowlessProcessTerminated {
+            permits Started, AlreadyRunning, Exited, LaunchFailed, WindowlessProcessTerminated,
+            NoVisibleWindow {
     }
 
     /// Emitted after a new process has been spawned.
@@ -220,7 +221,26 @@ public final class MindustryClientRuntimeRegistry {
     }
 
     /// Emitted when process creation itself failed.
-    public record LaunchFailed(String id, Throwable error) implements ClientEvent {
+    ///
+    /// @param id          instance id
+    /// @param error       failure raised by the launcher
+    /// @param replacement whether this launch was the automatic replacement of
+    ///                    a mod-reload exit; such a failure leaves the game
+    ///                    gone without any caller left to report it
+    public record LaunchFailed(String id, Throwable error, boolean replacement) implements ClientEvent {
+    }
+
+    /// Emitted once when a started process is still running but never showed
+    /// a game window within [STARTUP_WINDOW_TIMEOUT].
+    ///
+    /// <p>The process is not killed: a slow first start on a cold cache can
+    /// take longer than the timeout, and the user may still want to wait. The
+    /// event exists so the UI can say something instead of looking like the
+    /// launch did nothing at all.</p>
+    public record NoVisibleWindow(String id, long pid,
+                                  @Unmodifiable List<String> recentLines,
+                                  Path dataDir,
+                                  @Nullable Path launchLogFile) implements ClientEvent {
     }
 
     /// Emitted when a process is killed because no game window remains visible.
@@ -245,6 +265,7 @@ public final class MindustryClientRuntimeRegistry {
         private volatile @Nullable XenonLauncher.MindustryProcess process;
         private volatile boolean visibleWindowSeen;
         private volatile boolean staleTerminated;
+        private volatile boolean noWindowReported;
         private volatile @Nullable Instant firstMissingVisibleWindowAt;
         private volatile @Nullable ScheduledFuture<?> windowMonitor;
 
@@ -276,6 +297,18 @@ public final class MindustryClientRuntimeRegistry {
             XenonLauncher.MindustryProcess local = process;
             if (local != null) {
                 local.destroy();
+            }
+        }
+
+        /// Kills the process without the graceful shutdown path.
+        ///
+        /// Used when the UI offers to end a process that never produced a
+        /// window: there is no game state to save, and a graceful destroy can
+        /// hang on a JVM that never reached its main loop.
+        public void forceDestroy() {
+            XenonLauncher.MindustryProcess local = process;
+            if (local != null) {
+                local.destroyForcibly();
             }
         }
 
@@ -359,6 +392,13 @@ public final class MindustryClientRuntimeRegistry {
             }
 
             if (!visibleWindowSeen) {
+                if (!noWindowReported
+                        && Duration.between(startedAt, Instant.now())
+                        .compareTo(STARTUP_WINDOW_TIMEOUT) >= 0) {
+                    noWindowReported = true;
+                    emit(listener, new NoVisibleWindow(id, pid, recentLines(),
+                            options.getDataDir(), options.getLaunchLogFile()));
+                }
                 return;
             }
 

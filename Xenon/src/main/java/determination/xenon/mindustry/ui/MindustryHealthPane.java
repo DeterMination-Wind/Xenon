@@ -30,6 +30,7 @@ import determination.xenon.ui.FXUtils;
 import determination.xenon.ui.SVG;
 import determination.xenon.ui.construct.AdvancedListItem;
 import determination.xenon.ui.construct.MessageDialogPane;
+import determination.xenon.ui.construct.PageAware;
 import determination.xenon.util.DataSizeUnit;
 import determination.xenon.util.i18n.I18n;
 import determination.xenon.util.platform.SystemInfo;
@@ -59,7 +60,7 @@ import static determination.xenon.util.logging.Logger.LOG;
 /// disk access happens on the IO scheduler and is applied back on the JavaFX
 /// thread.
 @NotNullByDefault
-public final class MindustryHealthPane extends BorderPane {
+public final class MindustryHealthPane extends BorderPane implements PageAware {
 
     /// Instance descriptor whose build and Java requirements are reported.
     private final MindustryVersion version;
@@ -118,6 +119,24 @@ public final class MindustryHealthPane extends BorderPane {
         FXUtils.smoothScrolling(scroll);
         setCenter(scroll);
 
+        reload();
+    }
+
+    /// Whether the constructor's first audit is still the current snapshot.
+    private boolean firstShow = true;
+
+    /// Re-audits the instance when the tab becomes active.
+    ///
+    /// Mod enable flags, playtime and settings all change outside this pane
+    /// (the mod tab, the game itself), so the report has to be recomputed.
+    /// The constructor already ran the first audit, so the first activation
+    /// is skipped.
+    @Override
+    public void onPageShown() {
+        if (firstShow) {
+            firstShow = false;
+            return;
+        }
         reload();
     }
 

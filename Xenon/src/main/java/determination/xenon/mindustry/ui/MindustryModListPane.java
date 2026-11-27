@@ -30,6 +30,7 @@ import determination.xenon.ui.FXUtils;
 import determination.xenon.ui.SVG;
 import determination.xenon.ui.construct.AdvancedListItem;
 import determination.xenon.ui.construct.MessageDialogPane;
+import determination.xenon.ui.construct.PageAware;
 import javafx.application.Platform;
 import javafx.event.EventTarget;
 import javafx.geometry.Bounds;
@@ -72,7 +73,7 @@ import static determination.xenon.util.logging.Logger.LOG;
 /// Supports single-row actions, checkbox multi-selection (plain / Shift /
 /// Ctrl clicks), batch enable-disable-delete, and drag-and-drop import of
 /// files, folders and nested release bundles.
-public final class MindustryModListPane extends BorderPane {
+public final class MindustryModListPane extends BorderPane implements PageAware {
 
     /// Maximum directory recursion depth for drag-and-drop imports.
     private static final int DROP_DIRECTORY_DEPTH = 4;
@@ -201,6 +202,43 @@ public final class MindustryModListPane extends BorderPane {
     /** Refresh the list from the instance's {@code mods/} folder. */
     public void refreshFromDisk() {
         reload();
+    }
+
+    /// Whether the constructor's first scan is still the current snapshot.
+    private boolean firstShow = true;
+
+    /// Rescans on every tab activation.
+    ///
+    /// The tab keeps this node alive across switches, so without a rescan a
+    /// mod installed or deleted by the game (or another window) stayed
+    /// invisible until the whole instance page was reopened. The constructor
+    /// already ran the first scan, so the first activation is skipped.
+    @Override
+    public void onPageShown() {
+        if (firstShow) {
+            firstShow = false;
+            return;
+        }
+        reload();
+    }
+
+    /// Reports a single-file import without staying silent about replacements.
+    ///
+    /// @param summary outcome of one import run
+    private void showSingleInstallResult(InstallSummary summary) {
+        if (summary.imported == 0) {
+            Controllers.dialog(i18n("xenon.mindustry.modlist.install.nothing"),
+                    i18n("message.warning"), MessageDialogPane.MessageType.WARNING);
+            return;
+        }
+        if (summary.replacedNames.isEmpty()) {
+            Controllers.showToast(i18n("xenon.mindustry.modlist.install.summary", summary.imported));
+            return;
+        }
+        Controllers.dialog(
+                i18n("xenon.mindustry.modlist.install.summary", summary.imported)
+                        + replacedLine(summary),
+                i18n("message.success"), MessageDialogPane.MessageType.SUCCESS);
     }
 
     private void reload() {
@@ -601,6 +639,12 @@ public final class MindustryModListPane extends BorderPane {
     private void reportBatch(MindustryModManager.BatchResult result) {
         status.setText(i18n("xenon.mindustry.modlist.batch.done", result.applied().size()));
         if (result.failures().isEmpty()) {
+            if (result.applied().isEmpty()) {
+                // The selected files vanished between the scan and the click
+                // (another window, the game itself, an external delete).
+                // Saying "applied to 0 mods" alone looked like a silent failure.
+                Controllers.showToast(i18n("xenon.mindustry.modlist.batch.nothing"));
+            }
             return;
         }
         StringBuilder text = new StringBuilder(
@@ -692,6 +736,7 @@ public final class MindustryModListPane extends BorderPane {
                     if (!summary.failures.isEmpty()) {
                         showError(new IOException(String.join("\n", summary.failures)));
                     } else {
+                        showSingleInstallResult(summary);
                         showIssues(summary.issues);
                     }
                 });
@@ -793,6 +838,9 @@ public final class MindustryModListPane extends BorderPane {
                 MindustryModManager.InstallResult result = manager.install(archive);
                 summary.imported++;
                 summary.replaced += result.replacedFiles().size();
+                for (Path replaced : result.replacedFiles()) {
+                    summary.replacedNames.add(replaced.getFileName().toString());
+                }
             } catch (IOException | RuntimeException ex) {
                 LOG.warning("Failed to install mod " + archive, ex);
                 summary.failures.add(archive.getFileName() + ": " + messageOf(ex));
@@ -817,15 +865,18 @@ public final class MindustryModListPane extends BorderPane {
     private void showDropSummary(InstallSummary summary) {
         status.setText(i18n("xenon.mindustry.modlist.drop.summary",
                 summary.imported, summary.replaced, summary.failures.size()));
+        String replacedLine = replacedLine(summary);
         if (summary.failures.isEmpty()) {
             Controllers.dialog(
-                    i18n("xenon.mindustry.modlist.drop.summary", summary.imported, summary.replaced, 0),
+                    i18n("xenon.mindustry.modlist.drop.summary", summary.imported, summary.replaced, 0)
+                            + replacedLine,
                     i18n("message.success"), MessageDialogPane.MessageType.SUCCESS);
             return;
         }
         StringBuilder text = new StringBuilder(
                 i18n("xenon.mindustry.modlist.drop.summary",
                         summary.imported, summary.replaced, summary.failures.size()));
+        text.append(replacedLine);
         int shown = Math.min(summary.failures.size(), DROP_FAILURE_LINES);
         for (int i = 0; i < shown; i++) {
             text.append('\n').append("· ").append(summary.failures.get(i));
@@ -835,6 +886,31 @@ public final class MindustryModListPane extends BorderPane {
                     summary.failures.size() - shown));
         }
         Controllers.dialog(text.toString(), i18n("message.warning"), MessageDialogPane.MessageType.WARNING);
+    }
+
+    /// Renders the "replaced: a.jar, b.jar" line, or an empty string.
+    ///
+    /// <p>An install that silently replaces the previous version of the same
+    /// mod is the one case a user cannot see afterwards, so the names are
+    /// shown instead of only a count.</p>
+    ///
+    /// @param summary outcome of one import run
+    /// @return block to append to the summary dialog
+    private static String replacedLine(InstallSummary summary) {
+        if (summary.replacedNames.isEmpty()) {
+            return "";
+        }
+        StringBuilder names = new StringBuilder();
+        int shown = Math.min(summary.replacedNames.size(), DROP_FAILURE_LINES);
+        for (int i = 0; i < shown; i++) {
+            if (names.length() > 0) names.append(", ");
+            names.append(summary.replacedNames.get(i));
+            if (names.length() > 120) {
+                names.append(", ...");
+                break;
+            }
+        }
+        return "\n\n" + i18n("xenon.mindustry.modlist.install.replaced", names.toString());
     }
 
     /// Shows newly introduced compatibility issues, when this pane is attached
@@ -893,6 +969,8 @@ public final class MindustryModListPane extends BorderPane {
     private static final class InstallSummary {
         private int imported;
         private int replaced;
+        /// File names of the archives this run replaced; used in the ticket.
+        private final List<String> replacedNames = new ArrayList<>();
         private final List<String> failures = new ArrayList<>();
         private List<MindustryCompatibility.Issue> issues = List.of();
     }

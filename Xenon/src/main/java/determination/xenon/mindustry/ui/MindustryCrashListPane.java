@@ -32,6 +32,7 @@ import determination.xenon.ui.FXUtils;
 import determination.xenon.ui.SVG;
 import determination.xenon.ui.construct.AdvancedListItem;
 import determination.xenon.ui.construct.MessageDialogPane;
+import determination.xenon.ui.construct.PageAware;
 import determination.xenon.ui.construct.RipplerContainer;
 import determination.xenon.ui.construct.TwoLineListItem;
 import javafx.application.Platform;
@@ -67,7 +68,7 @@ import static determination.xenon.util.logging.Logger.LOG;
 
 /// Per-instance Mindustry crash report viewer.
 @NotNullByDefault
-public final class MindustryCrashListPane extends BorderPane {
+public final class MindustryCrashListPane extends BorderPane implements PageAware {
 
     /// Display format for crash report timestamps.
     private static final DateTimeFormatter STAMP =
@@ -156,6 +157,23 @@ public final class MindustryCrashListPane extends BorderPane {
             return;
         }
         FXUtils.openFile(log);
+    }
+
+    /// Whether the constructor's first scan is still the current snapshot.
+    private boolean firstShow = true;
+
+    /// Rescans crash reports when the tab becomes active.
+    ///
+    /// A crash written by the run the user just finished must be visible
+    /// without reopening the instance page. The constructor already ran the
+    /// first scan, so the first activation is skipped.
+    @Override
+    public void onPageShown() {
+        if (firstShow) {
+            firstShow = false;
+            return;
+        }
+        reload();
     }
 
     /// Reloads crash report metadata from disk on the IO scheduler.

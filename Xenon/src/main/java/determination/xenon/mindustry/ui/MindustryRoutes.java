@@ -95,6 +95,12 @@ public final class MindustryRoutes {
     private static final java.util.Set<String> DEV_RESTARTS =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 
+    /// Instance ids whose process the user ended from the "no window yet"
+    /// dialog. The upcoming non-zero exit is expected, so the abnormal-exit
+    /// dialog is skipped while the normal session cleanup still runs.
+    private static final java.util.Set<String> USER_TERMINATED =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     private MindustryRoutes() {}
 
     /**
@@ -466,7 +472,26 @@ public final class MindustryRoutes {
                 spawnClient(repo, version, versionRoot);
             } catch (Throwable ex) {
                 LOG.warning("Development restart failed", ex);
+                reportDevRestartFailure(ex);
             }
+        });
+    }
+
+    /// Tells the user that a development restart could not start the game.
+    ///
+    /// The restart runs from a process-exit callback, so there is no caller
+    /// left to show the exception: without this dialog the rebuild looked like
+    /// it succeeded and the game simply never came back.
+    ///
+    /// @param error failure raised while spawning the replacement
+    private static void reportDevRestartFailure(Throwable error) {
+        Platform.runLater(() -> {
+            if (MindustryJavaMissingPrompt.showIfMissing(error)) {
+                return;
+            }
+            Controllers.dialog(
+                    i18n("xenon.mindustry.launch.dev_restart_failed") + "\n\n" + messageOf(error),
+                    i18n("message.error"), MessageDialogPane.MessageType.ERROR);
         });
     }
 
@@ -736,6 +761,7 @@ public final class MindustryRoutes {
                             spawnClient(repo, version, repo.getVersionRoot(version));
                         } catch (Throwable ex) {
                             LOG.warning("Development restart failed", ex);
+                            reportDevRestartFailure(ex);
                         }
                     });
                 }
@@ -750,7 +776,8 @@ public final class MindustryRoutes {
             }
             CommunityServices.presence().clearPlaying();
             refreshOpenModPanes(exited.id());
-            if (exited.exitCode() != 0) {
+            boolean userTerminated = USER_TERMINATED.remove(exited.id());
+            if (exited.exitCode() != 0 && !userTerminated) {
                 Platform.runLater(() -> Controllers.dialog(new MessageDialogPane.Builder(
                                 i18n("xenon.mindustry.launch.exited_abnormally", exited.exitCode())
                                         + formatRecentLines(exited.recentLines()),
@@ -775,11 +802,42 @@ public final class MindustryRoutes {
                             i18n("message.error"), MessageDialogPane.MessageType.ERROR);
                 }
             });
+        } else if (event instanceof MindustryClientRuntimeRegistry.NoVisibleWindow noWindow) {
+            LOG.warning("Mindustry process has no visible window: id=" + noWindow.id()
+                    + ", pid=" + noWindow.pid());
+            Platform.runLater(() -> {
+                MindustryClientRuntimeRegistry.RuntimeHandle handle =
+                        MindustryClientRuntimeRegistry.shared().snapshot().get(noWindow.id());
+                MessageDialogPane.Builder builder = new MessageDialogPane.Builder(
+                        i18n("xenon.mindustry.launch.no_window")
+                                + formatRecentLines(noWindow.recentLines()),
+                        i18n("xenon.mindustry.launch.no_window.title"),
+                        MessageDialogPane.MessageType.WARNING)
+                        .addAction(i18n("xenon.mindustry.launch.open_log"),
+                                () -> openLastLog(noWindow.dataDir(), noWindow.launchLogFile()));
+                if (handle != null && handle.isAlive()) {
+                    builder.addAction(i18n("xenon.mindustry.launch.end_process"), () -> {
+                        USER_TERMINATED.add(noWindow.id());
+                        handle.forceDestroy();
+                    });
+                }
+                builder.ok(null);
+                Controllers.dialog(builder.build());
+            });
         } else if (event instanceof MindustryClientRuntimeRegistry.LaunchFailed failed) {
             LOG.warning("Mindustry runtime launch failed: id=" + failed.id(), failed.error());
             // A relaunch may fail before the replacement starts; close the
             // still-open session so it cannot absorb a later play run.
             closePlaytimeSession(versionRoot, failed.id());
+            if (failed.replacement()) {
+                // The caller that started the original run already returned, so
+                // nothing else reports this one: the game just vanished after
+                // "reloading mods".
+                Platform.runLater(() -> Controllers.dialog(
+                        i18n("xenon.mindustry.launch.reload_failed") + "\n\n"
+                                + messageOf(failed.error()),
+                        i18n("message.error"), MessageDialogPane.MessageType.ERROR));
+            }
         }
     }
 
@@ -863,6 +921,15 @@ public final class MindustryRoutes {
             return;
         }
         FXUtils.openFile(log);
+    }
+
+    /// Describes a failed launch without ever returning `null`.
+    ///
+    /// @param error failure to describe
+    /// @return the exception message, or its simple class name when it has none
+    private static String messageOf(Throwable error) {
+        String message = error.getMessage();
+        return message == null || message.isBlank() ? error.getClass().getSimpleName() : message;
     }
 
     /// Confirm + delete a Mindustry version (clears its data dir as well).

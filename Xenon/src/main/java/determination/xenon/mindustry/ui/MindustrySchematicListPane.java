@@ -31,6 +31,7 @@ import determination.xenon.ui.FXUtils;
 import determination.xenon.ui.SVG;
 import determination.xenon.ui.construct.AdvancedListItem;
 import determination.xenon.ui.construct.MessageDialogPane;
+import determination.xenon.ui.construct.PageAware;
 import javafx.application.Platform;
 import javafx.collections.FXCollections;
 import javafx.geometry.Insets;
@@ -53,6 +54,8 @@ import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -65,7 +68,7 @@ import static determination.xenon.util.logging.Logger.LOG;
 
 /// Per-instance Mindustry schematic manager.
 @NotNullByDefault
-public final class MindustrySchematicListPane extends BorderPane {
+public final class MindustrySchematicListPane extends BorderPane implements PageAware {
 
     /// Directory that stores Mindustry `.msch` files for this instance.
     private final Path schematicsDir;
@@ -90,6 +93,11 @@ public final class MindustrySchematicListPane extends BorderPane {
 
     /// Thumbnail edge length in pixels.
     private static final int PREVIEW_SIZE = 44;
+
+    /// Cheap directory fingerprint recorded by the last scan; `Long.MIN_VALUE`
+    /// before the first one. Rendering thumbnails is the expensive part, so a
+    /// tab switch only rescans when the folder actually changed.
+    private volatile long lastScanSignature = Long.MIN_VALUE;
 
     /// Creates a schematic pane for one Mindustry data directory.
     public MindustrySchematicListPane(Path dataDir) {
@@ -132,15 +140,60 @@ public final class MindustrySchematicListPane extends BorderPane {
         reload();
     }
 
+    /// Rescans only when the folder changed since the last scan.
+    ///
+    /// Schematics are written by the game while playing, so a cached list went
+    /// stale; re-rendering every thumbnail on each tab switch would waste the
+    /// IO thread on unchanged content.
+    @Override
+    public void onPageShown() {
+        if (scanSignature() != lastScanSignature) {
+            reload();
+        }
+    }
+
+    /// Fingerprints the schematic folder by name, size and modification time.
+    ///
+    /// @return the fingerprint, or `Long.MIN_VALUE` when the folder is unreadable
+    private long scanSignature() {
+        long signature = 17L;
+        if (!Files.isDirectory(schematicsDir)) {
+            return signature;
+        }
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(schematicsDir)) {
+            long count = 0L;
+            long sizes = 0L;
+            long stamps = 0L;
+            for (Path file : stream) {
+                if (!Files.isRegularFile(file)) continue;
+                count++;
+                try {
+                    sizes += Files.size(file);
+                    stamps += Files.getLastModifiedTime(file).toMillis();
+                } catch (IOException ignored) {
+                    // A file that vanishes mid-scan still changes the count.
+                }
+            }
+            signature = signature * 31 + count;
+            signature = signature * 31 + sizes;
+            signature = signature * 31 + stamps;
+        } catch (IOException ex) {
+            LOG.debug("Cannot fingerprint " + schematicsDir + ": " + ex.getMessage());
+        }
+        return signature;
+    }
+
     /// Reloads schematic metadata from disk on the IO scheduler.
     private void reload() {
         status.setText(i18n("xenon.mindustry.schematic.loading"));
         list.getItems().clear();
         Schedulers.io().execute(() -> {
             try {
+                long signature = scanSignature();
                 List<SchematicSummary> items = manager.list();
                 Map<Path, WritableImage> rendered = renderPreviews(items);
                 Platform.runLater(() -> {
+                    lastScanSignature = signature;
                     previews.clear();
                     previews.putAll(rendered);
                     populate(items);

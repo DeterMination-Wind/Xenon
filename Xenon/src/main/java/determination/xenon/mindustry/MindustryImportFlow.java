@@ -19,6 +19,7 @@ package determination.xenon.mindustry;
 
 import determination.xenon.Metadata;
 import determination.xenon.mindustry.MindustryInstallationDiscovery.DiscoveredInstallation;
+import determination.xenon.mindustry.download.DownloadScratchCleaner;
 import determination.xenon.mindustry.modpack.XenonModpackInstaller;
 import determination.xenon.mindustry.ui.MindustryJavaMissingPrompt;
 import determination.xenon.mindustry.ui.MindustryRoutes;
@@ -119,8 +120,37 @@ public final class MindustryImportFlow {
             }
             repo.refresh();
             REPOSITORIES.put(normalizedRoot, repo);
+            startScratchCleanup(normalizedRoot);
         }
         return repo;
+    }
+
+    /// Reclaims download leftovers in the background, once per versions root.
+    ///
+    /// <p>A killed launcher never gets to delete its `.part` sidecars or the
+    /// `_xenon_mindustry_archive` staging directory. Running the pass when a
+    /// root is first opened keeps that garbage from accumulating without
+    /// delaying repository creation: the scan happens on its own daemon
+    /// thread and only touches files older than
+    /// {@link DownloadScratchCleaner#DEFAULT_MIN_AGE}.</p>
+    ///
+    /// @param versionsRoot versions root that was just registered
+    private static void startScratchCleanup(Path versionsRoot) {
+        Thread thread = new Thread(() -> {
+            try {
+                DownloadScratchCleaner.Report report = DownloadScratchCleaner.clean(versionsRoot);
+                if (report.changed()) {
+                    LOG.info("Reclaimed download leftovers under " + versionsRoot
+                            + ": " + report.deletedFiles() + " file(s), "
+                            + report.freedBytes() + " byte(s), "
+                            + report.removedDirs() + " staging folder(s)");
+                }
+            } catch (RuntimeException ex) {
+                LOG.warning("Download-leftover cleanup failed for " + versionsRoot, ex);
+            }
+        }, "xenon-download-scratch-cleaner");
+        thread.setDaemon(true);
+        thread.start();
     }
 
     /** Resolve the cache root used by Mindustry release/mod downloads. */

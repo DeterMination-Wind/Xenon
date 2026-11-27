@@ -33,6 +33,7 @@ import determination.xenon.ui.FXUtils;
 import determination.xenon.ui.SVG;
 import determination.xenon.ui.construct.AdvancedListItem;
 import determination.xenon.ui.construct.MessageDialogPane;
+import determination.xenon.ui.construct.PageAware;
 import determination.xenon.util.DataSizeUnit;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
@@ -60,7 +61,7 @@ import static determination.xenon.util.i18n.I18n.i18n;
 import static determination.xenon.util.logging.Logger.LOG;
 
 /// Per-instance Mindustry data archive selector.
-public final class MindustrySaveListPane extends BorderPane {
+public final class MindustrySaveListPane extends BorderPane implements PageAware {
 
     private static final DateTimeFormatter STAMP =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault());
@@ -94,7 +95,24 @@ public final class MindustrySaveListPane extends BorderPane {
     /// Last scanned backup list before filtering.
     private volatile List<BackupSummary> allBackups = List.of();
 
+    /// Notified after the launch target (selected save archive) changed.
+    private final @Nullable Runnable onLaunchTargetChanged;
+
     public MindustrySaveListPane(XenonGameRepository repository, MindustryVersion version, Path versionRoot) {
+        this(repository, version, versionRoot, null);
+    }
+
+    /// Creates the save pane for one instance.
+    ///
+    /// @param repository            repository that owns the instance
+    /// @param version               instance being managed
+    /// @param versionRoot           instance root that holds `saves-archives/`
+    /// @param onLaunchTargetChanged callback after the selected launch archive
+    ///                              changed, so dependent tabs can re-resolve
+    ///                              their effective data directory
+    public MindustrySaveListPane(XenonGameRepository repository, MindustryVersion version, Path versionRoot,
+                                 @Nullable Runnable onLaunchTargetChanged) {
+        this.onLaunchTargetChanged = onLaunchTargetChanged;
         this.repository = repository;
         this.version = version;
         this.versionRoot = versionRoot;
@@ -137,6 +155,25 @@ public final class MindustrySaveListPane extends BorderPane {
         VBox.setVgrow(scroll, Priority.ALWAYS);
         setCenter(all);
 
+        reload();
+        reloadBackups();
+    }
+
+    /// Whether the constructor's first scan is still the current snapshot.
+    private boolean firstShow = true;
+
+    /// Rescans archives and backups whenever the tab becomes active.
+    ///
+    /// The game writes new `.msav` files and the launcher's own auto-backup
+    /// runs after an exit, so a cached list went stale as soon as the user
+    /// switched tabs and came back. The constructor already ran the first
+    /// scan, so the first activation is skipped.
+    @Override
+    public void onPageShown() {
+        if (firstShow) {
+            firstShow = false;
+            return;
+        }
         reload();
         reloadBackups();
     }
@@ -487,6 +524,9 @@ public final class MindustrySaveListPane extends BorderPane {
                 Platform.runLater(() -> {
                     Controllers.showToast(i18n("message.success"));
                     reload();
+                    if (onLaunchTargetChanged != null) {
+                        onLaunchTargetChanged.run();
+                    }
                 });
             } catch (IOException ex) {
                 Platform.runLater(() -> showError(ex));

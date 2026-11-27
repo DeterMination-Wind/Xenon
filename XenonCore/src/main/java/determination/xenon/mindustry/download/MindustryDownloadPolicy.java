@@ -54,6 +54,11 @@ import java.util.Locale;
 @NotNullByDefault
 public final class MindustryDownloadPolicy {
 
+    /// Staging folder created next to a version jar while a platform archive
+    /// is downloaded and unpacked. Leftovers from a crashed launch are removed
+    /// by [determination.xenon.mindustry.download.DownloadScratchCleaner].
+    public static final String STAGING_DIR_NAME = "_xenon_mindustry_archive";
+
     /// Thrown when a completed file does not match the source manifest.
     ///
     /// Distinct from a transfer failure: every byte arrived, but they are not
@@ -189,7 +194,7 @@ public final class MindustryDownloadPolicy {
 
         Path parent = target.getParent();
         if (parent == null) throw new IOException("Mindustry target has no parent: " + target);
-        Path staging = parent.resolve("_xenon_mindustry_archive");
+        Path staging = parent.resolve(STAGING_DIR_NAME);
         Files.createDirectories(staging);
         Path zip = staging.resolve(target.getFileName() + ".zip");
         boolean completed = false;
