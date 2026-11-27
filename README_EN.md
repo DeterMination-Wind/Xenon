@@ -52,7 +52,7 @@ Captured from a real Xenon 2.1.0 session on Windows (light theme, local instance
 Last updated: **v2.2.1** (2026-11-16)
 <!-- LAST_UPDATED:END -->
 
-> Compiled from public project documentation, sources and the GitHub REST API; re-checked 2026-11-24. Competitor capabilities change over time; treat each project as the source of truth.
+> Compiled from public project documentation, sources and the GitHub REST API; re-checked 2026-11-27. Competitor capabilities change over time; treat each project as the source of truth.
 
 | Capability | Xenon | [BookMdtLauncher](https://github.com/ch-BookBanana/BookMdtLauncher) | [Copper Launcher](https://github.com/MDTCopper/launcher) | [MDL](https://github.com/colorgarden/mindustry_launcherMDL) | [MindustryLauncher](https://github.com/BalaM314/MindustryLauncher) |
 | --- | --- | --- | --- | --- | --- |
@@ -76,7 +76,7 @@ Last updated: **v2.2.1** (2026-11-16)
 | Download source policy | ✅ Four tiers | ⚠️ No tier switch | ✅ Three tiers | ❌ | ❌ |
 | Download rate limit | ✅ Global token bucket | ❌ | ✅ | ❌ | ❌ |
 | Server management | ✅ Console, auto-restart, ScriptAgent | ❌ | ❌ | ❌ | ❌ |
-| Last push (activity) | 2026-11-17 | 2026-11-15 | 2026-11-20 | 2026-06-28 | 2026-09-04 |
+| Last push (activity) | [![Xenon last commit](https://img.shields.io/github/last-commit/DeterMination-Wind/Xenon?label=commit)](https://github.com/DeterMination-Wind/Xenon/commits) | [![BookMdtLauncher last commit](https://img.shields.io/github/last-commit/ch-BookBanana/BookMdtLauncher?label=commit)](https://github.com/ch-BookBanana/BookMdtLauncher/commits) | [![Copper Launcher last commit](https://img.shields.io/github/last-commit/MDTCopper/launcher?label=commit)](https://github.com/MDTCopper/launcher/commits) | [![MDL last commit](https://img.shields.io/github/last-commit/colorgarden/mindustry_launcherMDL?label=commit)](https://github.com/colorgarden/mindustry_launcherMDL/commits) | [![MindustryLauncher last commit](https://img.shields.io/github/last-commit/BalaM314/MindustryLauncher?label=commit)](https://github.com/BalaM314/MindustryLauncher/commits) |
 | License | GPLv3 | GPL-3.0 | MIT | AGPL-3.0 | Unspecified |
 
 ✅ Supported ｜ ❌ Not provided or not documented ｜ ⚠️ Partial or a different form

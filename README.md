@@ -52,7 +52,7 @@ Xenon 源自 [HMCL](https://github.com/HMCL-dev/HMCL)，但工作流围绕 Mindu
 最后更新：**v2.2.1**（2026-11-16）
 <!-- LAST_UPDATED:END -->
 
-> 按各项目公开文档、源码与 GitHub REST API 整理，2026-11-24 复核。竞品能力可能随版本变化，请以各自项目为准。
+> 按各项目公开文档、源码与 GitHub REST API 整理，2026-11-27 复核。竞品能力可能随版本变化，请以各自项目为准。
 
 | 能力 | Xenon | [BookMdtLauncher](https://github.com/ch-BookBanana/BookMdtLauncher) | [Copper Launcher](https://github.com/MDTCopper/launcher) | [MDL](https://github.com/colorgarden/mindustry_launcherMDL) | [MindustryLauncher](https://github.com/BalaM314/MindustryLauncher) |
 | --- | --- | --- | --- | --- | --- |
@@ -76,7 +76,7 @@ Xenon 源自 [HMCL](https://github.com/HMCL-dev/HMCL)，但工作流围绕 Mindu
 | 下载来源策略 | ✅ 四档 | ⚠️ 无档位开关 | ✅ 三档 | ❌ | ❌ |
 | 下载限速 | ✅ 全局令牌桶 | ❌ | ✅ | ❌ | ❌ |
 | 服务器管理 | ✅ 控制台、自动重启、ScriptAgent | ❌ | ❌ | ❌ | ❌ |
-| 最后推送（活跃度） | 2026-11-17 | 2026-11-15 | 2026-11-20 | 2026-06-28 | 2026-09-04 |
+| 最后推送（活跃度） | [![Xenon last commit](https://img.shields.io/github/last-commit/DeterMination-Wind/Xenon?label=commit)](https://github.com/DeterMination-Wind/Xenon/commits) | [![BookMdtLauncher last commit](https://img.shields.io/github/last-commit/ch-BookBanana/BookMdtLauncher?label=commit)](https://github.com/ch-BookBanana/BookMdtLauncher/commits) | [![Copper Launcher last commit](https://img.shields.io/github/last-commit/MDTCopper/launcher?label=commit)](https://github.com/MDTCopper/launcher/commits) | [![MDL last commit](https://img.shields.io/github/last-commit/colorgarden/mindustry_launcherMDL?label=commit)](https://github.com/colorgarden/mindustry_launcherMDL/commits) | [![MindustryLauncher last commit](https://img.shields.io/github/last-commit/BalaM314/MindustryLauncher?label=commit)](https://github.com/BalaM314/MindustryLauncher/commits) |
 | 许可 | GPLv3 | GPL-3.0 | MIT | AGPL-3.0 | 未标注 |
 
 ✅ 支持 ｜ ❌ 未提供或未说明 ｜ ⚠️ 部分支持或形态不同
