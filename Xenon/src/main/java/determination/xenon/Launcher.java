@@ -125,10 +125,6 @@ public final class Launcher extends Application {
                 showAlert(AlertType.WARNING, i18n("fatal.config_unsupported_version"));
             }
 
-            if (Metadata.XENON_CURRENT_DIRECTORY.toString().indexOf('=') >= 0) {
-                showAlert(AlertType.WARNING, i18n("fatal.illegal_char"));
-            }
-
             XenonAnalytics.start();
 
             // runLater to ensure ConfigHolder.init() finished initialization
@@ -411,11 +407,13 @@ public final class Launcher extends Application {
                 return;
             Controllers.getStage().setOnCloseRequest(null);
             Controllers.getStage().close();
-            XenonAnalytics.shutdown();
             Schedulers.shutdown();
             Controllers.shutdown();
             Platform.exit();
         });
+        Thread analyticsShutdown = new Thread(XenonAnalytics::shutdown, "xenon-analytics-shutdown");
+        analyticsShutdown.setDaemon(true);
+        analyticsShutdown.start();
     }
 
     public static void stopWithoutPlatform() {
@@ -430,7 +428,6 @@ public final class Launcher extends Application {
                 return;
             Controllers.getStage().setOnCloseRequest(null);
             Controllers.getStage().close();
-            XenonAnalytics.shutdown();
             Schedulers.shutdown();
             Controllers.shutdown();
             Lang.executeDelayed(System::gc, TimeUnit.SECONDS, 5, true);

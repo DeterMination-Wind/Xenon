@@ -167,6 +167,20 @@ public final class ResumableDownloader {
         Path meta = metaPath(target);
         Properties metaProps = readMeta(meta);
         long offset = Files.isRegularFile(part) ? Files.size(part) : 0L;
+        if (offset > 0) {
+            String prevUrl = metaProps.getProperty("url", "");
+            String validator = metaProps.getProperty("etag",
+                    metaProps.getProperty("lastModified", ""));
+            long prevTotal = parseLong(metaProps.getProperty("total"), 0L);
+            boolean urlMismatch = !prevUrl.isBlank() && !prevUrl.equals(url);
+            boolean sizeMismatch = expectedSize > 0 && prevTotal > 0 && prevTotal != expectedSize;
+            if (validator.isBlank() || urlMismatch || sizeMismatch) {
+                Logger.LOG.warning("ResumableDownloader: discarding incompatible partial file for " + url);
+                discardPartial(target);
+                metaProps.clear();
+                offset = 0L;
+            }
+        }
 
         for (int attempt = 0; attempt < 2; attempt++) {
             boolean resuming = offset > 0 && attempt == 0;

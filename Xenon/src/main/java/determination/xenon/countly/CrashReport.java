@@ -42,7 +42,7 @@ public class CrashReport {
     }
 
     public boolean shouldBeReport() {
-        if (!stackTrace.contains("org.jackhuang"))
+        if (!stackTrace.contains("determination.xenon"))
             return false;
 
         if (throwable instanceof VirtualMachineError)

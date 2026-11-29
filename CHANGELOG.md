@@ -26,6 +26,13 @@ All notable changes to Xenon will be documented in this file.
 - A direct mirror download that ends early is rejected by a `Content-Length` / asset-size gate instead of being accepted as complete.
 - The install button and the task dialog's progress label keep a fixed width, so their neighbours no longer shift while the text changes.
 
+## [2.2.2] — 2026-11-17
+
+### Fixed
+- Hashed player UUIDs before uploading telemetry for privacy (including historical records).
+
+See the [bilingual release notes](release-notes/v2.2.2.md) for details.
+
 ## [2.2.1] — 2026-11-16
 
 ### Fixed

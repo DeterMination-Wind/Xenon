@@ -72,7 +72,7 @@ public final class MindustryServerConsolePane extends BorderPane {
     private final Label status = new Label();
 
     private final ServerRuntimeHandle runtime;
-    private final Runnable unsubscribe;
+    private @org.jetbrains.annotations.Nullable Runnable unsubscribe;
 
     public MindustryServerConsolePane(ServerInstance inst, ServerInstanceManager manager) {
         this.inst = inst;
@@ -126,7 +126,18 @@ public final class MindustryServerConsolePane extends BorderPane {
         this.unsubscribe = runtime.subscribe(this::onEvent);
         sceneProperty().addListener((obs, oldScene, newScene) -> {
             if (oldScene != null && newScene == null) {
-                unsubscribe.run();
+                Runnable currentUnsub = this.unsubscribe;
+                this.unsubscribe = null;
+                if (currentUnsub != null) {
+                    currentUnsub.run();
+                }
+            } else if (oldScene == null && newScene != null && this.unsubscribe == null) {
+                console.clear();
+                for (String line : runtime.getBufferedLines()) {
+                    appendLine(line);
+                }
+                syncButtons();
+                this.unsubscribe = runtime.subscribe(this::onEvent);
             }
         });
     }

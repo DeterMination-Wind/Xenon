@@ -64,6 +64,7 @@ public final class MindustryLaunchScriptWriter {
     public static String renderWindows(LaunchOptions options) {
         StringBuilder script = new StringBuilder();
         script.append("@echo off\r\n");
+        script.append("chcp 65001 >nul\r\n");
         script.append("setlocal\r\n");
         script.append("set \"MINDUSTRY_DATA_DIR=")
                 .append(escapeWindows(options.getDataDir().toAbsolutePath().toString()))
@@ -103,9 +104,15 @@ public final class MindustryLaunchScriptWriter {
         return line.toString();
     }
 
-    /// Escapes a Windows batch argument.
+    /// Escapes a Windows batch argument and rejects control characters that can break out of quotes.
     private static String escapeWindows(String value) {
-        return value.replace("\"", "\"\"");
+        if (value.indexOf('\r') >= 0 || value.indexOf('\n') >= 0 || value.indexOf('\0') >= 0) {
+            throw new IllegalArgumentException("Windows launch script argument contains illegal control characters");
+        }
+        if (value.indexOf('"') >= 0) {
+            throw new IllegalArgumentException("Windows launch script argument must not contain double quotes");
+        }
+        return value.replace("%", "%%");
     }
 
     /// Quotes one POSIX argument.

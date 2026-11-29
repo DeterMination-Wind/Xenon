@@ -344,8 +344,8 @@ public final class MindustrySettingsBin {
         if (!Files.isRegularFile(file)) return out;
         try (DataInputStream in = new DataInputStream(openSettingsInput(file))) {
             int count = in.readInt();
-            if (count <= 0) {
-                throw new IOException("0 values are not allowed");
+            if (count <= 0 || count > 100_000) {
+                throw new IOException("Invalid settings entry count: " + count);
             }
             for (int i = 0; i < count; i++) {
                 String key = in.readUTF();
@@ -369,6 +369,9 @@ public final class MindustrySettingsBin {
                         break;
                     case TYPE_BYTES: {
                         int len = in.readInt();
+                        if (len < 0 || len > 16 * 1024 * 1024) {
+                            throw new IOException("Invalid byte-array length " + len + " at key '" + key + "'");
+                        }
                         byte[] b = new byte[len];
                         in.readFully(b);
                         value = b;
@@ -448,14 +451,23 @@ public final class MindustrySettingsBin {
 
     private static InputStream openSettingsInput(Path file) throws IOException {
         BufferedInputStream raw = new BufferedInputStream(Files.newInputStream(file));
-        raw.mark(2);
-        int first = raw.read();
-        int second = raw.read();
-        raw.reset();
-        if (isZlibHeader(first, second)) {
-            return new InflaterInputStream(raw);
+        try {
+            raw.mark(2);
+            int first = raw.read();
+            int second = raw.read();
+            raw.reset();
+            if (isZlibHeader(first, second)) {
+                return new InflaterInputStream(raw);
+            }
+            return raw;
+        } catch (IOException | RuntimeException e) {
+            try {
+                raw.close();
+            } catch (IOException suppressed) {
+                e.addSuppressed(suppressed);
+            }
+            throw e;
         }
-        return raw;
     }
 
     private static boolean isZlibHeader(int first, int second) {

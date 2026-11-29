@@ -812,8 +812,15 @@ public final class MdtbbsResourcePane extends BorderPane implements PageAware {
     private void installMap(MapItem map) {
         MindustryVersion target = requireInstance();
         if (target == null) return;
-        Path mapsDir = dataDirectory(target).resolve("maps");
-        Path destination = mapsDir.resolve("mdtbbs-" + map.id() + ".msav");
+        Path mapsDir = dataDirectory(target).resolve("maps").toAbsolutePath().normalize();
+        String safeId = map.id().replaceAll("[^A-Za-z0-9._-]", "_");
+        if (safeId.isBlank() || safeId.equals(".") || safeId.equals("..")) {
+            safeId = "map";
+        }
+        Path destination = mapsDir.resolve("mdtbbs-" + safeId + ".msav").normalize();
+        if (!mapsDir.equals(destination.getParent())) {
+            throw new IllegalArgumentException("Invalid map destination path: " + map.id());
+        }
         if (Files.exists(destination)) {
             Controllers.confirm(
                     i18n("xenon.resource.overwrite.message", destination.getFileName().toString()),

@@ -376,7 +376,7 @@ public final class XenonCli {
             case "download.source" -> {
                 try {
                     ConfigHolder.globalConfig().setMindustryDownloadSource(
-                            MindustryDownloadSource.valueOf(args[2].toUpperCase(Locale.ROOT)));
+                            MindustryDownloadSource.valueOf(args[2].trim().toUpperCase(Locale.ROOT).replace('-', '_')));
                 } catch (IllegalArgumentException e) {
                     System.err.println("xenon: valid sources are "
                             + java.util.Arrays.toString(MindustryDownloadSource.values()));
@@ -973,7 +973,10 @@ public final class XenonCli {
             try {
                 JsonObject root = JsonParser.parseString(
                         Files.readString(config, StandardCharsets.UTF_8)).getAsJsonObject();
-                String selected = stringOf(root, "selectedProfile");
+                String selected = stringOf(root, "last");
+                if (selected.isBlank()) {
+                    selected = stringOf(root, "selectedProfile");
+                }
                 JsonObject configurations = root.has("configurations")
                         && root.get("configurations").isJsonObject()
                         ? root.getAsJsonObject("configurations") : null;
@@ -995,10 +998,12 @@ public final class XenonCli {
 
     /// Locates the launcher config file.
     private static @Nullable Path configFile() {
-        for (String name : List.of("xenon.json", ".xenon.json")) {
-            Path candidate = Metadata.XENON_GLOBAL_DIRECTORY.resolve(name);
-            if (Files.isRegularFile(candidate)) {
-                return candidate;
+        for (Path dir : List.of(Metadata.XENON_CURRENT_DIRECTORY, Metadata.XENON_GLOBAL_DIRECTORY)) {
+            for (String name : List.of("xenon.json", ".xenon.json")) {
+                Path candidate = dir.resolve(name);
+                if (Files.isRegularFile(candidate)) {
+                    return candidate;
+                }
             }
         }
         return null;

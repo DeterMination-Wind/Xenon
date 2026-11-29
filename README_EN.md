@@ -17,7 +17,7 @@
 
 Xenon is a cross-platform desktop launcher and instance manager for Mindustry players and server owners. It brings installation, version switching, mods, maps, schematics, saves, cloud saves, the MDTBBS community, multiplayer, and server maintenance into one place, with isolated Java, launch arguments, and data directories for every instance.
 
-Xenon is based on [HMCL](https://github.com/HMCL-dev/HMCL) but reorganizes the workflow around Mindustry. In mainland China, built-in mirrors, Wayzer's GitHub mirror, the MDT BBS file station, and public GitHub mirrors deliver 1–30 MB/s downloads; original builds use the MDT file station first and fall back automatically.
+Xenon is based on [HMCL](https://github.com/HMCL-dev/HMCL), with its entire workflow rebuilt around Mindustry. In mainland China, built-in mirrors, Wayzer's GitHub mirror, the MDTBBS file station, and public GitHub mirrors deliver 1–30 MB/s downloads; Vanilla builds use the MDTBBS file station first and fall back automatically.
 
 ## Screenshots
 
@@ -35,9 +35,9 @@ Captured from a real Xenon 2.1.0 session on Windows (light theme, local instance
 - **Install and download**: automatic Java and data-directory setup, resumable and pausable downloads, download source tiers, and mirror acceleration.
 - **Content**: domestic mod mirror index and resources, batch enable/disable, drag-and-drop import; WZ/MDTBBS maps and schematics can be browsed, installed, imported, and exported inside the launcher; table-style editing and backup of `settings.bin` outside the game.
 - **Saves and cloud**: local backup/export, recycle bin, automatic backup after exiting long sessions; cloud saves support single-save snapshots with keep-both conflict copies, file-level delta snapshots, whole-instance archives, and per-instance automatic sync.
-- **MDTBBS multiplayer**: public room lobby, room creation by visibility scope and join permission, host approval, realtime events, friend invite/join actions, search-and-invite by username, and pseudo-LAN automatic discovery so guests can join directly from Mindustry's in-game LAN list. All operations are completed in-game.
-- **Server management**: multiple server instances, console, auto-restart, and automatic configuration of the [ScriptAgent4Mindustry](https://github.com/way-zer/ScriptAgent4Mindustry) script environment.
-- **Diagnostics and maintenance**: export instance logs and crash reports outside the game; outside the game, provide compatibility checks, memory suggestions, instance migration, and recycle bin.
+- **MDTBBS multiplayer**: public room lobby, room creation by visibility scope and join permission, host approval, real-time events, friend invite/join actions, search-and-invite by username, and pseudo-LAN automatic discovery. Room creation, browsing, and approval happen in the launcher, and guests can join directly from Mindustry's in-game LAN list.
+- **Server management**: multiple server instances, live console, auto-restart, and automatic setup of the [ScriptAgent4Mindustry](https://github.com/way-zer/ScriptAgent4Mindustry) script environment.
+- **Diagnostics and maintenance**: export instance logs and crash reports, run compatibility checks, get memory recommendations, migrate instances, and restore items from the recycle bin — all outside the game.
 
 ## Quick Start
 
@@ -104,6 +104,7 @@ Mobile / other platforms:
 - [User guide](docs/USAGE.md): installation, mods, saves, multiplayer, servers, and ScriptAgent.
 - [Full feature list](FEATURE.md): every capability and the differences between builds.
 - [Development and build](docs/DEVELOPMENT.md): build, test, package, and release workflow.
+- [Documentation style guide](docs/STYLE_GUIDE.md): terminology, typography, and bilingual sync rules.
 - [Changelog](CHANGELOG.md): release history.
 
 ## Contact
@@ -114,7 +115,7 @@ Mobile / other platforms:
 
 ## Credits
 
-Thanks to [Wayzer / TinyLake](https://github.com/way-zer) (ScriptAgent, MindustryX, and GitHub mirrors), [DeterMination](https://github.com/DeterMination-Wind) (mirrors and hosting), [MDTbbs](https://mdtbbs.cn/) (original Mindustry download mirror), [Xiuxian / 休闲](https://alist.mindustry.ltd/Github/MindustryX) (MindustryX mirror), [爱看番的年兽sama](https://space.bilibili.com/433674920) (default background), the [HMCL team](https://github.com/HMCL-dev/HMCL) (project foundation), [Anuken](https://github.com/Anuken) (Mindustry), and all [GitHub contributors](https://github.com/DeterMination-Wind/Xenon/graphs/contributors).
+Thanks to [Wayzer / TinyLake](https://github.com/way-zer) (ScriptAgent, MindustryX, and GitHub mirrors), [DeterMination](https://github.com/DeterMination-Wind) (mirrors and hosting), [MDTBBS](https://mdtbbs.cn/) (original Mindustry download mirror), [Xiuxian / 休闲](https://alist.mindustry.ltd/Github/MindustryX) (MindustryX mirror), [爱看番的年兽sama](https://space.bilibili.com/433674920) (default background), the [HMCL team](https://github.com/HMCL-dev/HMCL) (project foundation), [Anuken](https://github.com/Anuken) (Mindustry), and all [GitHub contributors](https://github.com/DeterMination-Wind/Xenon/graphs/contributors).
 
 ## License
 

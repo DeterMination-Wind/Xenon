@@ -169,7 +169,16 @@ public final class MindustryNetplayPane extends BorderPane {
         FXUtils.smoothScrolling(scroll);
         setCenter(scroll);
 
-        mdtbbs.setStateListener(() -> Platform.runLater(this::refreshMdtbbs));
+        Runnable listener = () -> Platform.runLater(this::refreshMdtbbs);
+        mdtbbs.setStateListener(listener);
+        sceneProperty().addListener((obs, oldScene, newScene) -> {
+            if (oldScene != null && newScene == null) {
+                mdtbbs.setStateListener(null);
+            } else if (oldScene == null && newScene != null) {
+                mdtbbs.setStateListener(listener);
+                refreshMdtbbs();
+            }
+        });
         refreshServers();
         updateRoomStatus();
         refreshMdtbbs();

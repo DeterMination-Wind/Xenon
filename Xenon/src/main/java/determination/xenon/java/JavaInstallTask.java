@@ -70,21 +70,38 @@ public final class JavaInstallTask extends Task<JavaManifest> {
     }
 
     private <F, E extends ArchiveEntry> void copyDirContent(ArchiveFileTree<F, E> tree, Path targetDir) throws IOException {
-        copyDirContent(tree, tree.getRoot().getSubDirs().values().iterator().next(), targetDir);
+        Files.createDirectories(targetDir);
+        Path root = targetDir.toAbsolutePath().normalize().toRealPath();
+        copyDirContent(tree, tree.getRoot().getSubDirs().values().iterator().next(), root, root);
     }
 
-    private <F, E extends ArchiveEntry> void copyDirContent(ArchiveFileTree<F, E> tree, ArchiveFileTree.Dir<E> dir, Path targetDir) throws IOException {
+    private <F, E extends ArchiveEntry> void copyDirContent(ArchiveFileTree<F, E> tree, ArchiveFileTree.Dir<E> dir, Path root, Path targetDir) throws IOException {
         Files.createDirectories(targetDir);
+        Path realTargetDir = targetDir.toRealPath();
+        if (!realTargetDir.startsWith(root)) {
+            throw new IOException("Archive directory escapes target root: " + targetDir);
+        }
 
         for (Map.Entry<String, E> pair : dir.getFiles().entrySet()) {
-            Path path = targetDir.resolve(pair.getKey());
+            String name = pair.getKey();
+            if (name.contains("/") || name.contains("\\") || name.equals(".") || name.equals("..")) {
+                throw new IOException("Unsafe archive entry name: " + name);
+            }
+            Path path = realTargetDir.resolve(name).normalize();
+            if (!realTargetDir.equals(path.getParent()) || !path.startsWith(root)) {
+                throw new IOException("Archive entry escapes target root: " + name);
+            }
             E entry = pair.getValue();
 
-            nameStack.add(pair.getKey());
+            nameStack.add(name);
             if (tree.isLink(entry)) {
                 String linkTarget = tree.getLink(entry);
+                Path linkTargetPath = Paths.get(linkTarget);
+                if (linkTargetPath.isAbsolute() || !realTargetDir.resolve(linkTargetPath).normalize().startsWith(root)) {
+                    throw new IOException("Archive symlink escapes target root: " + name + " -> " + linkTarget);
+                }
                 files.put(String.join("/", nameStack), new JavaLocalFiles.LocalLink(linkTarget));
-                Files.createSymbolicLink(path, Paths.get(linkTarget));
+                Files.createSymbolicLink(path, linkTargetPath);
             } else {
                 long size = 0L;
 
@@ -109,9 +126,17 @@ public final class JavaInstallTask extends Task<JavaManifest> {
         }
 
         for (Map.Entry<String, ArchiveFileTree.Dir<E>> pair : dir.getSubDirs().entrySet()) {
-            nameStack.add(pair.getKey());
+            String subName = pair.getKey();
+            if (subName.contains("/") || subName.contains("\\") || subName.equals(".") || subName.equals("..")) {
+                throw new IOException("Unsafe archive subdirectory name: " + subName);
+            }
+            Path subDir = realTargetDir.resolve(subName).normalize();
+            if (!realTargetDir.equals(subDir.getParent()) || !subDir.startsWith(root)) {
+                throw new IOException("Archive subdirectory escapes target root: " + subName);
+            }
+            nameStack.add(subName);
             files.put(String.join("/", nameStack), new JavaLocalFiles.LocalDirectory());
-            copyDirContent(tree, pair.getValue(), targetDir.resolve(pair.getKey()));
+            copyDirContent(tree, pair.getValue(), root, subDir);
             nameStack.remove(nameStack.size() - 1);
         }
     }

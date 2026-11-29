@@ -51,35 +51,24 @@ public enum OperatingSystem {
     /**
      * macOS.
      */
-    MACOS("macos", "osx"),
+    MACOS("macos"),
     /**
      * FreeBSD.
      */
-    FREEBSD("freebsd", "linux"),
+    FREEBSD("freebsd"),
     /**
      * Unknown operating system.
      */
     UNKNOWN("universal");
 
     private final String checkedName;
-    private final String mojangName;
 
     OperatingSystem(String checkedName) {
         this.checkedName = checkedName;
-        this.mojangName = checkedName;
-    }
-
-    OperatingSystem(String checkedName, String mojangName) {
-        this.checkedName = checkedName;
-        this.mojangName = mojangName;
     }
 
     public String getCheckedName() {
         return checkedName;
-    }
-
-    public String getMojangName() {
-        return mojangName;
     }
 
     public boolean isLinuxOrBSD() {

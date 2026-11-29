@@ -107,17 +107,35 @@ internal static class XenonBootstrap
         return filtered.ToArray();
     }
 
+    private static string ComputeDirectoryMutexKey(string bundleDirectory)
+    {
+        string normalized = Path.GetFullPath(bundleDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).ToUpperInvariant();
+        using (SHA256 sha256 = SHA256.Create())
+        {
+            byte[] hash = sha256.ComputeHash(Encoding.UTF8.GetBytes(normalized));
+            return BitConverter.ToString(hash, 0, 8).Replace("-", string.Empty);
+        }
+    }
+
     private static string EnsureBundle(string executablePath, PayloadFooter footer, string bundleDirectory)
     {
         string launcherPath = Path.Combine(bundleDirectory, LauncherRelativePath);
-        string mutexName = "Local\\XenonBootstrap_" + footer.PayloadHashHex.Substring(0, 16);
+        string mutexName = "Local\\XenonBootstrap_" + ComputeDirectoryMutexKey(bundleDirectory);
         bool hasHandle = false;
 
         using (Mutex mutex = new Mutex(false, mutexName))
         {
             try
             {
-                hasHandle = mutex.WaitOne(TimeSpan.FromMinutes(5));
+                try
+                {
+                    hasHandle = mutex.WaitOne(TimeSpan.FromMinutes(5));
+                }
+                catch (AbandonedMutexException)
+                {
+                    // Previous owner terminated unexpectedly; this thread now owns the mutex.
+                    hasHandle = true;
+                }
                 if (!hasHandle)
                 {
                     throw new IOException("Timed out while waiting for the Xenon bundle lock.");
@@ -172,11 +190,23 @@ internal static class XenonBootstrap
         {
             using (FileStream executableStream = new FileStream(executablePath, FileMode.Open, FileAccess.Read, FileShare.Read))
             using (BoundedStream payloadStream = new BoundedStream(executableStream, footer.PayloadOffset, footer.PayloadLength))
-            using (ZipArchive archive = new ZipArchive(payloadStream, ZipArchiveMode.Read))
             {
-                foreach (ZipArchiveEntry entry in archive.Entries)
+                using (SHA256 sha256 = SHA256.Create())
                 {
-                    ExtractEntry(entry, temporaryDirectory);
+                    byte[] actualBytes = sha256.ComputeHash(payloadStream);
+                    string actualHashHex = BitConverter.ToString(actualBytes).Replace("-", string.Empty);
+                    if (!string.Equals(actualHashHex, footer.PayloadHashHex, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new IOException("Embedded Xenon payload SHA-256 verification failed.");
+                    }
+                }
+                payloadStream.Seek(0, SeekOrigin.Begin);
+                using (ZipArchive archive = new ZipArchive(payloadStream, ZipArchiveMode.Read))
+                {
+                    foreach (ZipArchiveEntry entry in archive.Entries)
+                    {
+                        ExtractEntry(entry, temporaryDirectory);
+                    }
                 }
             }
 
@@ -205,7 +235,14 @@ internal static class XenonBootstrap
 
             if (!Directory.Exists(bundleDirectory) && Directory.Exists(backupDirectory))
             {
-                Directory.Move(backupDirectory, bundleDirectory);
+                try
+                {
+                    Directory.Move(backupDirectory, bundleDirectory);
+                }
+                catch
+                {
+                    // Preserve original extraction exception.
+                }
             }
 
             throw;

@@ -97,6 +97,9 @@ public final class ProxyManager {
         Authenticator.setDefault(new Authenticator() {
             @Override
             protected PasswordAuthentication getPasswordAuthentication() {
+                if (getRequestorType() != RequestorType.PROXY) {
+                    return null;
+                }
                 var defaultAuthenticator = ProxyManager.defaultAuthenticator;
                 return defaultAuthenticator != null ? defaultAuthenticator.getPasswordAuthentication() : null;
             }
@@ -179,7 +182,7 @@ public final class ProxyManager {
 
         @Override
         public PasswordAuthentication getPasswordAuthentication() {
-            return getRequestorType() == RequestorType.PROXY ? new PasswordAuthentication(username, password) : null;
+            return new PasswordAuthentication(username, password.clone());
         }
     }
 

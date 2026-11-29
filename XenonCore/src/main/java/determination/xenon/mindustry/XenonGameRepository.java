@@ -88,7 +88,10 @@ public final class XenonGameRepository {
      *         dashes and underscores only
      */
     public static boolean isValidId(@Nullable String id) {
-        return id != null && !id.isBlank() && VALID_ID.matcher(id).matches();
+        if (id == null || id.isBlank() || !VALID_ID.matcher(id).matches()) {
+            return false;
+        }
+        return !id.equals(".") && !id.equals("..") && !id.chars().allMatch(c -> c == '.');
     }
 
     /** Re-read all version manifests under {@code versionsRoot}. Safe to call repeatedly. */
@@ -190,7 +193,14 @@ public final class XenonGameRepository {
     }
 
     public Path getVersionRoot(String id) {
-        return versionsRoot.resolve(id);
+        if (!isValidId(id)) {
+            throw new IllegalArgumentException("Invalid Mindustry version id: " + id);
+        }
+        Path resolved = versionsRoot.resolve(id).toAbsolutePath().normalize();
+        if (!versionsRoot.equals(resolved.getParent())) {
+            throw new IllegalArgumentException("Mindustry version id escapes versions root: " + id);
+        }
+        return resolved;
     }
 
     /**
@@ -199,11 +209,16 @@ public final class XenonGameRepository {
      * disk root even if a caller also has a current-profile repository.
      */
     public Path getVersionRoot(MindustryVersion version) {
-        if (version == null || version.getId() == null || version.getId().isBlank()) {
-            throw new IllegalArgumentException("Mindustry version id must be set");
+        if (version == null || !isValidId(version.getId())) {
+            throw new IllegalArgumentException("Mindustry version id must be valid");
         }
-        Path ownerRoot = version.getRepositoryRoot();
-        return (ownerRoot == null ? versionsRoot : ownerRoot).resolve(version.getId());
+        Path base = (version.getRepositoryRoot() == null ? versionsRoot : version.getRepositoryRoot())
+                .toAbsolutePath().normalize();
+        Path resolved = base.resolve(version.getId()).toAbsolutePath().normalize();
+        if (!base.equals(resolved.getParent())) {
+            throw new IllegalArgumentException("Mindustry version id escapes versions root: " + version.getId());
+        }
+        return resolved;
     }
 
     public Path getDataDir(String id) throws VersionNotFoundException {

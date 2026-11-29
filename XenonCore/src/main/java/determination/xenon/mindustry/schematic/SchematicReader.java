@@ -230,7 +230,10 @@ public final class SchematicReader {
                 }
                 java.util.List<SchematicBlueprint.Tile> tiles = new java.util.ArrayList<>(tileCount);
                 for (int i = 0; i < tileCount; i++) {
-                    int blockIndex = stream.readByte();
+                    int blockIndex = stream.readUnsignedByte();
+                    if (blockIndex >= blockCount) {
+                        throw new IOException("Invalid .msch block index " + blockIndex + " >= " + blockCount + " for " + msch);
+                    }
                     int position = stream.readInt();
                     if (version == 0) {
                         stream.readInt();
@@ -280,8 +283,13 @@ public final class SchematicReader {
             case 6 -> skipFully(in, 4L * in.readUnsignedShort());
             case 8 -> skipFully(in, 4L * in.readUnsignedByte());
             case 10, 15, 20 -> skipFully(in, 1);
-            case 14 -> skipFully(in, in.readInt());
-            case 16 -> skipFully(in, in.readInt());
+            case 14, 16 -> {
+                int len = in.readInt();
+                if (len < 0 || len > 4 * 1024 * 1024) {
+                    throw new IOException("Invalid .msch config payload length " + len);
+                }
+                skipFully(in, len);
+            }
             case 18 -> skipFully(in, 8L * in.readUnsignedShort());
             case 21 -> skipFully(in, 4L * in.readUnsignedShort());
             case 22 -> {

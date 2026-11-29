@@ -31,16 +31,16 @@
 本地正式版本构建需要显式指定版本环境变量，否则产物名会带 `SNAPSHOT` / `unofficial`：
 
 ```bash
-VERSION_ROOT=2.0 BUILD_NUMBER=0 VERSION_TYPE=stable \
+VERSION_ROOT=2.2 BUILD_NUMBER=2 VERSION_TYPE=stable \
   ./gradlew -g .gradle-user-home :Xenon:shadowJar :Xenon:packageWindowsSingleFileExe
 ```
 
-产物为 `Xenon-2.2.1.jar` 与 `Xenon.exe`。
+产物为 `Xenon-2.2.2.jar` 与 `Xenon.exe`。
 
-发布版本统一用脚本构建并同步到 `../构建/Xenon/`（默认 `C:\Users\华硕\Documents\codex\构建\Xenon`）：
+发布版本统一用脚本构建并同步到本地发布归档目录（默认 `../构建/Xenon/`，可通过脚本参数覆盖）：
 
 ```powershell
-pwsh -NoProfile -File scripts/build-local-release.ps1 -Version 2.2.1
+pwsh -NoProfile -File scripts/build-local-release.ps1 -Version 2.2.2
 ```
 
 脚本会设置 `VERSION_ROOT` / `BUILD_NUMBER` / `VERSION_TYPE=stable`，运行
@@ -85,7 +85,7 @@ pwsh -NoProfile -File scripts/build-local-release.ps1 -Version 2.2.1
 
 - UI 文案位于 `Xenon/src/main/resources/assets/lang/I18N*.properties`。
 - `I18N.properties`、`I18N_zh_CN.properties`、`I18N_zh.properties`、`I18N_lzh.properties` 需要保持同步；`checkTranslations` 会检查 zh_CN 键是否存在于英文/繁体，以及常见错别字。
-- 用户文档使用中文为主、英文术语保留原文的风格。
+- 用户文档遵循 [文档语言规范](STYLE_GUIDE.md)，保持中文为主、英文专有名词保留原文、中英文混排规范的统一风格。
 - `README.md` 是中文首页，`README_EN.md` 是英文版；两份都在顶部互相链接，竞品对比表同时维护在两边。
 - README 的“最后更新”由 `<!-- LAST_UPDATED:START -->` / `<!-- LAST_UPDATED:END -->` 标记包围，`.github/workflows/readme-last-updated.yml` 会在 push 与 tag 时把它改写为最新 tag 与 commit 日期；不要手工修改标记内的文字。
 - README 截图位于 `docs/images/screenshots/`，取自真实运行的 Xenon 界面；更新界面后可重新截图替换同名文件。

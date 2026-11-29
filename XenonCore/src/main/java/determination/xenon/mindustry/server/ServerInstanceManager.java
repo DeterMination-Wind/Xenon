@@ -68,10 +68,11 @@ public final class ServerInstanceManager {
     private final Path serversRoot;
     private final Map<String, ServerInstance> instances = new LinkedHashMap<>();
     private final Map<String, ServerProcess> running = new ConcurrentHashMap<>();
+    private final Map<String, Object> startLocks = new ConcurrentHashMap<>();
     private final ServerRuntimeRegistry runtimeRegistry;
 
     public ServerInstanceManager(Path serversRoot) {
-        this.serversRoot = Objects.requireNonNull(serversRoot, "serversRoot");
+        this.serversRoot = Objects.requireNonNull(serversRoot, "serversRoot").toAbsolutePath().normalize();
         this.runtimeRegistry = new ServerRuntimeRegistry(this);
     }
 
@@ -90,14 +91,19 @@ public final class ServerInstanceManager {
                 if (!Files.isDirectory(dir)) continue;
                 Path json = dir.resolve(SERVER_JSON);
                 if (!Files.isRegularFile(json)) continue;
+                String dirName = dir.getFileName().toString();
+                if (!determination.xenon.mindustry.XenonGameRepository.isValidId(dirName)) {
+                    Logger.LOG.warning("Skipping server directory with invalid id: " + dirName);
+                    continue;
+                }
                 try {
                     String text = Files.readString(json, StandardCharsets.UTF_8);
                     ServerInstance v = GSON.fromJson(text, ServerInstance.class);
                     if (v == null) continue;
-                    if (v.getId() == null || v.getId().isBlank()) {
-                        v.setId(dir.getFileName().toString());
+                    if (!dirName.equals(v.getId())) {
+                        v.setId(dirName);
                     }
-                    instances.put(v.getId(), v);
+                    instances.put(dirName, v);
                 } catch (Exception ex) {
                     Logger.LOG.warning("Failed to load Mindustry server " + dir.getFileName() + ": " + ex);
                 }
@@ -120,7 +126,14 @@ public final class ServerInstanceManager {
     }
 
     public Path getServerRoot(String id) {
-        return serversRoot.resolve(id);
+        if (!determination.xenon.mindustry.XenonGameRepository.isValidId(id)) {
+            throw new IllegalArgumentException("Invalid Mindustry server id: " + id);
+        }
+        Path resolved = serversRoot.resolve(id).toAbsolutePath().normalize();
+        if (!serversRoot.equals(resolved.getParent())) {
+            throw new IllegalArgumentException("Mindustry server id escapes servers root: " + id);
+        }
+        return resolved;
     }
 
     /**
@@ -179,44 +192,47 @@ public final class ServerInstanceManager {
         if (inst == null) {
             throw new IOException("server instance not found: " + id);
         }
-        ServerProcess existing = running.get(id);
-        if (existing != null && existing.isAlive()) {
-            throw new IOException("server " + id + " is already running");
+        Object lock = startLocks.computeIfAbsent(id, k -> new Object());
+        synchronized (lock) {
+            ServerProcess existing = running.get(id);
+            if (existing != null && existing.isAlive()) {
+                throw new IOException("server " + id + " is already running");
+            }
+
+            Path serverRoot = getServerRoot(id);
+            Path jar = inst.resolveJar(serverRoot);
+            Path dataDir = inst.resolveDataDir(serverRoot);
+
+            Files.createDirectories(serverRoot);
+            Files.createDirectories(dataDir);
+
+            if (!Files.isRegularFile(jar)) {
+                throw new IOException("server jar not found: " + jar);
+            }
+
+            List<String> cmd = new ArrayList<>();
+            cmd.add(resolveJavaExecutable(inst).toString());
+            cmd.add("-Dfile.encoding=UTF-8");
+            cmd.add("-Dmindustry.data.dir=" + dataDir.toAbsolutePath());
+            cmd.addAll(tokenize(inst.getJvmArgs()));
+            cmd.add("-jar");
+            cmd.add(jar.toAbsolutePath().toString());
+
+            ProcessBuilder pb = new ProcessBuilder(cmd);
+            pb.directory(serverRoot.toFile());
+            pb.environment().put("MINDUSTRY_DATA_DIR", dataDir.toAbsolutePath().toString());
+            pb.redirectErrorStream(false);
+
+            Logger.LOG.info("Xenon launching server " + id + ": " + String.join(" ", cmd));
+            Process raw = pb.start();
+            ServerProcess sp = new ServerProcess(id, raw, stdout, stderr);
+            running.put(id, sp);
+            // Drop the entry once the process has exited so the UI sees an
+            // accurate view. Auto-restart (W7.6) hooks in by chaining onto
+            // this future itself.
+            sp.onExit().whenComplete((code, err) -> running.remove(id, sp));
+            return sp;
         }
-
-        Path serverRoot = getServerRoot(id);
-        Path jar = inst.resolveJar(serverRoot);
-        Path dataDir = inst.resolveDataDir(serverRoot);
-
-        Files.createDirectories(serverRoot);
-        Files.createDirectories(dataDir);
-
-        if (!Files.isRegularFile(jar)) {
-            throw new IOException("server jar not found: " + jar);
-        }
-
-        List<String> cmd = new ArrayList<>();
-        cmd.add(resolveJavaExecutable(inst).toString());
-        cmd.add("-Dfile.encoding=UTF-8");
-        cmd.add("-Dmindustry.data.dir=" + dataDir.toAbsolutePath());
-        cmd.addAll(tokenize(inst.getJvmArgs()));
-        cmd.add("-jar");
-        cmd.add(jar.toAbsolutePath().toString());
-
-        ProcessBuilder pb = new ProcessBuilder(cmd);
-        pb.directory(serverRoot.toFile());
-        pb.environment().put("MINDUSTRY_DATA_DIR", dataDir.toAbsolutePath().toString());
-        pb.redirectErrorStream(false);
-
-        Logger.LOG.info("Xenon launching server " + id + ": " + String.join(" ", cmd));
-        Process raw = pb.start();
-        ServerProcess sp = new ServerProcess(id, raw, stdout, stderr);
-        running.put(id, sp);
-        // Drop the entry once the process has exited so the UI sees an
-        // accurate view. Auto-restart (W7.6) hooks in by chaining onto
-        // this future itself.
-        sp.onExit().whenComplete((code, err) -> running.remove(id, sp));
-        return sp;
     }
 
     /** Live snapshot of currently running servers, keyed by instance id. */

@@ -17,8 +17,6 @@
  */
 package determination.xenon.upgrade;
 
-import com.google.gson.Gson;
-import com.google.gson.JsonParseException;
 import javafx.application.Platform;
 import determination.xenon.EntryPoint;
 import determination.xenon.Main;
@@ -92,7 +90,6 @@ public final class UpdateHandler {
      * @return whether to exit
      */
     public static boolean processArguments(String[] args) {
-        breakForceUpdateFeature();
 
         if (isNestedApplication()) {
             // updated from old versions
@@ -463,7 +460,15 @@ public final class UpdateHandler {
     /// @return the executable to start
     /// @throws IOException when the directory does not accept the file
     static Path installExecutableFallback(Path downloaded, RemoteVersion version, Path directory) throws IOException {
-        Path target = directory.resolve("Xenon-" + version.version() + ".exe");
+        String ver = version.version();
+        if (ver == null || !ver.matches("[0-9A-Za-z._-]+") || ver.equals(".") || ver.equals("..")) {
+            throw new IOException("Refusing unsafe release version string: " + ver);
+        }
+        Path normalizedDir = directory.toAbsolutePath().normalize();
+        Path target = normalizedDir.resolve("Xenon-" + ver + ".exe").normalize();
+        if (!normalizedDir.equals(target.getParent())) {
+            throw new IOException("Resolved executable path escapes launcher directory: " + target);
+        }
         Files.move(downloaded, target, StandardCopyOption.REPLACE_EXISTING);
         return target;
     }
@@ -726,21 +731,4 @@ public final class UpdateHandler {
         return false;
     }
 
-    private static void breakForceUpdateFeature() {
-        Path hmclVersionJson = Metadata.XENON_GLOBAL_DIRECTORY.resolve("hmclver.json");
-        if (Files.isRegularFile(hmclVersionJson)) {
-            try {
-                Map<?, ?> content = new Gson().fromJson(Files.readString(hmclVersionJson), Map.class);
-                Object ver = content.get("ver");
-                if (ver instanceof String && ((String) ver).startsWith("3.")) {
-                    Files.delete(hmclVersionJson);
-                    LOG.info("Successfully broke the force update feature");
-                }
-            } catch (IOException e) {
-                LOG.warning("Failed to break the force update feature", e);
-            } catch (JsonParseException e) {
-                hmclVersionJson.toFile().delete();
-            }
-        }
-    }
 }

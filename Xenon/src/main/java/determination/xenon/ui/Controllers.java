@@ -605,12 +605,14 @@ public final class Controllers {
     }
 
     public static void onHyperlinkAction(String href) {
-        if (href.startsWith("hmcl://")) {
+        if (href.startsWith("xenon://settings/") || href.startsWith("xenon://game/") || href.startsWith("hmcl://")) {
             switch (href) {
+                case "xenon://settings/feedback":
                 case "hmcl://settings/feedback":
                     Controllers.getSettingsPage().showFeedback();
                     Controllers.navigate(Controllers.getSettingsPage());
                     break;
+                case "xenon://game/launch":
                 case "hmcl://game/launch":
                     Profile profile = Profiles.getSelectedProfile();
                     Versions.launch(profile, profile.getSelectedVersion());

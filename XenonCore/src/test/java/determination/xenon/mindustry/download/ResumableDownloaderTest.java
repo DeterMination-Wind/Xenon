@@ -137,6 +137,7 @@ public final class ResumableDownloaderTest {
     /// Writes the metadata sidecar as the downloader expects it.
     private static void writeMeta(Path target, long total) throws IOException {
         Properties properties = new Properties();
+        properties.setProperty("etag", RangeServer.ETAG);
         properties.setProperty("total", Long.toString(total));
         Path meta = ResumableDownloader.metaPath(target);
         Files.createDirectories(meta.getParent());
@@ -169,6 +170,7 @@ public final class ResumableDownloaderTest {
 
     /// HTTP server with optional Range support and an artificial delay.
     private static final class RangeServer implements AutoCloseable {
+        private static final String ETAG = "\"test-payload\"";
         private final HttpServer server;
         private final byte[] data;
         private final boolean rangeSupport;
@@ -221,6 +223,7 @@ public final class ResumableDownloaderTest {
                 return;
             }
             byte[] payload = java.util.Arrays.copyOfRange(data, start, data.length);
+            exchange.getResponseHeaders().set("ETag", ETAG);
             if (start > 0) {
                 exchange.getResponseHeaders().set("Content-Range",
                         "bytes " + start + "-" + (data.length - 1) + "/" + data.length);

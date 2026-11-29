@@ -32,7 +32,7 @@ import java.util.ResourceBundle;
  */
 public final class Main {
     private static final int MINIMUM_JAVA_VERSION = 17;
-    private static final String DOWNLOAD_PAGE = "https://hmcl.huangyuhui.net/download/";
+    private static final String DOWNLOAD_PAGE = "https://github.com/DeterMination-Wind/Xenon/releases";
 
     private Main() {
     }
@@ -120,7 +120,7 @@ public final class Main {
             SwingUtils.initLookAndFeel();
             System.err.println("The jar path contains an exclamation mark: " + jarPath);
             // No Chinese translation because both Swing and JavaFX cannot render Chinese character properly when exclamation mark exists in the path.
-            SwingUtils.showErrorDialog("Exclamation mark(!) is not allowed in the path where HMCL is in.\n" + "The path is " + jarPath);
+            SwingUtils.showErrorDialog("Exclamation mark(!) is not allowed in the path where Xenon is in.\n" + "The path is " + jarPath);
             System.exit(1);
         }
     }

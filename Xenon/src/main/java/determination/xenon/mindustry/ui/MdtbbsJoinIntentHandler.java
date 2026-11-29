@@ -139,11 +139,17 @@ public final class MdtbbsJoinIntentHandler {
         if (uri == null) return null;
         int query = uri.indexOf('?');
         if (query < 0) return null;
-        for (String pair : uri.substring(query + 1).split("&")) {
+        int fragment = uri.indexOf('#', query + 1);
+        String rawQuery = fragment < 0 ? uri.substring(query + 1) : uri.substring(query + 1, fragment);
+        for (String pair : rawQuery.split("&")) {
             int equals = pair.indexOf('=');
             if (equals < 0) continue;
             if (name.equals(pair.substring(0, equals))) {
-                return URLDecoder.decode(pair.substring(equals + 1), StandardCharsets.UTF_8);
+                try {
+                    return URLDecoder.decode(pair.substring(equals + 1), StandardCharsets.UTF_8);
+                } catch (IllegalArgumentException ignored) {
+                    return null;
+                }
             }
         }
         return null;
@@ -154,16 +160,7 @@ public final class MdtbbsJoinIntentHandler {
     /// @param uri deep link
     /// @return the intent id, or `null` when absent
     static @Nullable String parseIntentId(String uri) {
-        int query = uri.indexOf('?');
-        if (query < 0) return null;
-        for (String pair : uri.substring(query + 1).split("&")) {
-            int equals = pair.indexOf('=');
-            if (equals < 0) continue;
-            if ("intent".equals(pair.substring(0, equals))) {
-                return URLDecoder.decode(pair.substring(equals + 1), StandardCharsets.UTF_8);
-            }
-        }
-        return null;
+        return parseParameter(uri, "intent");
     }
 
     private MdtbbsJoinIntentHandler() {

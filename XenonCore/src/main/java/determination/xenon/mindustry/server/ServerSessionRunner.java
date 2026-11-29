@@ -69,11 +69,12 @@ public final class ServerSessionRunner {
      * (Started / Stdout / Stderr / Exited / Restarted) flow through
      * {@code ui} on whichever thread emits them.
      */
-    public void start(Consumer<ConsoleEvent> ui) {
+    public synchronized void start(Consumer<ConsoleEvent> ui) {
         Objects.requireNonNull(ui, "ui");
         if (supervisor != null) {
             throw new IllegalStateException("runner for " + inst.getId() + " already started");
         }
+        stopRequested = false;
         Thread t = new Thread(() -> supervise(ui), "xenon-server-runner-" + inst.getId());
         t.setDaemon(true);
         supervisor = t;
@@ -85,8 +86,12 @@ public final class ServerSessionRunner {
      * waits up to 3 s, then forces termination. Suppresses any future
      * auto-restart even if the policy would otherwise allow one.
      */
-    public void stop() {
+    public synchronized void stop() {
         stopRequested = true;
+        Thread sup = supervisor;
+        if (sup != null) {
+            sup.interrupt();
+        }
         ServerConsoleSession session = current.get();
         if (session == null || !session.isRunning()) return;
 
@@ -131,10 +136,14 @@ public final class ServerSessionRunner {
 
     private void supervise(Consumer<ConsoleEvent> ui) {
         int attempt = 0;
-        while (true) {
+        while (!stopRequested) {
             ExitWatcher watcher = new ExitWatcher();
             ServerConsoleSession session = new ServerConsoleSession(inst, mgr);
             current.set(session);
+            if (stopRequested) {
+                ui.accept(new Exited(0));
+                return;
+            }
             try {
                 session.start(event -> {
                     if (event instanceof Exited e) {

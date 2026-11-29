@@ -121,17 +121,13 @@
 
     <module name="SuppressionSingleFilter">
         <property name="checks" value="RegexpHeader"/>
-        <property name="files" value="^(?!.*[\\/]org[\\/]jackhuang[\\/]hmcl[\\/]).*$"/>
-    </module>
-
-    <module name="SuppressionSingleFilter">
-        <property name="checks" value="RegexpHeader"/>
-        <property name="files" value=".*[\\/]org[\\/]jackhuang[\\/]hmcl[\\/]ui[\\/]skin[\\/].*"/>
-    </module>
-
-    <module name="SuppressionSingleFilter">
-        <property name="checks" value="RegexpHeader"/>
         <property name="files" value=".*[\\/](ScrollUtils|TypeUtils).java"/>
+    </module>
+
+    <!-- Vendored JFoenix sources keep their upstream Apache-2.0 header. -->
+    <module name="SuppressionSingleFilter">
+        <property name="checks" value="RegexpHeader"/>
+        <property name="files" value=".*[\\/]com[\\/]jfoenix[\\/].*"/>
     </module>
 
     <module name="RegexpHeader">

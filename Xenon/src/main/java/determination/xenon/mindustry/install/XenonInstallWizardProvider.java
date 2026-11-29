@@ -177,9 +177,9 @@ public final class XenonInstallWizardProvider implements WizardProvider {
             }).setName(i18n("xenon.install.task.prepare"));
         });
 
-        // Stage 3: persist version.json — runs in parallel with installJar
-        // (only needs the directory from prepareDir, not the downloaded jar).
-        Task<Void> save = prepareDir.thenRunAsync(Schedulers.io(), () -> {
+        // Stage 3: persist version.json only after installJar succeeds so a
+        // cancelled or failed download never leaves a broken ghost instance.
+        Task<Void> save = installJar.thenRunAsync(Schedulers.io(), () -> {
             MindustryVersion v = new MindustryVersion();
             v.setId(id);
             v.setName(id);
@@ -196,30 +196,8 @@ public final class XenonInstallWizardProvider implements WizardProvider {
             LOG.info("Xenon installed " + variant + " build=" + remote.getBuild() + " as id=" + id);
         }).setName(i18n("xenon.install.task.save"));
 
-        // Stage 4 (optional): pre-install community mods — runs after save
-        // (needs repo.get(id) to resolve the data directory), in parallel with
-        // installJar. Each mod is a separate child task so TaskListPane shows
-        // individual download progress.
-        Task<Void> preloadStage = save.thenRunAsync(Schedulers.io(), () -> {
-            if (preload == null || preload.isEmpty()) return;
-            MindustryVersion v = repo.get(id).orElseThrow();
-            Path dataDir = v.resolveDataDir(versionRoot);
-            Path modsDir = dataDir.resolve("mods");
-            Files.createDirectories(modsDir);
-            MindustryModManager target = new MindustryModManager(modsDir);
-            GitHubDirectInstaller installer = new GitHubDirectInstaller(client, target);
-            for (MindustryRemoteMod mod : preload) {
-                if (mod.getRepo() == null || mod.getRepo().isBlank()) continue;
-                try {
-                    installer.installLatest(mod.getRepo(), null);
-                    LOG.info("Pre-installed mod " + mod.getRepo() + " into " + modsDir);
-                } catch (Throwable ex) {
-                    LOG.warning("Failed to pre-install " + mod.getRepo() + ": " + ex.getMessage());
-                }
-            }
-        }).setName(i18n("xenon.install.task.preload"));
-
-        // Stage 5 (optional): seed the new instance from an existing one.
+        // Stage 4 (optional): seed the new instance from an existing one before
+        // preloading mods so both stages never race on the same mods directory.
         String copyFrom = settings.get(WizardKeys.COPY_FROM);
         Task<Void> copyStage = save.thenRunAsync(Schedulers.io(), () -> {
             if (copyFrom == null || copyFrom.isBlank()) return;
@@ -253,17 +231,39 @@ public final class XenonInstallWizardProvider implements WizardProvider {
             }
         }).setName(i18n("xenon.install.task.migrate"));
 
-        // installJar, preloadStage and copyStage run in parallel off save;
-        // whenComplete fires after every branch finished. The pause control
-        // of the download task is published on the composed task so the
-        // wizard dialog can offer pause/resume.
-        Task<Void> pipeline = Task.allOf(installJar, preloadStage, copyStage)
+        // Stage 5 (optional): pre-install community mods after migration finishes.
+        Task<Void> preloadStage = copyStage.thenRunAsync(Schedulers.io(), () -> {
+            if (preload == null || preload.isEmpty()) return;
+            MindustryVersion v = repo.get(id).orElseThrow();
+            Path dataDir = v.resolveDataDir(versionRoot);
+            Path modsDir = dataDir.resolve("mods");
+            Files.createDirectories(modsDir);
+            MindustryModManager target = new MindustryModManager(modsDir);
+            GitHubDirectInstaller installer = new GitHubDirectInstaller(client, target);
+            for (MindustryRemoteMod mod : preload) {
+                if (mod.getRepo() == null || mod.getRepo().isBlank()) continue;
+                try {
+                    installer.installLatest(mod.getRepo(), null);
+                    LOG.info("Pre-installed mod " + mod.getRepo() + " into " + modsDir);
+                } catch (Throwable ex) {
+                    LOG.warning("Failed to pre-install " + mod.getRepo() + ": " + ex.getMessage());
+                }
+            }
+        }).setName(i18n("xenon.install.task.preload"));
+
+        // Pipeline runs installJar -> save -> copyStage -> preloadStage.
+        // Clean up the partial directory if installation fails or is cancelled.
+        Task<Void> pipeline = preloadStage
+                .whenComplete(Schedulers.io(), exception -> {
+                    if (exception != null && !repo.has(id) && Files.isDirectory(versionRoot)) {
+                        try {
+                            FileUtils.deleteDirectory(versionRoot);
+                        } catch (IOException cleanupEx) {
+                            LOG.warning("Failed to clean up partial install dir " + versionRoot, cleanupEx);
+                        }
+                    }
+                })
                 .whenComplete(Schedulers.javafx(), exception -> {
-                    // Kick the HMCL versions listener so MainPage / sidebar
-                    // re-runs its merge of HMCL + XenonGameRepository and the
-                    // newly installed Mindustry instance shows up immediately
-                    // (without it the launch button stays in "no game" state
-                    // until the user navigates somewhere that refreshes).
                     if (exception == null && profile != null) {
                         repo.get(id).ifPresent(version -> MindustryImportFlow.selectVersion(profile, version));
                     }

@@ -117,26 +117,4 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
     public void showMapDownloads() {
         tab.select(mapTab, false);
     }
-
-    /// Selects the MDTBBS resource tab.
-    public void showResourceDownloads() {
-        tab.select(resourceTab, false);
-    }
-
-    // ---- HMCL ABI shims (no-ops on Xenon) ---------------------------------
-
-    /** No-op on Xenon: there is no Mindustry modpack tab. */
-    public void showModpackDownloads() {
-        tab.select(newGameTab, false);
-    }
-
-    /** Resource packs are treated as ordinary mods on Xenon. */
-    public void showResourcepackDownloads() {
-        tab.select(modTab, false);
-    }
-
-    /** No-op on Xenon: Mindustry has no shipped world catalog. */
-    public void showWorldDownloads() {
-        tab.select(mapTab, false);
-    }
 }

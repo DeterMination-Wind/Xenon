@@ -103,13 +103,13 @@ public final class SingleInstanceManager {
     private static @Nullable Stage stage;
 
     /// Registry owning this process's record, or `null` while disabled.
-    private static @Nullable LauncherInstanceRegistry registry;
+    private static volatile @Nullable LauncherInstanceRegistry registry;
 
     /// Control server of this process, or `null` while disabled.
-    private static @Nullable LauncherInstanceServer server;
+    private static volatile @Nullable LauncherInstanceServer server;
 
     /// Token accepted by the control server, or `null` while disabled.
-    private static @Nullable String token;
+    private static volatile @Nullable String token;
 
     /// Single-instance mode selected by configuration.
     private enum Mode {
@@ -239,14 +239,12 @@ public final class SingleInstanceManager {
             newRegistry = new LauncherInstanceRegistry(INSTANCE_DIRECTORY);
             String newToken = UUID.randomUUID().toString().replace("-", "");
             newServer = new LauncherInstanceServer(newToken, SingleInstanceManager::handle);
-            newServer.start();
-
-            // Publish the identity of this process before the record becomes
-            // discoverable, otherwise a very fast starter could observe the
-            // record and get rejected by a not yet initialized handler.
+            // Publish identity before starting the server thread so incoming
+            // requests immediately observe the token.
             registry = newRegistry;
             server = newServer;
             token = newToken;
+            newServer.start();
 
             Path jar = JarUtils.thisJarPath();
             LauncherInstance instance = new LauncherInstance(

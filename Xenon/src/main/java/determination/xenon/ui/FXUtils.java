@@ -711,10 +711,31 @@ public final class FXUtils {
      * @param link null is allowed but will be ignored
      */
     public static void openLink(String link) {
-        if (link == null)
+        if (link == null || link.isBlank())
             return;
 
         String uri = NetworkUtils.encodeLocation(link);
+        try {
+            URI parsed = URI.create(uri);
+            String scheme = parsed.getScheme();
+            if (scheme == null) {
+                LOG.warning("Rejected link without URI scheme: " + link);
+                return;
+            }
+            String lowerScheme = scheme.toLowerCase(Locale.ROOT);
+            if ("http".equals(lowerScheme) || "https".equals(lowerScheme)) {
+                if (parsed.getHost() == null || parsed.getHost().isBlank()) {
+                    LOG.warning("Rejected HTTP(S) link without host: " + link);
+                    return;
+                }
+            } else if (!"mailto".equals(lowerScheme)) {
+                LOG.warning("Rejected link with disallowed URI scheme: " + scheme);
+                return;
+            }
+        } catch (IllegalArgumentException e) {
+            LOG.warning("Rejected malformed link: " + link, e);
+            return;
+        }
         thread(() -> {
             try {
                 if (OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS) {

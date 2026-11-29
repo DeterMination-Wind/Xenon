@@ -53,7 +53,7 @@ import static determination.xenon.util.logging.Logger.LOG;
 /// All settings are stored on the instance manifest. Builds run one at a time;
 /// changes that arrive during a build schedule exactly one follow-up build.
 @NotNullByDefault
-public final class MindustryDevPane extends VBox {
+public final class MindustryDevPane extends VBox implements determination.xenon.ui.construct.PageAware {
 
     private final MindustryVersion version;
     private final Path dataDir;
@@ -147,18 +147,51 @@ public final class MindustryDevPane extends VBox {
         });
     }
 
+    private @Nullable Path watchedDir;
+
+    @Override
+    public void onPageShown() {
+        refreshWatcher();
+    }
+
+    @Override
+    public void onPageHidden() {
+        MindustryDevWatcher current = watcher;
+        if (current != null) {
+            current.close();
+            watcher = null;
+            watchedDir = null;
+        }
+    }
+
     /// Starts or stops the watcher to match the current settings.
     private void refreshWatcher() {
         MindustryDevWatcher current = watcher;
+        Path candidateDir = null;
         if (autoRebuild.isSelected() && version.getDevProjectDir() != null
-                && !version.getDevProjectDir().isBlank()
-                && Files.isDirectory(Path.of(version.getDevProjectDir()))) {
-            if (current != null) {
+                && !version.getDevProjectDir().isBlank()) {
+            try {
+                Path parsed = Path.of(version.getDevProjectDir()).toAbsolutePath().normalize();
+                if (Files.isDirectory(parsed)) {
+                    candidateDir = parsed;
+                }
+            } catch (java.nio.file.InvalidPathException ignored) {
+                candidateDir = null;
+            }
+        }
+        if (candidateDir != null) {
+            if (current != null && candidateDir.equals(watchedDir)) {
                 return;
             }
+            if (current != null) {
+                current.close();
+                watcher = null;
+                watchedDir = null;
+            }
             try {
-                watcher = new MindustryDevWatcher(Path.of(version.getDevProjectDir()),
-                        () -> runBuild(false));
+                watcher = new MindustryDevWatcher(candidateDir,
+                        () -> Platform.runLater(() -> runBuild(false)));
+                watchedDir = candidateDir;
                 status.setText(i18n("xenon.dev.watching"));
             } catch (IOException e) {
                 status.setText(i18n("xenon.dev.watch_failed", e.getMessage()));
@@ -168,6 +201,7 @@ public final class MindustryDevPane extends VBox {
         if (current != null) {
             current.close();
             watcher = null;
+            watchedDir = null;
         }
     }
 
@@ -181,7 +215,13 @@ public final class MindustryDevPane extends VBox {
             return;
         }
         String project = projectField.getText() == null ? "" : projectField.getText().trim();
-        if (project.isBlank() || !Files.isDirectory(Path.of(project))) {
+        Path projectPath;
+        try {
+            projectPath = project.isBlank() ? null : Path.of(project);
+        } catch (java.nio.file.InvalidPathException ignored) {
+            projectPath = null;
+        }
+        if (projectPath == null || !Files.isDirectory(projectPath)) {
             building.set(false);
             status.setText(i18n("xenon.dev.project.missing"));
             return;

@@ -103,8 +103,5 @@ public final class CrashReporter implements Thread.UncaughtExceptionHandler {
             LOG.error("Unable to handle uncaught exception", handlingException);
         }
 
-        XenonAnalytics.shutdown();
-        FileSaver.shutdown();
-        LOG.shutdown();
     }
 }

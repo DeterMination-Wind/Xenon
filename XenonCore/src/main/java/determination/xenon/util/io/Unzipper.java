@@ -86,11 +86,11 @@ public final class Unzipper {
     public void unzip() throws IOException {
         Path destDir = this.dest.toAbsolutePath().normalize();
         Files.createDirectories(destDir);
+        Path realDestDir = destDir.toRealPath();
 
-        CopyOption[] copyOptions = replaceExistentFile
-                ? new CopyOption[]{StandardCopyOption.REPLACE_EXISTING}
-                : new CopyOption[]{};
-
+        long maxEntries = 20_000L;
+        long maxTotalBytes = 4L * 1024L * 1024L * 1024L;
+        long totalBytes = 0L;
         long entryCount = 0L;
         try (ZipArchiveReader reader = CompressingUtils.openZipFileWithPossibleEncoding(zipFile, encoding)) {
             String pathPrefix = StringUtils.addSuffix(subDirectory, "/");
@@ -112,11 +112,23 @@ public final class Unzipper {
                 }
 
                 entryCount++;
+                if (entryCount > maxEntries) {
+                    throw new IOException("Zip archive exceeds maximum entry limit (" + maxEntries + ")");
+                }
 
                 if (entry.isDirectory()) {
                     Files.createDirectories(destFile);
+                    if (!destFile.toRealPath().startsWith(realDestDir)) {
+                        throw new IOException("Zip entry directory escapes destination via symlink: " + entry.getName());
+                    }
                 } else {
-                    Files.createDirectories(destFile.getParent());
+                    Path parent = destFile.getParent();
+                    if (parent != null) {
+                        Files.createDirectories(parent);
+                        if (!parent.toRealPath().startsWith(realDestDir)) {
+                            throw new IOException("Zip entry parent escapes destination via symlink: " + entry.getName());
+                        }
+                    }
                     if (entry.isUnixSymlink()) {
                         String linkTarget = reader.getUnixSymlink(entry);
                         if (replaceExistentFile)
@@ -129,7 +141,12 @@ public final class Unzipper {
                             throw new IOException("Zip entry has an invalid symlink target: " + entry.getName(), e);
                         }
 
-                        if (!destFile.getParent().resolve(targetPath).toAbsolutePath().normalize().startsWith(destDir)) {
+                        if (targetPath.isAbsolute()) {
+                            throw new IOException("Zip entry is trying to create an absolute symlink: " + entry.getName());
+                        }
+                        Path realParent = parent != null ? parent.toRealPath() : realDestDir;
+                        Path resolvedTarget = realParent.resolve(targetPath).normalize();
+                        if (!resolvedTarget.startsWith(realDestDir)) {
                             throw new IOException("Zip entry is trying to create a symlink outside of the destination directory: " + entry.getName());
                         }
 
@@ -138,11 +155,30 @@ public final class Unzipper {
                         } catch (FileAlreadyExistsException ignored) {
                         }
                     } else {
-                        try (InputStream input = reader.getInputStream(entry)) {
-                            Files.copy(input, destFile, copyOptions);
-                        } catch (FileAlreadyExistsException e) {
-                            if (replaceExistentFile)
-                                throw e;
+                        if (Files.isSymbolicLink(destFile)) {
+                            if (replaceExistentFile) {
+                                Files.delete(destFile);
+                            } else {
+                                continue;
+                            }
+                        }
+                        if (!replaceExistentFile && Files.exists(destFile)) {
+                            continue;
+                        }
+                        try (InputStream input = reader.getInputStream(entry);
+                             java.io.OutputStream output = Files.newOutputStream(destFile,
+                                     java.nio.file.StandardOpenOption.CREATE,
+                                     java.nio.file.StandardOpenOption.TRUNCATE_EXISTING,
+                                     java.nio.file.StandardOpenOption.WRITE)) {
+                            byte[] buffer = new byte[8192];
+                            int read;
+                            while ((read = input.read(buffer)) != -1) {
+                                totalBytes += read;
+                                if (totalBytes > maxTotalBytes) {
+                                    throw new IOException("Zip archive exceeds maximum uncompressed size (" + maxTotalBytes + " bytes)");
+                                }
+                                output.write(buffer, 0, read);
+                            }
                         }
 
                         if (entry.getUnixMode() != 0 && OperatingSystem.CURRENT_OS != OperatingSystem.WINDOWS) {

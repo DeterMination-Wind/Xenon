@@ -79,7 +79,7 @@ public final class EasyTierRuntime {
     private final Path installRoot;
     private final @Nullable Path cachesRoot;
 
-    private @Nullable Process process;
+    private volatile @Nullable Process process;
     private volatile @Nullable String roomCode;
 
     /// Creates a runtime rooted at `installRoot`.
@@ -139,8 +139,19 @@ public final class EasyTierRuntime {
                 .orElseThrow(() -> new IOException("EasyTier asset disappeared: " + assetName));
 
         Files.createDirectories(installRoot);
-        Path versionDir = installRoot.resolve(release.getTagName());
-        Path zip = installRoot.resolve(assetName + ".download");
+        Path normalizedRoot = installRoot.toAbsolutePath().normalize();
+        String tagName = release.getTagName();
+        if (!tagName.matches("[A-Za-z0-9._-]+") || tagName.equals(".") || tagName.equals("..")) {
+            throw new IOException("Unsafe EasyTier release tag: " + tagName);
+        }
+        if (assetName.contains("/") || assetName.contains("\\") || assetName.contains("..")) {
+            throw new IOException("Unsafe EasyTier asset name: " + assetName);
+        }
+        Path versionDir = normalizedRoot.resolve(tagName).normalize();
+        Path zip = normalizedRoot.resolve(assetName + ".download").normalize();
+        if (!normalizedRoot.equals(versionDir.getParent()) || !normalizedRoot.equals(zip.getParent())) {
+            throw new IOException("EasyTier install path escapes installRoot");
+        }
         try {
             client.downloadAsset(asset, zip, progress);
             // Re-installations replace the previous extraction.
@@ -178,7 +189,7 @@ public final class EasyTierRuntime {
     /// @throws IOException when EasyTier is missing, the code is invalid, or
     ///                     the process dies during startup (for example for
     ///                     lack of TUN privileges)
-    public void start(String roomCode) throws IOException {
+    public synchronized void start(String roomCode) throws IOException {
         Objects.requireNonNull(roomCode, "roomCode");
         if (!ROOM_PATTERN.matcher(roomCode).matches()) {
             throw new IOException("Room code must be six digits");
@@ -233,7 +244,7 @@ public final class EasyTierRuntime {
     }
 
     /// Stops the room process, if one is running.
-    public void stop() {
+    public synchronized void stop() {
         Process current = process;
         process = null;
         roomCode = null;
@@ -268,17 +279,32 @@ public final class EasyTierRuntime {
             builder.directory(cliDir.toFile());
         }
         Process cliProcess = builder.start();
+        java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+        Thread reader = new Thread(() -> {
+            try (java.io.InputStream in = cliProcess.getInputStream()) {
+                in.transferTo(buffer);
+            } catch (IOException ignored) {
+            }
+        }, "xenon-easytier-cli-reader");
+        reader.setDaemon(true);
+        reader.start();
         try {
             if (!cliProcess.waitFor(CLI_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 cliProcess.destroyForcibly();
                 throw new IOException("easytier-cli peer timed out");
             }
+            reader.join(2000L);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             cliProcess.destroyForcibly();
             throw new IOException("Interrupted running easytier-cli", e);
+        } finally {
+            try {
+                cliProcess.getOutputStream().close();
+            } catch (IOException ignored) {
+            }
         }
-        String output = new String(cliProcess.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        String output = buffer.toString(StandardCharsets.UTF_8);
         return parsePeers(output);
     }
 

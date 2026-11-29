@@ -9,7 +9,7 @@
 
 ---
 
-**English** | 中文
+**English** | [中文](../README.md) | [English Home](../README_EN.md)
 
 ## Introduction
 
@@ -34,12 +34,11 @@ Xenon manages 5 Mindustry-desktop client variants — Vanilla, Bleeding-Edge, Mi
 
 ## Quick Start
 
-1. Download the [latest release](https://github.com/DeterMination-Wind/Xenon/releases) and unzip
-2. Run `Xenon.bat` (Windows) or `Xenon.sh` (Linux/macOS)
-3. Sidebar → "Install Mindustry" → pick a variant → install
-4. Sidebar → "Mindustry Versions" → Launch
+1. Download the [latest release](https://github.com/DeterMination-Wind/Xenon/releases): use the single-file `Xenon.exe` on Windows, or run `java -jar Xenon-<version>.jar` (Java 17+) on macOS / Linux.
+2. Sidebar → **Install Mindustry** → pick a variant → install.
+3. Sidebar → **Mindustry Versions** → **Launch** (its isolated data directory is prepared automatically on first launch).
 
-If Java 17+ is missing, the launcher will download it automatically.
+See also: [User Guide](USAGE.md) · [Development & Build](DEVELOPMENT.md) · [Style Guide](STYLE_GUIDE.md) · [Feature Matrix](../FEATURE.md).
 
 ## Build
 

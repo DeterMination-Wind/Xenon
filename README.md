@@ -17,7 +17,7 @@
 
 Xenon 是面向 Mindustry 玩家和服主的跨平台桌面启动器与实例管理器。它把游戏安装、版本切换、Mod、地图、蓝图、存档、云存档、MDTBBS 社区、联机与服务器维护集中到一个入口，并让每个实例拥有独立的 Java、启动参数和数据目录。
 
-Xenon 源自 [HMCL](https://github.com/HMCL-dev/HMCL)，但工作流围绕 Mindustry 重新组织。中国大陆用户可通过内置镜像、Wayzer 的 GitHub 镜像、MDT BBS 文件站与公共 GitHub 镜像获得 1–30 MB/s 的下载体验；原版安装包优先走 MDT 文件站，失败时自动回退。
+Xenon 源自 [HMCL](https://github.com/HMCL-dev/HMCL)，但工作流完全围绕 Mindustry 重新组织。中国大陆用户可通过内置镜像、Wayzer 的 GitHub 镜像、MDTBBS 文件站与公共 GitHub 镜像获得 1–30 MB/s 的下载体验；原版安装包优先走 MDTBBS 文件站，失败时自动回退。
 
 ## 界面预览
 
@@ -32,19 +32,19 @@ Xenon 源自 [HMCL](https://github.com/HMCL-dev/HMCL)，但工作流围绕 Mindu
 ## 核心能力
 
 - **实例隔离与版本管理**：原版、BE、MindustryX、CN-ARC、Foo Client、本地 jar 与 Steam 安装可以并存并可选各自隔离。
-- **安装与下载**：自动准备 Java 与数据目录，支持断点续传、暂停/继续、下载来源档位、和镜像加速。
-- **内容管理**：Mod 国内镜像索引和资源、Mod 批量启停、拖拽导入；WZ/MDTBBS地图、蓝图启动器内浏览安装与导入导出；游戏外 `settings.bin` 表格化编辑与备份。
-- **存档与云存档**：本地备份/导出、删除进回收站、长会话退出后自动备份；云存档支持单存档快照、冲突保留两份、文件级差量快照，以及整实例归档和按实例自动同步。
-- **MDTBBS 联机**：公开房间大厅、按可见范围与加入权限建房、房主审批、实时事件、好友邀请/加入动作、按用户名搜索并邀请，以及伪局域网自动发现，客人可直接从游戏内 LAN 列表进入。所有操作在游戏内完成。
-- **服务器管理**：多服务器实例、控制台、自动重启，以及自动配置 [ScriptAgent4Mindustry](https://github.com/way-zer/ScriptAgent4Mindustry) 脚本环境。
-- **排障与维护**：游戏外导出实例日志、崩溃报告；游戏外提供兼容检查、内存建议、实例迁移、回收站功能。
+- **安装与下载**：自动准备 Java 与数据目录，支持断点续传、暂停/继续、下载来源档位与镜像加速。
+- **内容管理**：内置 Mod 国内镜像索引与资源、Mod 批量启停与拖拽导入；支持在启动器内浏览、安装与导入导出 WZ / MDTBBS 地图与蓝图，并在游戏外对 `settings.bin` 进行表格化编辑与自动备份。
+- **存档与云存档**：支持本地备份/导出、移入回收站及长会话退出后自动备份；云存档支持单存档快照、冲突保留两份、文件级差量快照，以及整实例归档和按实例自动同步。
+- **MDTBBS 联机**：支持公开房间大厅、按可见范围与加入权限建房、房主审批、实时事件、好友邀请/加入、按用户名搜索并邀请，以及伪局域网自动发现。房间创建、浏览与审批均在启动器内完成，客人可直接从游戏内 LAN 列表加入。
+- **服务器管理**：多服务器实例、实时控制台、自动重启，以及自动配置 [ScriptAgent4Mindustry](https://github.com/way-zer/ScriptAgent4Mindustry) 脚本环境。
+- **排障与维护**：支持在游戏外导出实例日志与崩溃报告，并提供兼容性检查、内存建议、实例迁移与回收站功能。
 
 ## 快速开始
 
 1. 下载 [最新 Release](https://github.com/DeterMination-Wind/Xenon/releases)：Windows 用单文件 `Xenon.exe`，macOS/Linux 用 `.jar`（需要 Java 17+）。
 2. 启动 Xenon，选择 `Install Mindustry` 并安装一个版本。
 3. 打开 `Mindustry Versions`，启动实例；首次启动会自动准备数据目录。
-4. 需要登录 MDTBBS 时，按提示在系统浏览器完成 MindAuth 授权登录你的 MDTBBS账号。
+4. 需要登录 MDTBBS 时，按提示在系统浏览器中完成 MindAuth 授权，即可登录你的 MDTBBS 账号。
 
 ## 与竞品的比较
 
@@ -104,6 +104,7 @@ Xenon 源自 [HMCL](https://github.com/HMCL-dev/HMCL)，但工作流围绕 Mindu
 - [用户手册](docs/USAGE.md)：安装、Mod、存档、联机、服务器与 ScriptAgent 的详细操作。
 - [完整功能列表](FEATURE.md)：所有能力与版本差异。
 - [开发与构建](docs/DEVELOPMENT.md)：构建、测试、打包与发布流程。
+- [文档语言规范](docs/STYLE_GUIDE.md)：术语表、中英文排版与双语文档维护标准。
 - [更新日志](CHANGELOG.md)：版本变更记录。
 
 ## 联系方式
@@ -114,7 +115,7 @@ Xenon 源自 [HMCL](https://github.com/HMCL-dev/HMCL)，但工作流围绕 Mindu
 
 ## 致谢
 
-感谢 [Wayzer / TinyLake](https://github.com/way-zer)（ScriptAgent、MindustryX 与 GitHub 镜像）、[DeterMination](https://github.com/DeterMination-Wind)（镜像与维护服务）、[MDTbbs](https://mdtbbs.cn/)（原版端国内下载镜像）、[休闲 / Xiuxian](https://alist.mindustry.ltd/Github/MindustryX)（MindustryX 镜像）、[爱看番的年兽sama](https://space.bilibili.com/433674920)（默认背景图）、[HMCL 团队](https://github.com/HMCL-dev/HMCL)（项目基础）、[Anuken](https://github.com/Anuken)（Mindustry）以及所有 [GitHub 贡献者](https://github.com/DeterMination-Wind/Xenon/graphs/contributors)。
+感谢 [Wayzer / TinyLake](https://github.com/way-zer)（ScriptAgent、MindustryX 与 GitHub 镜像）、[DeterMination](https://github.com/DeterMination-Wind)（镜像与维护服务）、[MDTBBS](https://mdtbbs.cn/)（原版端国内下载镜像）、[休闲 / Xiuxian](https://alist.mindustry.ltd/Github/MindustryX)（MindustryX 镜像）、[爱看番的年兽sama](https://space.bilibili.com/433674920)（默认背景图）、[HMCL 团队](https://github.com/HMCL-dev/HMCL)（项目基础）、[Anuken](https://github.com/Anuken)（Mindustry）以及所有 [GitHub 贡献者](https://github.com/DeterMination-Wind/Xenon/graphs/contributors)。
 
 ## License
 

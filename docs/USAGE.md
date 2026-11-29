@@ -1,17 +1,16 @@
 # Xenon 用户手册
 
-本手册面向 Xenon 1.17，按功能给出操作路径与预期结果，方便上手和排错。
+本手册面向 Xenon 2.2，按功能给出操作路径与预期结果，方便上手与排错。
 
 ## 1. 安装 Xenon
 
-### 1.1 Portable(便携版)
+### 1.1 发行版与便携包
 
-1. 解压 `Xenon-portable-<版本>.zip` 到任意目录；
-2. Windows 双击 `Xenon.bat`；Linux/macOS 执行 `chmod +x Xenon.sh && ./Xenon.sh`；
-3. 第一次启动会创建数据目录：
-   - Windows: `%APPDATA%\Xenon`
-   - Linux: `~/.xenon`(或 `$XDG_DATA_HOME/Xenon`)
-   - macOS: `~/Library/Application Support/Xenon`
+1. Windows 用户可直接运行单文件 `Xenon.exe`，或解压 `Xenon-portable-<版本>.zip`；macOS / Linux 用户使用 Java 17+ 运行 `java -jar Xenon-<版本>.jar`；
+2. 首次启动会自动创建默认数据目录：
+   - Windows：`%APPDATA%\Xenon`
+   - Linux：`~/.xenon`（或 `$XDG_DATA_HOME/Xenon`）
+   - macOS：`~/Library/Application Support/Xenon`
 
 ### 1.2 系统包(msi / dmg / deb / AppImage)
 
@@ -43,7 +42,7 @@
 - **断点续传**:中断(网络失败、关闭启动器)后重新下载会从已下载的字节继续；
 - **暂停 / 继续**:下载进度对话框里有「暂停」按钮，暂停时不会占用带宽，继续后从原位置接续；
 - **取消即清理**:点「取消」会停止下载并删除临时文件；
-- **镜像自动回退**:优先使用 MDT 文件站与国内镜像，不可用时自动切换，全程无需手动干预。
+- **镜像自动回退**：优先使用 MDTBBS 文件站与国内镜像，不可用时自动切换，全程无需手动干预。
 
 校验：暂停后进度条不再增长；继续或重启后重新下载时进度从上次位置开始。
 
@@ -69,7 +68,7 @@
 1. 侧栏点 "Import Mindustry jar"；
 2. FileChooser 选 `.jar`；
 3. 输入 id；
-4. Xenon 自动从文件名识别 build / 变体 / Java 需求；保存到 `<config>/versions/<id>/<id>.jar` 并启动。
+4. Xenon 会直接读取 JAR 内的 `version.properties` 与 `Main-Class` 来校验版本号、构建类型与 Java 需求，保存到 `<config>/versions/<id>/<id>.jar` 后即可启动。
 
 ## 5. Mod 管理
 

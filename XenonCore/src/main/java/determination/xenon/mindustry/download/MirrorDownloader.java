@@ -519,10 +519,14 @@ public final class MirrorDownloader {
                     .header("User-Agent", "Xenon-Launcher")
                     .build();
             HttpResponse<InputStream> resp = http.send(req, HttpResponse.BodyHandlers.ofInputStream());
-            try (InputStream in = resp.body()) {
-                in.transferTo(OutputStream.nullOutputStream());
-            }
             int code = resp.statusCode();
+            try (InputStream in = resp.body()) {
+                if (code == 206) {
+                    in.transferTo(OutputStream.nullOutputStream());
+                } else {
+                    in.read();
+                }
+            }
             // 200 or 206 (partial content) are both fine.
             if (code != 200 && code != 206) {
                 return null;
@@ -552,7 +556,7 @@ public final class MirrorDownloader {
 
         ConcurrentHashMap<RaceState, CompletableFuture<Void>> tasks = new ConcurrentHashMap<>();
         for (RaceState s : states) {
-            tasks.put(s, CompletableFuture.runAsync(() -> downloadOne(s)));
+            tasks.put(s, CompletableFuture.runAsync(() -> downloadOne(s, expectedSize)));
         }
 
         long raceStart = System.currentTimeMillis();
@@ -584,7 +588,11 @@ public final class MirrorDownloader {
         // Compute speeds. We no longer fail if all mirrors are "slow" —
         // a 200 KiB/s download still beats throwing the user back to a
         // dialog. Just rank by current bytes/sec and keep the top K.
-        states.sort(Comparator.comparingLong(this::speedBps).reversed());
+        java.util.Map<RaceState, Long> speedSnapshot = new java.util.IdentityHashMap<>();
+        for (RaceState s : states) {
+            speedSnapshot.put(s, speedBps(s));
+        }
+        states.sort(Comparator.comparingLong((RaceState s) -> speedSnapshot.getOrDefault(s, 0L)).reversed());
 
         // Keep the fastest K, abort the rest.
         List<RaceState> keep = new ArrayList<>(states.subList(0, Math.min(KEEP_FASTEST, states.size())));
@@ -636,7 +644,7 @@ public final class MirrorDownloader {
     }
 
     /// Downloads one racing candidate into its temp file.
-    private void downloadOne(RaceState s) {
+    private void downloadOne(RaceState s, long expectedSize) {
         try {
             HttpRequest req = HttpRequest.newBuilder(NetworkUtils.resolvePlayMirrorIp(URI.create(s.probe.url)))
                     .GET()
@@ -646,9 +654,10 @@ public final class MirrorDownloader {
                     .build();
             HttpResponse<InputStream> resp = http.send(req, HttpResponse.BodyHandlers.ofInputStream());
             if (resp.statusCode() / 100 != 2) {
-                try (InputStream drain = resp.body()) { drain.transferTo(OutputStream.nullOutputStream()); }
+                try (InputStream drain = resp.body()) { drain.read(); }
                 throw new IOException("HTTP " + resp.statusCode());
             }
+            long contentLength = resp.headers().firstValueAsLong("Content-Length").orElse(-1L);
             s.in = resp.body();
             try (InputStream in = s.in;
                  OutputStream out = Files.newOutputStream(s.temp,
@@ -667,6 +676,16 @@ public final class MirrorDownloader {
                     s.bytes.addAndGet(n);
                     FetchTask.recordDownloadedBytes(n);
                 }
+            }
+            long received = s.bytes.get();
+            if (received <= 0L) {
+                throw new IOException("Empty response body");
+            }
+            if (contentLength > 0L && received != contentLength) {
+                throw new IOException("Truncated response: got " + received + " of " + contentLength + " bytes");
+            }
+            if (expectedSize > 0L && received != expectedSize) {
+                throw new IOException("Unexpected size: got " + received + " of " + expectedSize + " bytes");
             }
             s.finishedAt = System.currentTimeMillis();
             s.done = true;

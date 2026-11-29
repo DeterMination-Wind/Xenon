@@ -90,21 +90,6 @@ public final class GlobalConfig extends ObservableSetting {
         this.logRetention.set(logRetention);
     }
 
-    @SerializedName("enableOfflineAccount")
-    private final BooleanProperty enableOfflineAccount = new SimpleBooleanProperty(false);
-
-    public BooleanProperty enableOfflineAccountProperty() {
-        return enableOfflineAccount;
-    }
-
-    public boolean isEnableOfflineAccount() {
-        return enableOfflineAccount.get();
-    }
-
-    public void setEnableOfflineAccount(boolean value) {
-        enableOfflineAccount.set(value);
-    }
-
     @SerializedName("analyticsEnabled")
     private final BooleanProperty analyticsEnabled = new SimpleBooleanProperty(true);
 
