@@ -20,6 +20,7 @@ package determination.xenon;
 import determination.xenon.analytics.XenonAnalytics;
 import determination.xenon.util.FileSaver;
 import determination.xenon.util.SelfDependencyPatcher;
+import determination.xenon.util.StartupFailureDialog;
 import determination.xenon.util.SwingUtils;
 import determination.xenon.java.JavaRuntime;
 import determination.xenon.util.io.FileUtils;
@@ -68,7 +69,11 @@ public final class EntryPoint {
         addEnableNativeAccess();
         enableUnsafeMemoryAccess();
 
-        Launcher.main(args);
+        try {
+            Launcher.main(args);
+        } catch (Throwable e) {
+            StartupFailureDialog.showAndExit(e);
+        }
     }
 
     public static void exit(int exitCode) {

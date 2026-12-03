@@ -69,31 +69,32 @@ import static determination.xenon.util.logging.Logger.LOG;
 public final class Launcher extends Application {
     public static final CookieManager COOKIE_MANAGER = new CookieManager();
     private static volatile boolean stoppingApplication;
+    private static volatile boolean primaryStageShown;
 
     @Override
     public void start(Stage primaryStage) {
         Thread.currentThread().setUncaughtExceptionHandler(CRASH_REPORTER);
 
-        CookieHandler.setDefault(COOKIE_MANAGER);
-
-        LOG.info("JavaFX Version: " + System.getProperty("javafx.runtime.version"));
-        LOG.info("Prism Pipeline: " + FXUtils.GRAPHICS_PIPELINE);
-        LOG.info("Dark Mode: " + Optional.ofNullable(FXUtils.DARK_MODE).map(ObservableBooleanValue::get).orElse(false));
-        LOG.info("Reduced Motion: " + Objects.requireNonNullElse(FXUtils.REDUCED_MOTION, false));
-
-        if (Screen.getScreens().isEmpty()) {
-            LOG.info("No screen");
-        } else {
-            StringBuilder builder = new StringBuilder("Screens:");
-            int count = 0;
-            for (Screen screen : Screen.getScreens()) {
-                builder.append("\n - Screen ").append(++count).append(": ");
-                appendScreen(builder, screen);
-            }
-            LOG.info(builder.toString());
-        }
-
         try {
+            CookieHandler.setDefault(COOKIE_MANAGER);
+
+            LOG.info("JavaFX Version: " + System.getProperty("javafx.runtime.version"));
+            LOG.info("Prism Pipeline: " + FXUtils.GRAPHICS_PIPELINE);
+            LOG.info("Dark Mode: " + Optional.ofNullable(FXUtils.DARK_MODE).map(ObservableBooleanValue::get).orElse(false));
+            LOG.info("Reduced Motion: " + Objects.requireNonNullElse(FXUtils.REDUCED_MOTION, false));
+
+            if (Screen.getScreens().isEmpty()) {
+                LOG.info("No screen");
+            } else {
+                StringBuilder builder = new StringBuilder("Screens:");
+                int count = 0;
+                for (Screen screen : Screen.getScreens()) {
+                    builder.append("\n - Screen ").append(++count).append(": ");
+                    appendScreen(builder, screen);
+                }
+                LOG.info(builder.toString());
+            }
+
             try {
                 ConfigHolder.init();
             } catch (SambaException e) {
@@ -129,41 +130,46 @@ public final class Launcher extends Application {
 
             // runLater to ensure ConfigHolder.init() finished initialization
             Platform.runLater(() -> {
-                // When launcher visibility is set to "hide and reopen" without Platform.implicitExit = false,
-                // Stage.show() cannot work again because JavaFX Toolkit have already shut down.
-                Platform.setImplicitExit(false);
-                Controllers.initialize(primaryStage);
+                try {
+                    // When launcher visibility is set to "hide and reopen" without Platform.implicitExit = false,
+                    // Stage.show() cannot work again because JavaFX Toolkit have already shut down.
+                    Platform.setImplicitExit(false);
+                    Controllers.initialize(primaryStage);
 
-                if (OperatingSystem.CURRENT_OS == OperatingSystem.MACOS)
-                    Themes.applyNativeDarkMode(primaryStage);
+                    if (OperatingSystem.CURRENT_OS == OperatingSystem.MACOS)
+                        Themes.applyNativeDarkMode(primaryStage);
 
-                UpdateChecker.init();
+                    UpdateChecker.init();
 
-                primaryStage.show();
-                // The window exists now, so queued single-instance requests
-                // can be answered: the existing window is brought forward and
-                // other-version launches ask the user before opening a
-                // second window.
-                SingleInstanceManager.onWindowReady(primaryStage);
-                // Windows-only: tag the HWND with WS_EX_APPWINDOW so the
-                // taskbar treats this transparent stage as a real top-level
-                // window (icon visible, click-to-focus, pin-to-taskbar all
-                // work). No-op on macOS/Linux. Must run after show() — the
-                // HWND doesn't exist before that.
-                if (OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS) {
-                    determination.xenon.ui.WindowsNativeUtils.ensureTaskbarVisible(primaryStage);
-                    determination.xenon.ui.WindowsNativeUtils.applyDwmRoundedCorners(primaryStage);
+                    primaryStage.show();
+                    primaryStageShown = true;
+                    // The window exists now, so queued single-instance requests
+                    // can be answered: the existing window is brought forward and
+                    // other-version launches ask the user before opening a
+                    // second window.
+                    SingleInstanceManager.onWindowReady(primaryStage);
+                    // Windows-only: tag the HWND with WS_EX_APPWINDOW so the
+                    // taskbar treats this transparent stage as a real top-level
+                    // window (icon visible, click-to-focus, pin-to-taskbar all
+                    // work). No-op on macOS/Linux. Must run after show() — the
+                    // HWND doesn't exist before that.
+                    if (OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS) {
+                        determination.xenon.ui.WindowsNativeUtils.ensureTaskbarVisible(primaryStage);
+                        determination.xenon.ui.WindowsNativeUtils.applyDwmRoundedCorners(primaryStage);
+                    }
+                    // Tray icon — single-click brings the launcher back when
+                    // the window is hidden / minimized / behind other apps.
+                    determination.xenon.ui.TrayIconManager.install(primaryStage);
+                    // One read-only cloud-save comparison a few seconds later, so a
+                    // save changed on another device is noticed without the user
+                    // hunting for it. It never uploads, downloads or merges.
+                    determination.xenon.mindustry.ui.MindustryCloudSaveCheck.start();
+                } catch (Throwable e) {
+                    handleStartupOrRuntimeFailure(e);
                 }
-                // Tray icon — single-click brings the launcher back when
-                // the window is hidden / minimized / behind other apps.
-                determination.xenon.ui.TrayIconManager.install(primaryStage);
-                // One read-only cloud-save comparison a few seconds later, so a
-                // save changed on another device is noticed without the user
-                // hunting for it. It never uploads, downloads or merges.
-                determination.xenon.mindustry.ui.MindustryCloudSaveCheck.start();
             });
         } catch (Throwable e) {
-            CRASH_REPORTER.uncaughtException(Thread.currentThread(), e);
+            handleStartupOrRuntimeFailure(e);
         }
     }
 
@@ -391,6 +397,14 @@ public final class Launcher extends Application {
 
             launch(Launcher.class, args);
         } catch (Throwable e) { // Fucking JavaFX will suppress the exception and will break our crash reporter.
+            handleStartupOrRuntimeFailure(e);
+        }
+    }
+
+    private static void handleStartupOrRuntimeFailure(Throwable e) {
+        if (!primaryStageShown) {
+            StartupFailureDialog.showAndExit(e);
+        } else {
             CRASH_REPORTER.uncaughtException(Thread.currentThread(), e);
         }
     }
