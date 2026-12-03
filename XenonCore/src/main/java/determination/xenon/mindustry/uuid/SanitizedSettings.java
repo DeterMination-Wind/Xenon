@@ -51,6 +51,9 @@ import java.util.Map;
 @NotNullByDefault
 public record SanitizedSettings(Map<String, Object> values, List<String> removedKeys) {
 
+    /// Standalone saved-server list written by forks such as MindustryX.
+    public static final String SERVER_LIST_FILE_NAME = "server_list.json";
+
     /// Defensive copy so callers cannot mutate the result.
     public SanitizedSettings {
         values = new LinkedHashMap<>(values);
@@ -95,5 +98,20 @@ public record SanitizedSettings(Map<String, Object> values, List<String> removed
                     "name", "name-forced" -> true;
             default -> false;
         };
+    }
+
+    /// Whether a file path inside a Mindustry data directory carries private
+    /// server or player data that must be excluded from sanitized exports.
+    ///
+    /// Matches `server_list.json` case-insensitively at the data directory root
+    /// or inside any nested subdirectory.
+    ///
+    /// @param relativePath file name or path inside the data directory
+    /// @return `true` when the file must be omitted from a sanitized export
+    public static boolean isPersonalFile(String relativePath) {
+        String normalized = relativePath.replace('\\', '/');
+        int slash = normalized.lastIndexOf('/');
+        String fileName = slash >= 0 ? normalized.substring(slash + 1) : normalized;
+        return SERVER_LIST_FILE_NAME.equalsIgnoreCase(fileName);
     }
 }

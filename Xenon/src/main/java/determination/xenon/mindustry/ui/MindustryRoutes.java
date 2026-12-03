@@ -25,7 +25,6 @@ import determination.xenon.mindustry.MindustryLaunchService;
 import determination.xenon.mindustry.MindustryLogFinder;
 import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.mindustry.XenonGameRepository;
-import determination.xenon.mindustry.XenonLauncher;
 import determination.xenon.mindustry.mod.MindustryCrashRecovery;
 import determination.xenon.mindustry.modpack.XenonModpackPacker;
 import determination.xenon.mindustry.playtime.MindustryPlaytimeStore;
@@ -412,9 +411,19 @@ public final class MindustryRoutes {
         }
     }
 
-    /** Spawn the Mindustry process for {@code id} via {@link XenonLauncher}. */
+    /// Spawns the Mindustry process for `version` via [XenonLauncher].
+    ///
+    /// @param version instance to launch
     public static void launch(MindustryVersion version) {
-        String id = version.getId();
+        launch(version, null);
+    }
+
+    /// Spawns the Mindustry process for `version` with an optional direct-connect
+    /// server address (`host:port`).
+    ///
+    /// @param version              instance to launch
+    /// @param directConnectAddress optional server address (`host:port`), or `null`
+    public static void launch(MindustryVersion version, @Nullable String directConnectAddress) {
         Schedulers.io().execute(() -> {
             try {
                 XenonGameRepository repo = MindustryImportFlow.repositoryForVersion(version);
@@ -428,10 +437,10 @@ public final class MindustryRoutes {
                     // configuration instead of letting the game silently
                     // disable every mod on startup.
                     Platform.runLater(() -> confirmCrashRecoveryLaunch(repo, version, versionRoot,
-                            effectiveDataDir));
+                            effectiveDataDir, directConnectAddress));
                     return;
                 }
-                spawnClient(repo, version, versionRoot);
+                spawnClient(repo, version, versionRoot, directConnectAddress);
             } catch (Throwable ex) {
                 LOG.warning("Mindustry launch failed", ex);
                 Platform.runLater(() -> {
@@ -469,7 +478,7 @@ public final class MindustryRoutes {
             try {
                 XenonGameRepository repo = MindustryImportFlow.repositoryForVersion(version);
                 Path versionRoot = repo.getVersionRoot(version);
-                spawnClient(repo, version, versionRoot);
+                spawnClient(repo, version, versionRoot, null);
             } catch (Throwable ex) {
                 LOG.warning("Development restart failed", ex);
                 reportDevRestartFailure(ex);
@@ -637,8 +646,15 @@ public final class MindustryRoutes {
     /// @throws Exception when the jar, Java runtime, or save runtime cannot be prepared
     private static LaunchOptions buildClientOptions(XenonGameRepository repo,
                                                     MindustryVersion version) throws Exception {
+        return buildClientOptions(repo, version, null);
+    }
+
+    private static LaunchOptions buildClientOptions(XenonGameRepository repo,
+                                                    MindustryVersion version,
+                                                    @Nullable String directConnectAddress) throws Exception {
         return MindustryLaunchService.buildLaunchOptions(repo, version,
-                determination.xenon.mindustry.CurrentPlayerProfile.current());
+                determination.xenon.mindustry.CurrentPlayerProfile.current(),
+                directConnectAddress);
     }
 
     /// Starts the client process for already-built launch options.
@@ -659,21 +675,31 @@ public final class MindustryRoutes {
     /// Builds launch options and spawns the client process.
     private static void spawnClient(XenonGameRepository repo, MindustryVersion version,
                                     Path versionRoot) throws Exception {
-        LaunchOptions opts = buildClientOptions(repo, version);
+        spawnClient(repo, version, versionRoot, null);
+    }
+
+    /// Builds launch options and spawns the client process.
+    private static void spawnClient(XenonGameRepository repo, MindustryVersion version,
+                                    Path versionRoot,
+                                    @Nullable String directConnectAddress) throws Exception {
+        LaunchOptions opts = buildClientOptions(repo, version, directConnectAddress);
         startClientProcess(version, versionRoot, opts);
     }
 
     /// Offers safe mode or a raw launch after an interrupted previous run.
     private static void confirmCrashRecoveryLaunch(XenonGameRepository repo, MindustryVersion version,
-                                                   Path versionRoot, Path effectiveDataDir) {
+                                                   Path versionRoot, Path effectiveDataDir,
+                                                   @Nullable String directConnectAddress) {
         Controllers.dialog(new MessageDialogPane.Builder(
                 i18n("xenon.mindustry.modlist.crash.message"),
                 i18n("xenon.mindustry.modlist.crash.title"),
                 MessageDialogPane.MessageType.WARNING)
                 .addAction(i18n("xenon.mindustry.modlist.crash.safe"),
-                        () -> startSafeModeLaunch(repo, version, versionRoot, effectiveDataDir))
+                        () -> startSafeModeLaunch(repo, version, versionRoot, effectiveDataDir,
+                                directConnectAddress))
                 .addAction(i18n("xenon.mindustry.modlist.crash.asis"),
-                        () -> startRawLaunch(version, versionRoot, effectiveDataDir))
+                        () -> startRawLaunch(version, versionRoot, effectiveDataDir,
+                                directConnectAddress))
                 .addCancel(null)
                 .build());
     }
@@ -681,13 +707,14 @@ public final class MindustryRoutes {
     /// Snapshots and disables every mod, then launches, so the game's own
     /// recovery never runs and the launcher keeps owning the mod state.
     private static void startSafeModeLaunch(XenonGameRepository repo, MindustryVersion version,
-                                            Path versionRoot, Path effectiveDataDir) {
+                                            Path versionRoot, Path effectiveDataDir,
+                                            @Nullable String directConnectAddress) {
         Schedulers.io().execute(() -> {
             try {
                 // Materialize the runtime before writing state: prepare() may
                 // rebuild the data directory, which would discard a snapshot
                 // (and re-extract a stale launchid.dat) written any earlier.
-                LaunchOptions opts = buildClientOptions(repo, version);
+                LaunchOptions opts = buildClientOptions(repo, version, directConnectAddress);
                 MindustryCrashRecovery.takeOver(effectiveDataDir);
                 startClientProcess(version, versionRoot, opts);
                 Platform.runLater(() -> Controllers.showToast(
@@ -709,13 +736,15 @@ public final class MindustryRoutes {
     /// Launches with the current configuration after clearing the failed-launch
     /// marker, so the game does not mass-disable mods behind the user's back.
     private static void startRawLaunch(MindustryVersion version, Path versionRoot,
-                                       Path effectiveDataDir) {
+                                       Path effectiveDataDir,
+                                       @Nullable String directConnectAddress) {
         Schedulers.io().execute(() -> {
             try {
                 // Build first so a runtime rebuild cannot resurrect the
                 // archive's launchid.dat after the marker was cleared.
                 LaunchOptions opts = buildClientOptions(
-                        MindustryImportFlow.repositoryForVersion(version), version);
+                        MindustryImportFlow.repositoryForVersion(version), version,
+                        directConnectAddress);
                 Files.deleteIfExists(effectiveDataDir.resolve(MindustryCrashRecovery.LAUNCH_MARKER_NAME));
                 startClientProcess(version, versionRoot, opts);
             } catch (Throwable ex) {

@@ -20,7 +20,9 @@ package determination.xenon.mindustry.ui;
 import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXDialogLayout;
 import determination.xenon.Metadata;
+import determination.xenon.mindustry.MindustryImportFlow;
 import determination.xenon.mindustry.MindustryVersion;
+import determination.xenon.mindustry.XenonGameRepository;
 import determination.xenon.mindustry.community.MdtbbsMultiplayerClient.ClientApp;
 import determination.xenon.mindustry.community.MdtbbsMultiplayerClient.Preferences;
 import determination.xenon.mindustry.community.MdtbbsMultiplayerClient.Session;
@@ -29,6 +31,7 @@ import determination.xenon.mindustry.community.MdtbbsSocialClient;
 import determination.xenon.mindustry.netplay.MdtbbsNetplayManager;
 import determination.xenon.mindustry.netplay.MdtbbsNetplayManager.JoinRequest;
 import determination.xenon.netplay.EasyTierRuntime;
+import determination.xenon.netplay.LocalServerListStore;
 import determination.xenon.netplay.PublicServerCatalog;
 import determination.xenon.setting.Profiles;
 import determination.xenon.task.Schedulers;
@@ -53,6 +56,7 @@ import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -79,6 +83,10 @@ public final class MindustryNetplayPane extends BorderPane {
             new PublicServerCatalog(Metadata.getCachesDirectory());
     private final EasyTierRuntime runtime = runtime();
 
+    private final VBox localServerBox = new VBox(2);
+    private final Label localServerStatus = new Label();
+    private final JFXButton localServerAdd = FXUtils.newRaisedButton(i18n("xenon.netplay.local.add"));
+    private final JFXButton localServerRefresh = FXUtils.newRaisedButton(i18n("button.refresh"));
     private final VBox serverBox = new VBox(2);
     private final VBox peerBox = new VBox(2);
     private final Label serverStatus = new Label();
@@ -157,6 +165,7 @@ public final class MindustryNetplayPane extends BorderPane {
                 mdtbbsControls(),
                 mdtbbsApprovalSection(),
                 mdtbbsLobbySection(),
+                localServerSection(),
                 toolbar, serverStatus,
                 section(i18n("xenon.netplay.servers.title"), serverBox, 240),
                 roomControls(),
@@ -177,8 +186,10 @@ public final class MindustryNetplayPane extends BorderPane {
             } else if (oldScene == null && newScene != null) {
                 mdtbbs.setStateListener(listener);
                 refreshMdtbbs();
+                refreshLocalServers();
             }
         });
+        refreshLocalServers();
         refreshServers();
         updateRoomStatus();
         refreshMdtbbs();
@@ -852,31 +863,243 @@ public final class MindustryNetplayPane extends BorderPane {
         JFXButton copy = FXUtils.newRaisedButton(i18n("xenon.netplay.copy"));
         copy.setOnAction(e -> FXUtils.copyText(server.primaryAddress()));
         JFXButton join = FXUtils.newRaisedButton(i18n("xenon.netplay.launch"));
-        join.setOnAction(e -> {
-            // Vanilla Mindustry has no launch flag for "join this server", so
-            // the address goes to the clipboard and the player pastes it into
-            // the in-game join dialog.
-            FXUtils.copyText(server.primaryAddress());
-            launchSelectedInstance();
-        });
+        join.setOnAction(e -> launchSelectedInstance(server.primaryAddress()));
         HBox actions = new HBox(6, copy, join);
         actions.setAlignment(Pos.CENTER_RIGHT);
         item.setRightGraphic(actions);
         return item;
     }
 
-    /// Launches the selected instance, if one exists.
-    private static void launchSelectedInstance() {
+    /// Builds the instance-local private server (`server_list.json`) section.
+    private VBox localServerSection() {
+        Label title = new Label(i18n("xenon.netplay.local.title"));
+        title.setStyle("-fx-font-weight: BOLD;");
+        localServerAdd.setOnAction(e -> openLocalServerDialog(null, -1));
+        localServerRefresh.setOnAction(e -> refreshLocalServers());
+        HBox header = new HBox(8, title, localServerAdd, localServerRefresh);
+        header.setAlignment(Pos.CENTER_LEFT);
+        localServerStatus.setWrapText(true);
+        ScrollPane scroll = new ScrollPane(localServerBox);
+        scroll.setFitToWidth(true);
+        scroll.setPrefHeight(200);
+        scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+        FXUtils.smoothScrolling(scroll);
+        return new VBox(4, header, localServerStatus, scroll);
+    }
+
+    /// Reloads the selected instance's local `server_list.json`.
+    private void refreshLocalServers() {
+        Optional<MindustryVersion> selected = selectedVersion();
+        if (selected.isEmpty()) {
+            localServerBox.getChildren().clear();
+            localServerAdd.setDisable(true);
+            localServerStatus.setText(i18n("xenon.netplay.local.no_instance"));
+            return;
+        }
+        MindustryVersion version = selected.get();
+        String displayName = version.getName() == null || version.getName().isBlank()
+                ? version.getId() : version.getName();
+        localServerAdd.setDisable(false);
+        localServerStatus.setText(i18n("message.doing"));
+        Schedulers.io().execute(() -> {
+            try {
+                LocalServerListStore store = localServerStore(version);
+                LocalServerListStore.LoadResult result = store.load();
+                Platform.runLater(() -> renderLocalServers(displayName, result));
+            } catch (IOException e) {
+                LOG.warning("Failed to load local server_list.json", e);
+                Platform.runLater(() -> {
+                    localServerBox.getChildren().clear();
+                    localServerStatus.setText(i18n("xenon.netplay.local.failed", e.getMessage()));
+                });
+            }
+        });
+    }
+
+    /// Renders the loaded local server entries for the active instance.
+    private void renderLocalServers(String instanceName, LocalServerListStore.LoadResult result) {
+        localServerBox.getChildren().clear();
+        if (result.status() == LocalServerListStore.Status.CORRUPT) {
+            localServerAdd.setDisable(true);
+            localServerStatus.setText(i18n("xenon.netplay.local.corrupt",
+                    result.errorMessage() == null ? "" : result.errorMessage()));
+            return;
+        }
+        localServerAdd.setDisable(false);
+        List<LocalServerListStore.ServerEntry> entries = result.entries();
+        if (entries.isEmpty()) {
+            localServerStatus.setText(i18n("xenon.netplay.local.empty", instanceName));
+            localServerBox.getChildren().add(
+                    new Label(i18n("xenon.netplay.local.empty", instanceName)));
+            return;
+        }
+        localServerStatus.setText(i18n("xenon.netplay.local.count", instanceName, entries.size()));
+        for (int i = 0; i < entries.size(); i++) {
+            localServerBox.getChildren().add(localServerItem(entries.get(i), i));
+        }
+    }
+
+    /// Builds one row for a local private server entry.
+    private AdvancedListItem localServerItem(LocalServerListStore.ServerEntry entry, int index) {
+        AdvancedListItem item = new AdvancedListItem();
+        item.setTitle(entry.displayName());
+        item.setSubtitle(entry.formattedAddress());
+
+        JFXButton copy = FXUtils.newRaisedButton(i18n("xenon.netplay.copy"));
+        copy.setOnAction(e -> FXUtils.copyText(entry.formattedAddress()));
+
+        JFXButton edit = FXUtils.newRaisedButton(i18n("xenon.netplay.local.edit"));
+        edit.setOnAction(e -> openLocalServerDialog(entry, index));
+
+        JFXButton delete = FXUtils.newRaisedButton(i18n("xenon.netplay.local.delete"));
+        delete.setOnAction(e -> confirmDeleteLocalServer(entry, index));
+
+        JFXButton join = FXUtils.newRaisedButton(i18n("xenon.netplay.local.join"));
+        join.setOnAction(e -> launchSelectedInstance(entry.formattedAddress()));
+
+        HBox actions = new HBox(6, copy, edit, delete, join);
+        actions.setAlignment(Pos.CENTER_RIGHT);
+        item.setRightGraphic(actions);
+        return item;
+    }
+
+    /// Opens the add/edit dialog for one local `server_list.json` entry.
+    private void openLocalServerDialog(@Nullable LocalServerListStore.ServerEntry existing, int index) {
+        Optional<MindustryVersion> selected = selectedVersion();
+        if (selected.isEmpty()) {
+            Controllers.dialog(i18n("xenon.netplay.no_instance"),
+                    i18n("xenon.netplay.title"), MessageDialogPane.MessageType.WARNING);
+            return;
+        }
+        MindustryVersion version = selected.get();
+
+        JFXDialogLayout layout = new JFXDialogLayout();
+        layout.setHeading(new Label(i18n(existing == null
+                ? "xenon.netplay.local.dialog.add.title"
+                : "xenon.netplay.local.dialog.edit.title")));
+
+        TextField nameField = new TextField(existing == null ? "" : existing.name());
+        nameField.setPromptText(i18n("xenon.netplay.local.dialog.name.prompt"));
+
+        TextField hostField = new TextField(existing == null ? "" : existing.host());
+        hostField.setPromptText(i18n("xenon.netplay.local.dialog.host.prompt"));
+
+        TextField portField = new TextField(Integer.toString(
+                existing == null ? LocalServerListStore.DEFAULT_PORT : existing.port()));
+        portField.setPromptText(i18n("xenon.netplay.local.dialog.port.prompt"));
+
+        Label errorLabel = new Label();
+        errorLabel.setWrapText(true);
+        errorLabel.setStyle("-fx-text-fill: -monet-error;");
+
+        VBox body = new VBox(6,
+                new Label(i18n("xenon.netplay.local.dialog.name")), nameField,
+                new Label(i18n("xenon.netplay.local.dialog.host")), hostField,
+                new Label(i18n("xenon.netplay.local.dialog.port")), portField,
+                errorLabel);
+        layout.setBody(body);
+
+        JFXButton cancel = new JFXButton(i18n("button.cancel"));
+        cancel.getStyleClass().add("dialog-cancel");
+        cancel.setOnAction(e -> layout.fireEvent(
+                new determination.xenon.ui.construct.DialogCloseEvent()));
+
+        JFXButton save = new JFXButton(i18n("button.save"));
+        save.getStyleClass().add("dialog-accept");
+        save.setOnAction(e -> {
+            String name = nameField.getText() == null ? "" : nameField.getText().trim();
+            String rawHost = hostField.getText() == null ? "" : hostField.getText().trim();
+            String rawPort = portField.getText() == null ? "" : portField.getText().trim();
+            LocalServerListStore.HostPort parsed;
+            try {
+                int fallbackPort = rawPort.isEmpty()
+                        ? LocalServerListStore.DEFAULT_PORT
+                        : Integer.parseInt(rawPort);
+                parsed = LocalServerListStore.parseAddress(rawHost, fallbackPort);
+            } catch (IllegalArgumentException ex) {
+                errorLabel.setText(i18n("xenon.netplay.local.dialog.invalid", ex.getMessage()));
+                return;
+            }
+            save.setDisable(true);
+            Schedulers.io().execute(() -> {
+                try {
+                    LocalServerListStore store = localServerStore(version);
+                    if (existing == null) {
+                        store.add(name, parsed.host(), parsed.port());
+                    } else {
+                        store.update(index, name, parsed.host(), parsed.port());
+                    }
+                    Platform.runLater(() -> {
+                        layout.fireEvent(new determination.xenon.ui.construct.DialogCloseEvent());
+                        refreshLocalServers();
+                    });
+                } catch (IOException | RuntimeException ex) {
+                    LOG.warning("Failed to save local server_list.json", ex);
+                    Platform.runLater(() -> {
+                        save.setDisable(false);
+                        errorLabel.setText(i18n("xenon.netplay.local.failed", ex.getMessage()));
+                    });
+                }
+            });
+        });
+
+        layout.setActions(cancel, save);
+        Controllers.dialog(layout);
+    }
+
+    /// Asks for confirmation before removing a local server entry.
+    private void confirmDeleteLocalServer(LocalServerListStore.ServerEntry entry, int index) {
+        Optional<MindustryVersion> selected = selectedVersion();
+        if (selected.isEmpty()) {
+            return;
+        }
+        MindustryVersion version = selected.get();
+        Controllers.dialog(new MessageDialogPane.Builder(
+                i18n("xenon.netplay.local.delete.confirm", entry.displayName()),
+                i18n("xenon.netplay.local.title"),
+                MessageDialogPane.MessageType.WARNING)
+                .addAction(i18n("button.delete"), () -> Schedulers.io().execute(() -> {
+                    try {
+                        localServerStore(version).remove(index);
+                        Platform.runLater(this::refreshLocalServers);
+                    } catch (IOException | RuntimeException ex) {
+                        LOG.warning("Failed to remove entry from local server_list.json", ex);
+                        Platform.runLater(() -> localServerStatus.setText(
+                                i18n("xenon.netplay.local.failed", ex.getMessage())));
+                    }
+                }))
+                .addCancel(null)
+                .build());
+    }
+
+    /// Resolves the currently selected Mindustry instance, if any.
+    private static Optional<MindustryVersion> selectedVersion() {
         String id = Profiles.getSelectedVersion();
-        Optional<MindustryVersion> version = id == null
-                ? Optional.empty()
-                : MindustryRoutes.get(id);
+        return id == null ? Optional.empty() : MindustryRoutes.get(id);
+    }
+
+    /// Opens the local server store for `version`'s resolved data directory.
+    private static LocalServerListStore localServerStore(MindustryVersion version) {
+        XenonGameRepository repo = MindustryImportFlow.repositoryForVersion(version);
+        Path dataDir = version.resolveDataDir(repo.getVersionRoot(version));
+        return LocalServerListStore.forDataDir(dataDir);
+    }
+
+    /// Launches the selected instance and directs it to `serverAddress`.
+    ///
+    /// Copies the address to the clipboard (for vanilla's Join Game dialog),
+    /// pre-fills `settings.bin`'s `ip` key, and passes `-Dmindustry.connect`.
+    private static void launchSelectedInstance(@Nullable String serverAddress) {
+        Optional<MindustryVersion> version = selectedVersion();
         if (version.isEmpty()) {
             Controllers.dialog(i18n("xenon.netplay.no_instance"),
                     i18n("xenon.netplay.title"), MessageDialogPane.MessageType.WARNING);
             return;
         }
-        MindustryRoutes.launch(version.get());
+        if (serverAddress != null && !serverAddress.isBlank()) {
+            FXUtils.copyText(serverAddress.trim());
+        }
+        MindustryRoutes.launch(version.get(), serverAddress);
     }
 
     /// Starts a room, installing EasyTier first when needed.
