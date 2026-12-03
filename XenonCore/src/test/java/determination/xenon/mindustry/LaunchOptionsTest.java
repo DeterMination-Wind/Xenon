@@ -25,6 +25,7 @@ import java.nio.file.Path;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /// Tests Mindustry process command line assembly.
@@ -49,9 +50,31 @@ public final class LaunchOptionsTest {
         List<String> command = options.buildCommandLine();
 
         assertEquals(install, options.getWorkingDirectory());
+        assertNull(options.getDirectConnectAddress());
         assertTrue(command.contains("-Dmindustry.data.dir=" + dataDir.toAbsolutePath()));
         int jarSwitch = command.indexOf("-jar");
         assertTrue(jarSwitch >= 0);
         assertEquals(jar.toAbsolutePath().toString(), command.get(jarSwitch + 1));
+    }
+
+    /// Direct-connect launches inject `-Dmindustry.connect=<address>` before `-jar`.
+    @Test
+    public void injectsDirectConnectPropertyWhenConfigured(@TempDir Path tempDir) {
+        Path jar = tempDir.resolve("desktop.jar");
+        Path dataDir = tempDir.resolve(".data");
+        Path java = tempDir.resolve("bin/java");
+
+        LaunchOptions options = LaunchOptions.builder()
+                .javaExecutable(java)
+                .jar(jar)
+                .dataDir(dataDir)
+                .directConnectAddress("  play.example.com:6567  ")
+                .build();
+
+        List<String> command = options.buildCommandLine();
+        assertEquals("play.example.com:6567", options.getDirectConnectAddress());
+        int connectIndex = command.indexOf("-Dmindustry.connect=play.example.com:6567");
+        int jarIndex = command.indexOf("-jar");
+        assertTrue(connectIndex > 0 && connectIndex < jarIndex);
     }
 }

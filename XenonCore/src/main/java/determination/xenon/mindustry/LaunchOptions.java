@@ -18,6 +18,7 @@
 package determination.xenon.mindustry;
 
 import determination.xenon.util.platform.OperatingSystem;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Path;
@@ -29,21 +30,21 @@ import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/**
- * Inputs to {@link XenonLauncher}: everything Xenon needs to know in
- * order to spawn a Mindustry client process.
- *
- * <p>Deliberately small — there are no Minecraft libraries, asset
- * indexes or auth payloads here, because Mindustry has none.</p>
- */
+/// Inputs to [XenonLauncher]: everything Xenon needs to know in order to spawn
+/// a Mindustry client process.
+///
+/// Deliberately small — there are no Minecraft libraries, asset indexes or auth
+/// payloads here, because Mindustry has none.
+@NotNullByDefault
 public final class LaunchOptions {
     private static final Pattern TOKEN = Pattern.compile("\\S+");
 
     private final Path javaExecutable;
     private final Path jar;
-    private final Path workingDirectory;
+    private final @Nullable Path workingDirectory;
     private final Path dataDir;
     private final @Nullable Path launchLogFile;
+    private final @Nullable String directConnectAddress;
     private final List<String> jvmArgs;
     private final List<String> gameArgs;
     private final long maxHeapMb;
@@ -55,35 +56,60 @@ public final class LaunchOptions {
         this.workingDirectory = b.workingDirectory != null ? b.workingDirectory : jar.getParent();
         this.dataDir = Objects.requireNonNull(b.dataDir, "dataDir");
         this.launchLogFile = b.launchLogFile;
+        this.directConnectAddress = b.directConnectAddress;
         this.jvmArgs = Collections.unmodifiableList(new ArrayList<>(b.jvmArgs));
         this.gameArgs = Collections.unmodifiableList(new ArrayList<>(b.gameArgs));
         this.maxHeapMb = b.maxHeapMb;
         this.minHeapMb = b.minHeapMb;
     }
 
-    public Path getJavaExecutable() { return javaExecutable; }
+    public Path getJavaExecutable() {
+        return javaExecutable;
+    }
 
-    public Path getJar() { return jar; }
+    public Path getJar() {
+        return jar;
+    }
 
-    public Path getWorkingDirectory() { return workingDirectory; }
+    public @Nullable Path getWorkingDirectory() {
+        return workingDirectory;
+    }
 
-    public Path getDataDir() { return dataDir; }
+    public Path getDataDir() {
+        return dataDir;
+    }
 
-    /**
-     * File the launcher captures the process output into, or {@code null}
-     * when the launch should not be recorded by the launcher.
-     */
-    public @Nullable Path getLaunchLogFile() { return launchLogFile; }
+    /// File the launcher captures the process output into, or `null` when the
+    /// launch should not be recorded by the launcher.
+    public @Nullable Path getLaunchLogFile() {
+        return launchLogFile;
+    }
 
-    public List<String> getJvmArgs() { return jvmArgs; }
+    /// Optional server `host:port` to direct-connect to on launch, or `null`.
+    ///
+    /// Passed as `-Dmindustry.connect=<address>` for forks and mods that
+    /// support direct-connect properties without disturbing vanilla clients.
+    public @Nullable String getDirectConnectAddress() {
+        return directConnectAddress;
+    }
 
-    public List<String> getGameArgs() { return gameArgs; }
+    public List<String> getJvmArgs() {
+        return jvmArgs;
+    }
 
-    public long getMaxHeapMb() { return maxHeapMb; }
+    public List<String> getGameArgs() {
+        return gameArgs;
+    }
 
-    public long getMinHeapMb() { return minHeapMb; }
+    public long getMaxHeapMb() {
+        return maxHeapMb;
+    }
 
-    /** Build the final command line that {@link XenonLauncher} will spawn. */
+    public long getMinHeapMb() {
+        return minHeapMb;
+    }
+
+    /// Builds the final command line that [XenonLauncher] will spawn.
     public List<String> buildCommandLine() {
         List<String> cmd = new ArrayList<>();
         cmd.add(javaExecutable.toString());
@@ -93,6 +119,9 @@ public final class LaunchOptions {
 
         cmd.add("-Dfile.encoding=UTF-8");
         cmd.add("-Dmindustry.data.dir=" + dataDir.toAbsolutePath());
+        if (directConnectAddress != null) {
+            cmd.add("-Dmindustry.connect=" + directConnectAddress);
+        }
 
         // macOS demands the AWT/JavaFX/LWJGL main thread be the first thread.
         if (OperatingSystem.CURRENT_OS == OperatingSystem.MACOS
@@ -111,8 +140,8 @@ public final class LaunchOptions {
         return new Builder();
     }
 
-    /** Tokenise a free-form "JVM args" string from settings into a list. */
-    public static List<String> tokenize(String raw) {
+    /// Tokenises a free-form "JVM args" string from settings into a list.
+    public static List<String> tokenize(@Nullable String raw) {
         if (raw == null || raw.isBlank()) return List.of();
         Matcher m = TOKEN.matcher(raw);
         List<String> out = new ArrayList<>();
@@ -120,43 +149,88 @@ public final class LaunchOptions {
         return out;
     }
 
+    /// Fluent builder for [LaunchOptions].
     public static final class Builder {
-        private Path javaExecutable;
-        private Path jar;
-        private Path workingDirectory;
-        private Path dataDir;
+        private @Nullable Path javaExecutable;
+        private @Nullable Path jar;
+        private @Nullable Path workingDirectory;
+        private @Nullable Path dataDir;
         private @Nullable Path launchLogFile;
+        private @Nullable String directConnectAddress;
         private final List<String> jvmArgs = new ArrayList<>();
         private final List<String> gameArgs = new ArrayList<>();
         private long maxHeapMb = 1024;
         private long minHeapMb = 0;
 
-        public Builder javaExecutable(Path p) { this.javaExecutable = p; return this; }
+        public Builder javaExecutable(Path p) {
+            this.javaExecutable = p;
+            return this;
+        }
 
-        public Builder jar(Path p) { this.jar = p; return this; }
+        public Builder jar(Path p) {
+            this.jar = p;
+            return this;
+        }
 
-        public Builder workingDirectory(Path p) { this.workingDirectory = p; return this; }
+        public Builder workingDirectory(@Nullable Path p) {
+            this.workingDirectory = p;
+            return this;
+        }
 
-        public Builder dataDir(Path p) { this.dataDir = p; return this; }
+        public Builder dataDir(Path p) {
+            this.dataDir = p;
+            return this;
+        }
 
-        /**
-         * Sets the launcher-captured log file for this launch. Pass
-         * {@code null} (the default) to keep the output in memory only.
-         */
-        public Builder launchLogFile(@Nullable Path p) { this.launchLogFile = p; return this; }
+        /// Sets the launcher-captured log file for this launch. Pass `null` (the
+        /// default) to keep the output in memory only.
+        public Builder launchLogFile(@Nullable Path p) {
+            this.launchLogFile = p;
+            return this;
+        }
 
-        public Builder jvmArgs(List<String> args) { this.jvmArgs.clear(); this.jvmArgs.addAll(args); return this; }
+        /// Sets an optional server address (`host:port`) for direct-connect launch.
+        ///
+        /// Blank strings are treated as `null`.
+        public Builder directConnectAddress(@Nullable String address) {
+            this.directConnectAddress = (address == null || address.isBlank()) ? null : address.trim();
+            return this;
+        }
 
-        public Builder addJvmArgs(String... args) { this.jvmArgs.addAll(Arrays.asList(args)); return this; }
+        public Builder jvmArgs(List<String> args) {
+            this.jvmArgs.clear();
+            this.jvmArgs.addAll(args);
+            return this;
+        }
 
-        public Builder gameArgs(List<String> args) { this.gameArgs.clear(); this.gameArgs.addAll(args); return this; }
+        public Builder addJvmArgs(String... args) {
+            this.jvmArgs.addAll(Arrays.asList(args));
+            return this;
+        }
 
-        public Builder addGameArgs(String... args) { this.gameArgs.addAll(Arrays.asList(args)); return this; }
+        public Builder gameArgs(List<String> args) {
+            this.gameArgs.clear();
+            this.gameArgs.addAll(args);
+            return this;
+        }
 
-        public Builder maxHeapMb(long m) { this.maxHeapMb = m; return this; }
+        public Builder addGameArgs(String... args) {
+            this.gameArgs.addAll(Arrays.asList(args));
+            return this;
+        }
 
-        public Builder minHeapMb(long m) { this.minHeapMb = m; return this; }
+        public Builder maxHeapMb(long m) {
+            this.maxHeapMb = m;
+            return this;
+        }
 
-        public LaunchOptions build() { return new LaunchOptions(this); }
+        public Builder minHeapMb(long m) {
+            this.minHeapMb = m;
+            return this;
+        }
+
+        public LaunchOptions build() {
+            return new LaunchOptions(this);
+        }
     }
 }
