@@ -18,6 +18,7 @@
 package determination.xenon.mindustry.ui;
 
 import com.jfoenix.controls.JFXButton;
+import com.jfoenix.controls.JFXDialogLayout;
 import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.mindustry.XenonGameRepository;
 import determination.xenon.mindustry.save.BackupSummary;
@@ -32,6 +33,7 @@ import determination.xenon.ui.Controllers;
 import determination.xenon.ui.FXUtils;
 import determination.xenon.ui.SVG;
 import determination.xenon.ui.construct.AdvancedListItem;
+import determination.xenon.ui.construct.DialogCloseEvent;
 import determination.xenon.ui.construct.MessageDialogPane;
 import determination.xenon.ui.construct.PageAware;
 import determination.xenon.util.DataSizeUnit;
@@ -46,11 +48,14 @@ import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 import javafx.stage.FileChooser;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -61,6 +66,7 @@ import static determination.xenon.util.i18n.I18n.i18n;
 import static determination.xenon.util.logging.Logger.LOG;
 
 /// Per-instance Mindustry data archive selector.
+@NotNullByDefault
 public final class MindustrySaveListPane extends BorderPane implements PageAware {
 
     private static final DateTimeFormatter STAMP =
@@ -267,7 +273,7 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
         if (query.isEmpty()) return true;
         if (backup.slotName().toLowerCase(Locale.ROOT).contains(query)) return true;
         if (backup.fileName().toLowerCase(Locale.ROOT).contains(query)) return true;
-        String note = backup.note();
+        @Nullable String note = backup.note();
         if (note != null && note.toLowerCase(Locale.ROOT).contains(query)) return true;
         return backup.takenAt() != null
                 && STAMP.format(backup.takenAt()).toLowerCase(Locale.ROOT).contains(query);
@@ -283,14 +289,14 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
         item.setTitle(backup.slotName() + "  ·  "
                 + (backup.takenAt() == null ? backup.fileName() : STAMP.format(backup.takenAt())));
         String size = backup.size() < 0 ? "?" : DataSizeUnit.format(backup.size());
-        String note = backup.note();
+        @Nullable String note = backup.note();
         item.setSubtitle(note == null
                 ? i18n("xenon.mindustry.backup.subtitle", size, backup.fileName())
                 : i18n("xenon.mindustry.backup.subtitle.note", size, backup.fileName(), note));
 
         HBox actions = new HBox(4);
         JFXButton restore = FXUtils.newRaisedButton(i18n("xenon.mindustry.backup.restore"));
-        restore.setOnAction(e -> restoreBackup(backup));
+        restore.setOnAction(e -> confirmRestoreBackup(backup));
         JFXButton editNote = FXUtils.newRaisedButton(i18n("xenon.mindustry.backup.note"));
         editNote.setOnAction(e -> editNote(backup, note));
         JFXButton delete = FXUtils.newRaisedButton(i18n("button.delete"));
@@ -341,23 +347,105 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
         });
     }
 
-    /// Restores one backup over its live save, backing up the current file first.
+    /// Computes a pre-flight restore plan and asks the user to confirm before overwriting.
     ///
     /// @param backup backup to restore
-    private void restoreBackup(BackupSummary backup) {
+    private void confirmRestoreBackup(BackupSummary backup) {
+        Path target = savesDir.resolve(backup.slotName() + SaveBackupService.MSAV_EXT);
         Schedulers.io().execute(() -> {
             try {
-                Path target = savesDir.resolve(backup.slotName() + SaveBackupService.MSAV_EXT);
-                boolean safetyCopy = false;
-                if (java.nio.file.Files.isRegularFile(target)) {
-                    safetyCopy = backupBeforeRestore(target);
-                }
-                backupService.restore(backup.file(), target);
-                boolean copied = safetyCopy;
+                SaveBackupService.RestorePlan plan = backupService.planRestore(backup.file(), target);
+                Platform.runLater(() -> showRestorePlanDialog(backup, plan));
+            } catch (IOException ex) {
+                Platform.runLater(() -> showError(ex));
+            }
+        });
+    }
+
+    /// Displays the restore pre-flight summary, affected files, time delta, and snapshot notice.
+    private void showRestorePlanDialog(BackupSummary backup, SaveBackupService.RestorePlan plan) {
+        JFXDialogLayout layout = new JFXDialogLayout();
+        layout.setHeading(new Label(i18n("xenon.mindustry.backup.restore.plan.title")));
+
+        Label summary = new Label(i18n("xenon.mindustry.backup.restore.plan.summary",
+                backup.fileName(), plan.overwrittenCount(), plan.addedCount(), plan.deletedCount()));
+        summary.setWrapText(true);
+
+        VBox rows = new VBox(6);
+        for (SaveBackupService.RestoreEntry entry : plan.entries()) {
+            rows.getChildren().add(buildRestorePlanRow(entry));
+        }
+        ScrollPane scroll = new ScrollPane(rows);
+        scroll.setFitToWidth(true);
+        scroll.setPrefViewportHeight(160);
+
+        VBox body = new VBox(8, summary);
+        if (plan.hasOverwrites()) {
+            Label snapshotHint = new Label(i18n("xenon.mindustry.backup.restore.plan.snapshot_hint"));
+            snapshotHint.setWrapText(true);
+            body.getChildren().add(snapshotHint);
+        }
+        body.getChildren().add(scroll);
+        body.setPadding(new Insets(0, 0, 8, 0));
+        layout.setBody(body);
+
+        JFXButton confirm = new JFXButton(i18n("xenon.mindustry.backup.restore.plan.confirm"));
+        confirm.getStyleClass().add("dialog-accept");
+        confirm.setOnAction(event -> {
+            layout.fireEvent(new DialogCloseEvent());
+            executeRestoreBackup(backup, plan.target());
+        });
+        JFXButton cancel = new JFXButton(i18n("button.cancel"));
+        cancel.getStyleClass().add("dialog-cancel");
+        cancel.setOnAction(event -> layout.fireEvent(new DialogCloseEvent()));
+        layout.setActions(confirm, cancel);
+
+        Controllers.dialog(layout);
+    }
+
+    /// Builds one entry row inside the restore pre-flight dialog.
+    private static VBox buildRestorePlanRow(SaveBackupService.RestoreEntry entry) {
+        String actionLabel = i18n("xenon.mindustry.backup.restore.plan.action."
+                + entry.action().name().toLowerCase(Locale.ROOT));
+        Label title = new Label("[" + actionLabel + "]  " + entry.relativePath());
+        title.getStyleClass().add("title-label");
+
+        String detailText;
+        if (entry.action() == SaveBackupService.RestoreAction.OVERWRITE) {
+            String backupStamp = formatInstant(entry.backupModifiedAt());
+            String currentStamp = formatInstant(entry.currentModifiedAt());
+            String deltaText = formatDelta(entry.modifiedTimeDelta());
+            detailText = i18n("xenon.mindustry.backup.restore.plan.entry.overwrite",
+                    backupStamp, currentStamp, deltaText);
+        } else if (entry.action() == SaveBackupService.RestoreAction.ADD) {
+            detailText = i18n("xenon.mindustry.backup.restore.plan.entry.add",
+                    formatInstant(entry.backupModifiedAt()));
+        } else {
+            detailText = i18n("xenon.mindustry.backup.restore.plan.entry.delete",
+                    formatInstant(entry.currentModifiedAt()));
+        }
+        Label detail = new Label(detailText);
+        detail.getStyleClass().add("subtitle-label");
+        detail.setWrapText(true);
+
+        VBox row = new VBox(2, title, detail);
+        row.setPadding(new Insets(6));
+        row.getStyleClass().add("community-reply");
+        return row;
+    }
+
+    /// Executes the confirmed restore, automatically sending a protection snapshot to the recycle bin.
+    private void executeRestoreBackup(BackupSummary backup, Path target) {
+        Schedulers.io().execute(() -> {
+            try {
+                MindustryTrashService trash = new MindustryTrashService(trashRoot());
+                @Nullable MindustryTrashService.Entry snapshot =
+                        backupService.restore(backup.file(), target, trash);
+                boolean protectedInTrash = snapshot != null;
                 Platform.runLater(() -> {
-                    Controllers.showToast(i18n(copied
-                            ? "xenon.mindustry.backup.restored"
-                            : "xenon.mindustry.backup.restored.nobackup",
+                    Controllers.showToast(i18n(protectedInTrash
+                            ? "xenon.mindustry.backup.restored.snapshot"
+                            : "xenon.mindustry.backup.restored.created",
                             backup.fileName()));
                     reloadBackups();
                 });
@@ -367,21 +455,50 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
         });
     }
 
-    /// Copies the live file of a slot aside before a restore overwrites it.
-    ///
-    /// A corrupted save is the most likely reason to restore, so an unreadable
-    /// header only skips the safety copy instead of blocking the restore.
-    ///
-    /// @param target live save that is about to be overwritten
-    /// @return `true` when the safety copy was written
-    private boolean backupBeforeRestore(Path target) {
-        try {
-            backupService.backup(SaveFileReader.readHeaderLenient(target));
-            return true;
-        } catch (IOException ex) {
-            LOG.warning("Cannot back up the current save before restoring " + target, ex);
-            return false;
+    /// Resolves the root that owns `.trash/` for pre-restore protection snapshots.
+    private Path trashRoot() {
+        @Nullable Path parent = repository.getVersionsRoot().getParent();
+        return parent != null ? parent : versionRoot;
+    }
+
+    /// Formats a nullable timestamp for the restore plan dialog.
+    private static String formatInstant(@Nullable Instant instant) {
+        return instant == null ? "-" : STAMP.format(instant);
+    }
+
+    /// Formats the modification time difference (`current - backup`) for display.
+    private static String formatDelta(@Nullable Duration delta) {
+        if (delta == null || delta.isZero()) {
+            return i18n("xenon.mindustry.backup.restore.plan.delta.same");
         }
+        String span = formatDuration(delta.abs());
+        return delta.isNegative()
+                ? i18n("xenon.mindustry.backup.restore.plan.delta.older", span)
+                : i18n("xenon.mindustry.backup.restore.plan.delta.newer", span);
+    }
+
+    /// Formats a non-negative duration as a compact human-readable span.
+    private static String formatDuration(Duration duration) {
+        long seconds = duration.getSeconds();
+        if (seconds < 60) {
+            return i18n("xenon.mindustry.backup.restore.plan.unit.seconds", Math.max(1L, seconds));
+        }
+        long minutes = seconds / 60;
+        if (minutes < 60) {
+            return i18n("xenon.mindustry.backup.restore.plan.unit.minutes", minutes);
+        }
+        long hours = minutes / 60;
+        long remMinutes = minutes % 60;
+        if (hours < 24) {
+            return remMinutes == 0
+                    ? i18n("xenon.mindustry.backup.restore.plan.unit.hours", hours)
+                    : i18n("xenon.mindustry.backup.restore.plan.unit.hours_minutes", hours, remMinutes);
+        }
+        long days = hours / 24;
+        long remHours = hours % 24;
+        return remHours == 0
+                ? i18n("xenon.mindustry.backup.restore.plan.unit.days", days)
+                : i18n("xenon.mindustry.backup.restore.plan.unit.days_hours", days, remHours);
     }
 
     /// Edits the note of one backup.
@@ -510,7 +627,7 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
     }
 
     private void updateLaunchStatus() {
-        String selected = version.getLaunchSaveFile();
+        @Nullable String selected = version.getLaunchSaveFile();
         launchStatus.setText(selected == null || selected.isBlank()
                 ? i18n("xenon.mindustry.save.launch.none")
                 : i18n("xenon.mindustry.save.launch.current", selected));
