@@ -149,6 +149,10 @@ public final class MindustryLaunchService {
         if (v.getJarPath() == null || v.getJarPath().isBlank()) v.setJarPath(id + ".jar");
         if (v.getJavaReq() <= 0) v.setJavaReq(v.getBuild() > 0 && v.getBuild() < 140 ? 8 : 17);
 
+        ImportFingerprint fingerprint = ImportFingerprint.forJar(jar);
+        v.setImportSourceSha256(fingerprint.sourceSha256());
+        v.setImportCoreFingerprint(fingerprint.coreFingerprint());
+
         repo.save(v);
         LOG.info("Imported " + metadata.describe() + " as " + id);
         return v;

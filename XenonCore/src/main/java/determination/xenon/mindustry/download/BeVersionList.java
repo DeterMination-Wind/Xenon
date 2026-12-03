@@ -19,6 +19,8 @@ package determination.xenon.mindustry.download;
 
 import determination.xenon.mindustry.VersionVariant;
 import determination.xenon.util.logging.Logger;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -27,37 +29,48 @@ import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/**
- * Bleeding-edge {@link VersionVariant#BE} list, backed by
- * {@code Anuken/MindustryBuilds}'s GitHub release feed.
- *
- * <p>Asset matching prefers the canonical
- * {@code Mindustry-BE-Desktop-*.jar} pattern. When upstream renames the
- * file (it has churned a few times historically), falls back to the
- * looser {@code Mindustry-BE-*Desktop*.jar} so the list still populates.</p>
- *
- * <p>Build numbers are parsed from the release tag, which is normally
- * {@code Bleeding-Edge-Build-XXXXX}. The build extractor is intentionally
- * forgiving and accepts {@code build-XXXXX}, {@code build_XXXXX} and
- * {@code build XXXXX} variations.</p>
- */
+/// Bleeding-edge {@link VersionVariant#BE} list, backed by
+/// `Anuken/MindustryBuilds`'s GitHub release feed.
+///
+/// Current Bleeding-Edge builds track the Mindustry `v9` mainline branch
+/// ({@link #MAINLINE_BRANCH}), which diverges from stable `v8` (159.x / 160.x)
+/// in save format, mod compatibility, and multiplayer protocol.
+///
+/// Asset matching prefers the canonical `Mindustry-BE-Desktop-*.jar` pattern.
+/// When upstream renames the file (it has churned a few times historically),
+/// falls back to the looser `Mindustry-BE-*Desktop*.jar` so the list still
+/// populates.
+///
+/// Build numbers are parsed from the release tag, which is normally
+/// `Bleeding-Edge-Build-XXXXX`. The build extractor is intentionally forgiving
+/// and accepts `build-XXXXX`, `build_XXXXX` and `build XXXXX` variations.
+@NotNullByDefault
 public final class BeVersionList extends MindustryVersionList {
 
-    /** Number of recent BE releases to surface; BE updates several times a day. */
+    /// Upstream mainline branch currently produced by `Anuken/MindustryBuilds`.
+    public static final String MAINLINE_BRANCH = "v9";
+
+    /// Number of recent BE releases to surface; BE updates several times a day.
     private static final int RELEASE_LIMIT = 50;
 
-    /** Preferred desktop asset shape used by current MindustryBuilds publishes. */
+    /// Preferred desktop asset shape used by current MindustryBuilds publishes.
     private static final Pattern PRIMARY_DESKTOP_PATTERN =
             Pattern.compile("(?i)Mindustry-BE-Desktop-.*\\.jar");
 
-    /** Looser fallback that catches older / reordered asset names. */
+    /// Looser fallback that catches older / reordered asset names.
     private static final Pattern FALLBACK_DESKTOP_PATTERN =
             Pattern.compile("(?i)Mindustry-BE-.*Desktop.*\\.jar");
 
-    /** Pulls {@code 12345} out of {@code Bleeding-Edge-Build-12345} et al. */
+    /// Pulls `12345` out of `Bleeding-Edge-Build-12345` et al.
     private static final Pattern BUILD_FROM_TAG =
             Pattern.compile("(?i)build[-_ ]?(\\d+)");
 
+    /// Tier in effect when this list was created.
+    private final MindustryDownloadSource source;
+
+    /// Creates the BE list using the currently active download source tier.
+    ///
+    /// @param client official release feed client
     public BeVersionList(GitHubReleaseClient client) {
         this(client, MindustryDownloadSource.current());
     }
@@ -71,16 +84,13 @@ public final class BeVersionList extends MindustryVersionList {
         this.source = source;
     }
 
-    /// Tier in effect when this list was created.
-    private final MindustryDownloadSource source;
-
     @Override
     public List<MindustryRemoteVersion> refresh() throws IOException {
         try {
             List<GitHubRelease> releases = client.listReleases(variant.getUpstreamRepo(), RELEASE_LIMIT);
             List<MindustryRemoteVersion> out = new ArrayList<>(releases.size());
             for (GitHubRelease release : releases) {
-                GitHubAsset asset = pickDesktopAsset(release);
+                @Nullable GitHubAsset asset = pickDesktopAsset(release);
                 if (asset == null) {
                     Logger.LOG.info("BE release " + release.getTagName() + " has no desktop jar asset; skipped");
                     continue;
@@ -119,11 +129,11 @@ public final class BeVersionList extends MindustryVersionList {
         }
     }
 
-    private static GitHubAsset pickDesktopAsset(GitHubRelease release) {
-        GitHubAsset primary = null;
-        GitHubAsset fallback = null;
+    private static @Nullable GitHubAsset pickDesktopAsset(GitHubRelease release) {
+        @Nullable GitHubAsset primary = null;
+        @Nullable GitHubAsset fallback = null;
         for (GitHubAsset asset : release.getAssets()) {
-            String name = asset.getName();
+            @Nullable String name = asset.getName();
             if (name == null || name.isEmpty()) continue;
             if (primary == null && PRIMARY_DESKTOP_PATTERN.matcher(name).matches()) {
                 primary = asset;
@@ -138,7 +148,7 @@ public final class BeVersionList extends MindustryVersionList {
         return fallback;
     }
 
-    private static int parseBuild(String tag) {
+    private static int parseBuild(@Nullable String tag) {
         if (tag == null || tag.isEmpty()) return 0;
         Matcher m = BUILD_FROM_TAG.matcher(tag);
         if (m.find()) {

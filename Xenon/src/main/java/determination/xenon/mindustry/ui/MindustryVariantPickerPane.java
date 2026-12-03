@@ -17,6 +17,7 @@
  */
 package determination.xenon.mindustry.ui;
 
+import determination.xenon.mindustry.MindustryVersionDisplay;
 import determination.xenon.mindustry.VersionVariant;
 import determination.xenon.mindustry.install.XenonInstallWizardProvider;
 import determination.xenon.ui.Controllers;
@@ -31,20 +32,21 @@ import javafx.scene.image.ImageView;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import org.jetbrains.annotations.NotNullByDefault;
 
 import java.util.Locale;
 
 import static determination.xenon.util.i18n.I18n.i18n;
 
-/**
- * Five-card Mindustry variant picker.
- *
- * <p>Each card uses the upstream project's official icon (bundled under
- * {@code /assets/img/mindustry/}); BE / CN-ARC are upstream forks that
- * don't ship their own icon, so they reuse the Vanilla art.</p>
- */
+/// Five-card Mindustry variant picker.
+///
+/// Each card uses the upstream project's official icon (bundled under
+/// `/assets/img/mindustry/`); BE / CN-ARC are upstream forks that don't ship
+/// their own icon, so they reuse the Vanilla art.
+@NotNullByDefault
 public final class MindustryVariantPickerPane extends ScrollPane {
 
+    /// Builds the variant picker scroll pane.
     public MindustryVariantPickerPane() {
         VBox content = new VBox();
         content.getStyleClass().add("advanced-list-box-content");
@@ -55,12 +57,15 @@ public final class MindustryVariantPickerPane extends ScrollPane {
             if (variant == VersionVariant.CUSTOM) continue;
             AdvancedListItem item = new AdvancedListItem();
             item.setLeftGraphic(buildIconNode(variant));
-            item.setTitle(variant.getDisplayName());
+            String displayTitle = MindustryVersionDisplay.isV9BleedingEdge(variant, null)
+                    ? variant.getDisplayName() + " · " + i18n("xenon.mindustry.era.v9_preview")
+                    : variant.getDisplayName();
+            item.setTitle(displayTitle);
             item.setSubtitle(i18n("xenon.install.variant." + variant.name().toLowerCase(Locale.ROOT) + ".desc"));
             item.setOnAction(e -> {
                 XenonInstallWizardProvider provider = new XenonInstallWizardProvider();
                 provider.preseedVariant(variant);
-                Controllers.getDecorator().startWizard(provider, variant.getDisplayName());
+                Controllers.getDecorator().startWizard(provider, displayTitle);
             });
             content.getChildren().add(item);
         }
@@ -88,11 +93,9 @@ public final class MindustryVariantPickerPane extends ScrollPane {
         FXUtils.smoothScrolling(this);
     }
 
-    /**
-     * Wrap the variant's PNG icon in a fixed-size StackPane so the row
-     * lines up with the SVG-based items elsewhere in the launcher
-     * ({@link AdvancedListItem#LEFT_GRAPHIC_SIZE}).
-     */
+    /// Wrap the variant's PNG icon in a fixed-size StackPane so the row
+    /// lines up with the SVG-based items elsewhere in the launcher
+    /// ([AdvancedListItem#LEFT_GRAPHIC_SIZE]).
     private static javafx.scene.Node buildIconNode(VersionVariant v) {
         ImageView iv = new ImageView(iconImage(v));
         iv.setFitWidth(AdvancedListItem.LEFT_ICON_SIZE);

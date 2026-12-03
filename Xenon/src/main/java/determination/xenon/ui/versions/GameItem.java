@@ -17,9 +17,6 @@
  */
 package determination.xenon.ui.versions;
 
-import javafx.beans.property.*;
-import javafx.scene.image.Image;
-import determination.xenon.ui.FXUtils;
 import determination.xenon.mindustry.MindustryImportFlow;
 import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.mindustry.MindustryVersionDisplay;
@@ -29,7 +26,17 @@ import determination.xenon.mindustry.playtime.PlaytimeSummary;
 import determination.xenon.mindustry.ui.MindustryRoutes;
 import determination.xenon.setting.Profile;
 import determination.xenon.task.Schedulers;
+import determination.xenon.ui.FXUtils;
 import determination.xenon.util.i18n.I18n;
+import javafx.beans.property.ObjectProperty;
+import javafx.beans.property.ReadOnlyObjectProperty;
+import javafx.beans.property.ReadOnlyStringProperty;
+import javafx.beans.property.SimpleObjectProperty;
+import javafx.beans.property.SimpleStringProperty;
+import javafx.beans.property.StringProperty;
+import javafx.scene.image.Image;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Path;
 import java.time.Instant;
@@ -46,6 +53,7 @@ import static determination.xenon.util.logging.Logger.LOG;
 ///
 /// Properties are resolved lazily on first access. Playtime is read on a
 /// background thread so binding a list cell never blocks the JavaFX thread.
+@NotNullByDefault
 public class GameItem {
     private static final ThreadPoolExecutor POOL_VERSION_RESOLVE = threadPool("VersionResolve", true, 1, 10, TimeUnit.SECONDS);
 
@@ -53,20 +61,26 @@ public class GameItem {
     protected final String id;
 
     private boolean initialized = false;
-    private StringProperty title;
-    private StringProperty tag;
-    private StringProperty subtitle;
-    private ObjectProperty<Image> image;
+    private @Nullable StringProperty title;
+    private @Nullable StringProperty tag;
+    private @Nullable StringProperty subtitle;
+    private @Nullable ObjectProperty<Image> image;
 
+    /// Creates a lazy view-model for instance `id` under `profile`.
+    ///
+    /// @param profile owning profile
+    /// @param id      instance id
     public GameItem(Profile profile, String id) {
         this.profile = profile;
         this.id = id;
     }
 
+    /// Returns the owning profile.
     public Profile getProfile() {
         return profile;
     }
 
+    /// Returns the instance id.
     public String getId() {
         return id;
     }
@@ -82,13 +96,18 @@ public class GameItem {
         image = new SimpleObjectProperty<>();
         image.set(FXUtils.newBuiltinImage("/assets/img/mindustry/vanilla.png"));
 
-        MindustryVersion version = MindustryRoutes.get(profile, id).orElse(null);
+        @Nullable MindustryVersion version = MindustryRoutes.get(profile, id).orElse(null);
         if (version == null) {
             // The entry can outlive its manifest (manual delete, external
             // rename), so never assume the instance still exists.
             title.set(id);
             subtitle.set(i18n("version.not_exist"));
             return;
+        }
+
+        boolean beV9 = MindustryVersionDisplay.isV9BleedingEdge(version.getVariant(), version.getBuildType());
+        if (beV9) {
+            image.set(FXUtils.newBuiltinImage("/assets/img/mindustry/be.png"));
         }
 
         title.set(version.getName());
@@ -99,7 +118,7 @@ public class GameItem {
             sub.append("  ·  ").append(buildLabel);
         }
         subtitle.set(sub.toString());
-        tag.set("Mindustry");
+        tag.set(beV9 ? i18n("xenon.mindustry.era.v9_preview") : "Mindustry");
         appendPlaytimeAsync(version, sub.toString());
     }
 
@@ -121,7 +140,7 @@ public class GameItem {
                 return PlaytimeSummary.EMPTY;
             }
         }, POOL_VERSION_RESOLVE).whenCompleteAsync((summary, ex) -> {
-            if (ex == null && summary.lastLaunchEpochMillis() > 0) {
+            if (ex == null && summary.lastLaunchEpochMillis() > 0 && subtitle != null) {
                 subtitle.set(base + "  ·  " + i18n("xenon.mindustry.playtime.line",
                         I18n.formatDateTime(Instant.ofEpochMilli(summary.lastLaunchEpochMillis())),
                         PlaytimeFormat.duration(summary.totalActiveMillis())));
@@ -129,21 +148,25 @@ public class GameItem {
         }, Schedulers.javafx());
     }
 
+    /// Returns the display title property.
     public ReadOnlyStringProperty titleProperty() {
         init();
         return title;
     }
 
+    /// Returns the badge tag property.
     public ReadOnlyStringProperty tagProperty() {
         init();
         return tag;
     }
 
+    /// Returns the subtitle property.
     public ReadOnlyStringProperty subtitleProperty() {
         init();
         return subtitle;
     }
 
+    /// Returns the icon image property.
     public ReadOnlyObjectProperty<Image> imageProperty() {
         init();
         return image;

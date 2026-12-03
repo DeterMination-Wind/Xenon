@@ -50,6 +50,7 @@ import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.time.ZoneId;
@@ -61,14 +62,13 @@ import static determination.xenon.ui.FXUtils.newToggleButton4;
 import static determination.xenon.util.i18n.I18n.i18n;
 import static determination.xenon.util.logging.Logger.LOG;
 
-/**
- * Step 2 of the Xenon install wizard: pick a concrete release.
- *
- * <p>HMCL-style rich list: every row shows the asset filename as the
- * primary line, build / size / publish date as the subtitle, and tag /
- * channel as inline pill tags — matches the look of HMCL's vanilla
- * version picker so the wizard feels native.</p>
- */
+/// Step 2 of the Xenon install wizard: pick a concrete release.
+///
+/// HMCL-style rich list: every row shows the asset filename as the primary
+/// line, build / size / publish date as the subtitle, and tag / channel / era
+/// as inline pill tags — matches the look of HMCL's vanilla version picker so
+/// the wizard feels native.
+@NotNullByDefault
 public final class XenonVersionsPage extends VBox implements WizardPage, Refreshable {
     private static final DateTimeFormatter DATE = DateTimeFormatter
             .ofPattern("yyyy-MM-dd HH:mm")
@@ -78,6 +78,7 @@ public final class XenonVersionsPage extends VBox implements WizardPage, Refresh
     private final GitHubReleaseClient client;
     private final JFXListView<MindustryRemoteVersion> list;
     private final Label status;
+    private final Label beV9Banner;
     private final Label legacyHint;
     private final JFXButton next;
 
@@ -87,8 +88,12 @@ public final class XenonVersionsPage extends VBox implements WizardPage, Refresh
     /// wizard is open is visible before the next download starts.
     private final Label sourceHint = new Label();
 
-    private VersionVariant variant;
+    private @Nullable VersionVariant variant;
 
+    /// Creates the release selection page bound to `controller` and `client`.
+    ///
+    /// @param controller parent wizard controller
+    /// @param client     GitHub release client used for remote list refreshes
     public XenonVersionsPage(WizardController controller, GitHubReleaseClient client) {
         this.controller = controller;
         this.client = client;
@@ -101,6 +106,14 @@ public final class XenonVersionsPage extends VBox implements WizardPage, Refresh
 
         status = new Label();
         status.setWrapText(true);
+
+        beV9Banner = new Label(i18n(MindustryVersionDisplay.BE_V9_WARNING_KEY));
+        beV9Banner.setWrapText(true);
+        beV9Banner.getStyleClass().add("card");
+        beV9Banner.setPadding(new Insets(8, 12, 8, 12));
+        beV9Banner.setMaxWidth(Double.MAX_VALUE);
+        beV9Banner.setManaged(false);
+        beV9Banner.setVisible(false);
 
         legacyHint = new Label();
         legacyHint.setWrapText(true);
@@ -132,7 +145,7 @@ public final class XenonVersionsPage extends VBox implements WizardPage, Refresh
             }
         });
 
-        getChildren().addAll(title, status, sourceHint, list, legacyHint, next);
+        getChildren().addAll(title, status, sourceHint, beV9Banner, list, legacyHint, next);
     }
 
     /// Updates the source line to describe the tier in effect.
@@ -141,6 +154,13 @@ public final class XenonVersionsPage extends VBox implements WizardPage, Refresh
         sourceHint.setText(i18n("xenon.install.versions.source",
                 i18n("settings.launcher.mindustry_download.source."
                         + source.name().toLowerCase(Locale.ROOT))));
+    }
+
+    /// Shows or hides the persistent `v9` mainline warning banner when browsing BE.
+    private void updateBeV9Banner(@Nullable VersionVariant target) {
+        boolean isBe = MindustryVersionDisplay.isV9BleedingEdge(target, null);
+        beV9Banner.setManaged(isBe);
+        beV9Banner.setVisible(isBe);
     }
 
     /// Shows a compatibility warning when a pre-v7 vanilla build is selected.
@@ -152,12 +172,12 @@ public final class XenonVersionsPage extends VBox implements WizardPage, Refresh
         legacyHint.setManaged(legacy);
         legacyHint.setVisible(legacy);
         if (legacy) {
-            legacyHint.setText(i18n("xenon.install.versions.legacy_warning", item.getBuild()));
+            legacyHint.setText(i18n(MindustryVersionDisplay.LEGACY_WARNING_KEY, item.getBuild()));
         }
     }
 
     private void commit() {
-        MindustryRemoteVersion sel = list.getSelectionModel().getSelectedItem();
+        @Nullable MindustryRemoteVersion sel = list.getSelectionModel().getSelectedItem();
         if (sel == null) return;
         controller.getSettings().put(WizardKeys.REMOTE_VERSION, sel);
         controller.onNext();
@@ -165,11 +185,12 @@ public final class XenonVersionsPage extends VBox implements WizardPage, Refresh
 
     @Override
     public void onNavigate(SettingsMap settings) {
-        VersionVariant chosen = settings.get(WizardKeys.VARIANT);
+        @Nullable VersionVariant chosen = settings.get(WizardKeys.VARIANT);
         if (chosen == null) {
             controller.onPrev(true);
             return;
         }
+        updateBeV9Banner(chosen);
         if (variant == chosen && !list.getItems().isEmpty()) return;
         variant = chosen;
         refresh();
@@ -177,8 +198,12 @@ public final class XenonVersionsPage extends VBox implements WizardPage, Refresh
 
     @Override
     public void refresh() {
-        VersionVariant target = variant;
+        @Nullable VersionVariant target = variant;
+        if (target == null) {
+            return;
+        }
         next.setDisable(true);
+        updateBeV9Banner(target);
         updateLegacyHint(null);
         updateSourceHint();
 
@@ -270,7 +295,7 @@ public final class XenonVersionsPage extends VBox implements WizardPage, Refresh
             // Release-notes button: only shown for rows whose feed carried a body.
             notesButton = newToggleButton4(SVG.FEEDBACK);
             notesButton.setOnAction(e -> {
-                MindustryRemoteVersion item = getItem();
+                @Nullable MindustryRemoteVersion item = getItem();
                 if (item == null || item.getReleaseNotes().isBlank()) {
                     return;
                 }
@@ -283,7 +308,7 @@ public final class XenonVersionsPage extends VBox implements WizardPage, Refresh
 
             JFXButton actionBtn = newToggleButton4(SVG.ARROW_FORWARD);
             actionBtn.setOnAction(e -> {
-                MindustryRemoteVersion item = getItem();
+                @Nullable MindustryRemoteVersion item = getItem();
                 if (item != null) {
                     list.getSelectionModel().select(item);
                     commit();
@@ -298,7 +323,7 @@ public final class XenonVersionsPage extends VBox implements WizardPage, Refresh
         }
 
         @Override
-        protected void updateItem(MindustryRemoteVersion item, boolean empty) {
+        protected void updateItem(@Nullable MindustryRemoteVersion item, boolean empty) {
             super.updateItem(item, empty);
             if (empty || item == null) {
                 setGraphic(null);
@@ -337,15 +362,19 @@ public final class XenonVersionsPage extends VBox implements WizardPage, Refresh
             if (!buildLabel.isEmpty()) {
                 twoLine.addTag(buildLabel);
             }
-            // Era + runtime chips make the huge version range scannable; they
-            // only apply to vanilla builds because other variants count
-            // differently.
+            // Era + runtime chips make the version range scannable: vanilla rows
+            // carry their release era + Java level, and BE rows explicitly carry
+            // the v9 preview tag + Java 17.
             MindustryEra era = MindustryEra.of(item.getVariant(), item.getBuild());
             if (era != MindustryEra.UNKNOWN) {
                 twoLine.addTag(i18n(era.i18nKey()));
-                twoLine.addTag(i18n(MindustryEra.requiresJava8(item.getBuild())
-                        ? "xenon.mindustry.era.java8"
-                        : "xenon.mindustry.era.java17"));
+                if (item.getVariant() == VersionVariant.VANILLA) {
+                    twoLine.addTag(i18n(MindustryEra.requiresJava8(item.getBuild())
+                            ? "xenon.mindustry.era.java8"
+                            : "xenon.mindustry.era.java17"));
+                } else if (era.isV9Preview()) {
+                    twoLine.addTag(i18n("xenon.mindustry.era.java17"));
+                }
             }
             if (!item.getBuildType().isEmpty()) {
                 twoLine.addTag(localizeChannel(item.getBuildType()));
@@ -353,13 +382,11 @@ public final class XenonVersionsPage extends VBox implements WizardPage, Refresh
         }
     }
 
-    /**
-     * Localised label for the channel token stored in
-     * {@link MindustryRemoteVersion#getBuildType()}. MindustryX writes
-     * {@code X} / {@code B} (release / preview); the other variants use
-     * {@code stable} / {@code be}. Unknown tokens fall through verbatim.
-     */
-    private static String localizeChannel(String raw) {
+    /// Localised label for the channel token stored in
+    /// [MindustryRemoteVersion#getBuildType()]. MindustryX writes `X` / `B`
+    /// (release / preview); the other variants use `stable` / `be`. Unknown
+    /// tokens fall through verbatim.
+    private static String localizeChannel(@Nullable String raw) {
         if (raw == null || raw.isEmpty()) return "";
         switch (raw) {
             case "X": return i18n("xenon.mindustry.channel.release");

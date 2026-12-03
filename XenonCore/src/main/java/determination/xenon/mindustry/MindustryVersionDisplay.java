@@ -24,10 +24,17 @@ import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/// Formats Mindustry build labels for UI rows and release selectors.
+/// Formats Mindustry build labels and era/compatibility indicators for UI rows
+/// and release selectors.
 @NotNullByDefault
 public final class MindustryVersionDisplay {
     private static final Pattern X_OR_B_SUFFIX = Pattern.compile("(?i)[XB](\\d+)\\b");
+
+    /// I18n key for the Bleeding-Edge `v9` mainline preview compatibility warning.
+    public static final String BE_V9_WARNING_KEY = "xenon.install.versions.be_v9_warning";
+
+    /// I18n key for the legacy pre-v7 compatibility warning.
+    public static final String LEGACY_WARNING_KEY = "xenon.install.versions.legacy_warning";
 
     private MindustryVersionDisplay() {
     }
@@ -50,6 +57,58 @@ public final class MindustryVersionDisplay {
             }
         }
         return build > 0 ? "build " + build : "";
+    }
+
+    /// Returns whether the given variant and optional build type identify a
+    /// Bleeding-Edge build on the Mindustry `v9` mainline branch.
+    ///
+    /// @param variant   version variant, or `null` when unknown
+    /// @param buildType optional build-type string such as `"be"` or `"bleeding-edge"`
+    /// @return `true` when the build should carry the `v9` preview indicator
+    public static boolean isV9BleedingEdge(@Nullable VersionVariant variant, @Nullable String buildType) {
+        if (variant == VersionVariant.BE) {
+            return true;
+        }
+        if (buildType == null || buildType.isBlank()) {
+            return false;
+        }
+        String normalized = buildType.trim().toLowerCase(Locale.ROOT);
+        return normalized.equals("be")
+                || normalized.equals("bleeding-edge")
+                || normalized.equals("bleedingedge");
+    }
+
+    /// Returns the translation key of the era badge to show for a version, or
+    /// `null` when no era badge applies.
+    ///
+    /// @param variant version variant
+    /// @param build   numeric build id, or `0` when unknown
+    /// @return i18n key such as `"xenon.mindustry.era.v9_preview"`, or `null`
+    public static @Nullable String eraBadgeKey(VersionVariant variant, int build) {
+        MindustryEra era = MindustryEra.of(variant, build);
+        return era == MindustryEra.UNKNOWN ? null : era.i18nKey();
+    }
+
+    /// Returns the translation key of the compatibility warning for a version,
+    /// or `null` when no warning is required.
+    ///
+    /// Bleeding-Edge builds return {@link #BE_V9_WARNING_KEY} because they track
+    /// the `v9` mainline branch and are incompatible with `v8` mods, saves, and
+    /// multiplayer servers. Pre-v7 vanilla builds return
+    /// {@link #LEGACY_WARNING_KEY}.
+    ///
+    /// @param variant version variant
+    /// @param build   numeric build id, or `0` when unknown
+    /// @return i18n key for the warning banner, or `null`
+    public static @Nullable String compatibilityWarningKey(VersionVariant variant, int build) {
+        MindustryEra era = MindustryEra.of(variant, build);
+        if (era.isV9Preview()) {
+            return BE_V9_WARNING_KEY;
+        }
+        if (era.isLegacy()) {
+            return LEGACY_WARNING_KEY;
+        }
+        return null;
     }
 
     /// Extracts the numeric part of the last `X##` or `B##` token from the given strings.
