@@ -18,13 +18,21 @@
 package determination.xenon.mindustry.ui;
 
 import com.jfoenix.controls.JFXButton;
+import com.jfoenix.controls.JFXComboBox;
+import com.jfoenix.controls.JFXDialogLayout;
+import com.jfoenix.controls.JFXRadioButton;
 import com.jfoenix.controls.JFXTextField;
 import determination.xenon.mindustry.MindustryClientRuntimeRegistry;
+import determination.xenon.mindustry.MindustryVersion;
+import determination.xenon.mindustry.XenonGameRepository;
+import determination.xenon.mindustry.save.MindustryLaunchSaveService;
 import determination.xenon.mindustry.uuid.MindustrySettingsBackups;
 import determination.xenon.mindustry.uuid.MindustrySettingsBin;
+import determination.xenon.mindustry.uuid.MindustrySettingsCopyService;
 import determination.xenon.task.Schedulers;
 import determination.xenon.ui.Controllers;
 import determination.xenon.ui.FXUtils;
+import determination.xenon.ui.construct.DialogCloseEvent;
 import determination.xenon.ui.construct.MessageDialogPane;
 import determination.xenon.ui.construct.PageAware;
 import javafx.animation.Animation;
@@ -41,17 +49,21 @@ import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.Label;
+import javafx.scene.control.ScrollPane;
 import javafx.scene.control.TableCell;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
 import javafx.scene.control.TextField;
 import javafx.scene.control.TextFormatter;
+import javafx.scene.control.ToggleGroup;
 import javafx.scene.control.Tooltip;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 import javafx.util.Duration;
+import javafx.util.StringConverter;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
@@ -67,6 +79,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 
 import static determination.xenon.util.i18n.I18n.i18n;
@@ -82,6 +95,7 @@ import static determination.xenon.util.logging.Logger.LOG;
 ///   save overwrite unknown data;
 /// - saving and restoring are disabled while the instance is running, because
 ///   the game rewrites the file on exit.
+@NotNullByDefault
 public final class MindustrySettingsEditorPane extends BorderPane implements PageAware {
 
     /// Keys whose values the launcher writes during launch; editable but marked.
@@ -92,6 +106,9 @@ public final class MindustrySettingsEditorPane extends BorderPane implements Pag
 
     /// Maximum number of bytes shown in the hex tooltip of a `byte[]` entry.
     private static final int BYTES_PREVIEW_LIMIT = 256;
+
+    /// Maximum number of example keys listed per category in the copy preview.
+    private static final int PREVIEW_SAMPLE_LIMIT = 8;
 
     /// How often the page re-checks whether the instance is running.
     private static final Duration RUNTIME_POLL_INTERVAL = Duration.millis(1500);
@@ -105,6 +122,9 @@ public final class MindustrySettingsEditorPane extends BorderPane implements Pag
 
     /// Version id used to detect a running instance; `null` when unavailable.
     private final @Nullable String versionId;
+
+    /// Repository used to list other instances for cross-instance preference copy; `null` when unavailable.
+    private final @Nullable XenonGameRepository repository;
 
     /// All entries parsed from disk, in key order.
     private final ObservableList<SettingEntry> rows = FXCollections.observableArrayList();
@@ -129,8 +149,20 @@ public final class MindustrySettingsEditorPane extends BorderPane implements Pag
     /// @param versionId     instance id checked against the runtime registry; may be `null`
     /// @param archiveRuntime whether the directory is regenerated from a save archive
     public MindustrySettingsEditorPane(Path dataDir, @Nullable String versionId, boolean archiveRuntime) {
+        this(dataDir, versionId, archiveRuntime, null);
+    }
+
+    /// Creates the editor for one data directory with optional cross-instance repository access.
+    ///
+    /// @param dataDir        directory that owns `settings.bin`
+    /// @param versionId      instance id checked against the runtime registry; may be `null`
+    /// @param archiveRuntime whether the directory is regenerated from a save archive
+    /// @param repository     repository owning sibling instances for preference copying; may be `null`
+    public MindustrySettingsEditorPane(Path dataDir, @Nullable String versionId, boolean archiveRuntime,
+                                       @Nullable XenonGameRepository repository) {
         this.dataDir = Objects.requireNonNull(dataDir, "dataDir");
         this.versionId = versionId;
+        this.repository = repository;
         setPadding(new Insets(12));
 
         Label title = new Label(i18n("xenon.mindustry.settings.title"));
@@ -160,11 +192,14 @@ public final class MindustrySettingsEditorPane extends BorderPane implements Pag
         JFXButton restore = FXUtils.newRaisedButton(i18n("xenon.mindustry.settings.restore"));
         restore.setOnAction(event -> confirmRestore());
         restore.disableProperty().bind(running.or(saving));
+        JFXButton copyFrom = FXUtils.newRaisedButton(i18n("xenon.mindustry.settings.copy.button"));
+        copyFrom.setOnAction(event -> openCopyDialog());
+        copyFrom.disableProperty().bind(running.or(parseFailed).or(saving));
         JFXButton openBackups = FXUtils.newRaisedButton(i18n("xenon.mindustry.settings.backup.open"));
         openBackups.setOnAction(event -> openBackupDirectory());
         JFXButton openData = FXUtils.newRaisedButton(i18n("xenon.mindustry.settings.data.open"));
         openData.setOnAction(event -> FXUtils.openFolder(dataDir));
-        HBox toolbar = new HBox(8, save, discard, restore, openBackups, openData);
+        HBox toolbar = new HBox(8, save, discard, restore, copyFrom, openBackups, openData);
         toolbar.setAlignment(Pos.CENTER_LEFT);
 
         runningHint.setWrapText(true);
@@ -249,7 +284,7 @@ public final class MindustrySettingsEditorPane extends BorderPane implements Pag
             }
 
             @Override
-            protected void updateItem(SettingEntry item, boolean empty) {
+            protected void updateItem(@Nullable SettingEntry item, boolean empty) {
                 super.updateItem(item, empty);
                 if (empty || item == null) {
                     setGraphic(null);
@@ -280,7 +315,7 @@ public final class MindustrySettingsEditorPane extends BorderPane implements Pag
         valueColumn.setCellValueFactory(data -> new SimpleObjectProperty<>(data.getValue()));
         valueColumn.setCellFactory(column -> new TableCell<>() {
             @Override
-            protected void updateItem(SettingEntry item, boolean empty) {
+            protected void updateItem(@Nullable SettingEntry item, boolean empty) {
                 super.updateItem(item, empty);
                 setGraphic(empty || item == null ? null : buildEditor(item));
             }
@@ -550,6 +585,215 @@ public final class MindustrySettingsEditorPane extends BorderPane implements Pag
                 });
             }
         });
+    }
+
+    /// Opens the dialog to selectively copy preferences from another instance.
+    private void openCopyDialog() {
+        if (isInstanceRunning()) {
+            refreshRunning();
+            showWarning(i18n("xenon.mindustry.settings.running"));
+            return;
+        }
+        if (repository == null) {
+            Controllers.dialog(i18n("xenon.mindustry.settings.copy.none"),
+                    i18n("xenon.mindustry.settings.copy.title"),
+                    MessageDialogPane.MessageType.INFO);
+            return;
+        }
+        Path normalizedTarget = dataDir.toAbsolutePath().normalize();
+        List<MindustryVersion> sources = repository.all().stream()
+                .filter(v -> !v.getId().equals(versionId))
+                .filter(v -> !resolveInstanceDataDir(repository, v).equals(normalizedTarget))
+                .toList();
+        if (sources.isEmpty()) {
+            Controllers.dialog(i18n("xenon.mindustry.settings.copy.none"),
+                    i18n("xenon.mindustry.settings.copy.title"),
+                    MessageDialogPane.MessageType.INFO);
+            return;
+        }
+
+        JFXDialogLayout layout = new JFXDialogLayout();
+        layout.setHeading(new Label(i18n("xenon.mindustry.settings.copy.title")));
+
+        Label hint = new Label(i18n("xenon.mindustry.settings.copy.hint"));
+        hint.setWrapText(true);
+
+        Label sourceLabel = new Label(i18n("xenon.mindustry.settings.copy.source"));
+        JFXComboBox<MindustryVersion> sourceBox = new JFXComboBox<>();
+        sourceBox.setConverter(new StringConverter<>() {
+            @Override
+            public String toString(@Nullable MindustryVersion version) {
+                return version == null ? "" : version.getName();
+            }
+
+            @Override
+            public @Nullable MindustryVersion fromString(String string) {
+                return null;
+            }
+        });
+        sourceBox.getItems().setAll(sources);
+        sourceBox.getSelectionModel().selectFirst();
+        sourceBox.setMaxWidth(Double.MAX_VALUE);
+
+        Label modeLabel = new Label(i18n("xenon.mindustry.settings.copy.mode"));
+        ToggleGroup modeGroup = new ToggleGroup();
+        JFXRadioButton fillRadio = new JFXRadioButton(i18n("xenon.mindustry.settings.copy.mode.fill"));
+        fillRadio.setToggleGroup(modeGroup);
+        fillRadio.setSelected(true);
+        JFXRadioButton overwriteRadio = new JFXRadioButton(i18n("xenon.mindustry.settings.copy.mode.overwrite"));
+        overwriteRadio.setToggleGroup(modeGroup);
+        VBox modeBox = new VBox(4, modeLabel, fillRadio, overwriteRadio);
+
+        Label previewSummary = new Label(i18n("message.doing"));
+        previewSummary.setWrapText(true);
+        Label previewDetails = new Label();
+        previewDetails.setWrapText(true);
+        ScrollPane previewScroll = new ScrollPane(previewDetails);
+        previewScroll.setFitToWidth(true);
+        previewScroll.setPrefViewportHeight(150);
+
+        VBox body = new VBox(8, hint, sourceLabel, sourceBox, modeBox, previewSummary, previewScroll);
+        body.setPadding(new Insets(0, 0, 8, 0));
+        layout.setBody(body);
+
+        JFXButton confirm = new JFXButton(i18n("xenon.mindustry.settings.copy.confirm"));
+        confirm.getStyleClass().add("dialog-accept");
+        confirm.setDisable(true);
+        JFXButton cancel = new JFXButton(i18n("button.cancel"));
+        cancel.getStyleClass().add("dialog-cancel");
+        cancel.setOnAction(event -> layout.fireEvent(new DialogCloseEvent()));
+        layout.setActions(confirm, cancel);
+
+        AtomicInteger sequence = new AtomicInteger();
+        Runnable refreshPreview = () -> {
+            @Nullable MindustryVersion selected = sourceBox.getValue();
+            if (selected == null) {
+                confirm.setDisable(true);
+                return;
+            }
+            MindustrySettingsCopyService.CopyMode mode = overwriteRadio.isSelected()
+                    ? MindustrySettingsCopyService.CopyMode.OVERWRITE_EXISTING
+                    : MindustrySettingsCopyService.CopyMode.FILL_MISSING;
+            Path sourceDir = resolveInstanceDataDir(repository, selected);
+            int ticket = sequence.incrementAndGet();
+            confirm.setDisable(true);
+            previewSummary.setText(i18n("message.doing"));
+            previewDetails.setText("");
+
+            Schedulers.io().execute(() -> {
+                try {
+                    MindustrySettingsCopyService.CopyPreview preview =
+                            MindustrySettingsCopyService.preview(sourceDir, dataDir, mode);
+                    Platform.runLater(() -> {
+                        if (sequence.get() != ticket) {
+                            return;
+                        }
+                        previewSummary.setText(i18n("xenon.mindustry.settings.copy.preview.summary",
+                                preview.addedCount(), preview.overwrittenCount(),
+                                preview.skippedCount(), preview.excludedCount()));
+                        previewDetails.setText(formatCopyPreviewDetails(preview));
+                        confirm.setDisable(!preview.hasChanges());
+                    });
+                } catch (IOException ex) {
+                    LOG.warning("Failed to preview settings copy from " + sourceDir, ex);
+                    Platform.runLater(() -> {
+                        if (sequence.get() != ticket) {
+                            return;
+                        }
+                        previewSummary.setText(i18n("xenon.mindustry.settings.copy.preview.failed",
+                                messageOf(ex)));
+                        previewDetails.setText("");
+                        confirm.setDisable(true);
+                    });
+                }
+            });
+        };
+
+        sourceBox.valueProperty().addListener((obs, oldVal, newVal) -> refreshPreview.run());
+        modeGroup.selectedToggleProperty().addListener((obs, oldVal, newVal) -> refreshPreview.run());
+        confirm.setOnAction(event -> {
+            @Nullable MindustryVersion selected = sourceBox.getValue();
+            if (selected == null) {
+                return;
+            }
+            MindustrySettingsCopyService.CopyMode mode = overwriteRadio.isSelected()
+                    ? MindustrySettingsCopyService.CopyMode.OVERWRITE_EXISTING
+                    : MindustrySettingsCopyService.CopyMode.FILL_MISSING;
+            Path sourceDir = resolveInstanceDataDir(repository, selected);
+            layout.fireEvent(new DialogCloseEvent());
+            executeCopyFromInstance(sourceDir, mode);
+        });
+
+        Controllers.dialog(layout);
+        refreshPreview.run();
+    }
+
+    /// Executes the selective preference copy on the IO scheduler and reloads the table.
+    private void executeCopyFromInstance(Path sourceDir, MindustrySettingsCopyService.CopyMode mode) {
+        if (isInstanceRunning()) {
+            refreshRunning();
+            showWarning(i18n("xenon.mindustry.settings.running"));
+            return;
+        }
+        saving.set(true);
+        status.setText(i18n("message.doing"));
+        Schedulers.io().execute(() -> {
+            try {
+                MindustrySettingsCopyService.CopyPreview result =
+                        MindustrySettingsCopyService.copy(sourceDir, dataDir, mode);
+                Platform.runLater(() -> {
+                    saving.set(false);
+                    load();
+                    String doneText = i18n("xenon.mindustry.settings.copy.done",
+                            result.addedCount(), result.overwrittenCount(), result.skippedCount());
+                    status.setText(doneText);
+                    Controllers.showToast(doneText);
+                });
+            } catch (IOException | RuntimeException ex) {
+                LOG.warning("Failed to copy Mindustry settings from " + sourceDir + " to " + dataDir, ex);
+                Platform.runLater(() -> {
+                    saving.set(false);
+                    status.setText(i18n("xenon.mindustry.settings.copy.failed", messageOf(ex)));
+                    showError(ex);
+                });
+            }
+        });
+    }
+
+    /// Formats sample keys for each bucket of a [MindustrySettingsCopyService.CopyPreview].
+    private static String formatCopyPreviewDetails(MindustrySettingsCopyService.CopyPreview preview) {
+        if (!preview.hasChanges()) {
+            return i18n("xenon.mindustry.settings.copy.preview.no_changes");
+        }
+        StringBuilder out = new StringBuilder();
+        appendKeySample(out, "xenon.mindustry.settings.copy.preview.added", preview.addedKeys());
+        appendKeySample(out, "xenon.mindustry.settings.copy.preview.overwritten", preview.overwrittenKeys());
+        appendKeySample(out, "xenon.mindustry.settings.copy.preview.skipped", preview.skippedKeys());
+        return out.toString().trim();
+    }
+
+    /// Appends one labeled sample key line to a preview buffer when non-empty.
+    private static void appendKeySample(StringBuilder out, String i18nKey, List<String> keys) {
+        if (keys.isEmpty()) {
+            return;
+        }
+        int limit = Math.min(keys.size(), PREVIEW_SAMPLE_LIMIT);
+        String sample = String.join(", ", keys.subList(0, limit));
+        if (keys.size() > limit) {
+            sample += " ... (+" + (keys.size() - limit) + ")";
+        }
+        if (out.length() > 0) {
+            out.append('\n');
+        }
+        out.append(i18n(i18nKey, sample));
+    }
+
+    /// Resolves the effective data directory of a sibling instance.
+    private static Path resolveInstanceDataDir(XenonGameRepository repo, MindustryVersion instance) {
+        Path root = repo.getVersionRoot(instance);
+        Path baseDataDir = instance.resolveDataDir(root);
+        return MindustryLaunchSaveService.resolveLaunchDataDir(
+                root, baseDataDir, instance.getLaunchSaveFile()).toAbsolutePath().normalize();
     }
 
     /// Creates and opens the snapshot directory.

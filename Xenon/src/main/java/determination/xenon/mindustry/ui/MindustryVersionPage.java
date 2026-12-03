@@ -116,7 +116,7 @@ public final class MindustryVersionPage extends DecoratorAnimatedPage implements
         String launchSaveFile = version.getLaunchSaveFile();
         boolean archiveRuntime = launchSaveFile != null && !launchSaveFile.isBlank();
         settingsTab.setNodeSupplier(() ->
-                new MindustrySettingsEditorPane(launchDataDir, version.getId(), archiveRuntime));
+                new MindustrySettingsEditorPane(launchDataDir, version.getId(), archiveRuntime, repo));
         devTab.setNodeSupplier(() -> new MindustryDevPane(version, launchDataDir));
 
         tab = new TabHeader(transitionPane, modTab, saveTab, schematicTab, crashTab, healthTab,
