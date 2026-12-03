@@ -18,6 +18,7 @@
 package determination.xenon.mindustry.ui;
 
 import com.jfoenix.controls.JFXButton;
+import com.jfoenix.controls.JFXDialogLayout;
 import com.jfoenix.controls.JFXListView;
 import com.jfoenix.controls.JFXTextField;
 import determination.xenon.mindustry.schematic.SchematicBlueprint;
@@ -25,11 +26,13 @@ import determination.xenon.mindustry.schematic.SchematicManager;
 import determination.xenon.mindustry.schematic.SchematicPreview;
 import determination.xenon.mindustry.schematic.SchematicReader;
 import determination.xenon.mindustry.schematic.SchematicSummary;
+import determination.xenon.mindustry.schematic.SchematicWriter;
 import determination.xenon.task.Schedulers;
 import determination.xenon.ui.Controllers;
 import determination.xenon.ui.FXUtils;
 import determination.xenon.ui.SVG;
 import determination.xenon.ui.construct.AdvancedListItem;
+import determination.xenon.ui.construct.DialogCloseEvent;
 import determination.xenon.ui.construct.MessageDialogPane;
 import determination.xenon.ui.construct.PageAware;
 import javafx.application.Platform;
@@ -38,6 +41,7 @@ import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListCell;
+import javafx.scene.control.TextArea;
 import javafx.scene.image.ImageView;
 import javafx.scene.image.PixelFormat;
 import javafx.scene.image.WritableImage;
@@ -279,12 +283,18 @@ public final class MindustrySchematicListPane extends BorderPane implements Page
         }
         String name = s.name().isEmpty() ? s.file().getFileName().toString() : s.name();
         item.setTitle(name + "  ·  " + s.width() + "×" + s.height());
-        item.setSubtitle(s.description().isEmpty() ? s.file().getFileName().toString() : s.description());
+        String baseSubtitle = s.description().isEmpty() ? s.file().getFileName().toString() : s.description();
+        List<String> labels = SchematicWriter.parseLabels(s.tags().get(SchematicWriter.TAG_LABELS));
+        item.setSubtitle(labels.isEmpty()
+                ? baseSubtitle
+                : baseSubtitle + "  ·  " + String.join(", ", labels));
 
         HBox actions = new HBox(4);
         actions.setAlignment(Pos.CENTER_RIGHT);
         actions.setMinWidth(Region.USE_PREF_SIZE);
         actions.setMaxWidth(Region.USE_PREF_SIZE);
+        JFXButton edit = FXUtils.newRaisedButton(i18n("xenon.mindustry.schematic.edit"));
+        edit.setOnAction(e -> showEditMetadataDialog(s));
         JFXButton copy = FXUtils.newRaisedButton(i18n("xenon.mindustry.schematic.copy"));
         copy.setOnAction(e -> Schedulers.io().execute(() -> {
             try {
@@ -310,7 +320,7 @@ public final class MindustrySchematicListPane extends BorderPane implements Page
                 Platform.runLater(() -> showError(ex));
             }
         }));
-        actions.getChildren().setAll(copy, export, delete);
+        actions.getChildren().setAll(edit, copy, export, delete);
         item.setRightGraphic(actions);
         return item;
     }
@@ -350,6 +360,61 @@ public final class MindustrySchematicListPane extends BorderPane implements Page
                 Platform.runLater(() -> showError(ex));
             }
         });
+    }
+
+    /// Opens a modal dialog to edit a schematic's name, description, and labels
+    /// and writes the updated metadata back to the `.msch` file losslessly.
+    private void showEditMetadataDialog(SchematicSummary summary) {
+        JFXDialogLayout layout = new JFXDialogLayout();
+        layout.setHeading(new Label(i18n("xenon.mindustry.schematic.edit.title")));
+
+        Label nameLabel = new Label(i18n("xenon.mindustry.schematic.edit.name"));
+        JFXTextField nameField = new JFXTextField(summary.name());
+        nameField.setPromptText(i18n("xenon.mindustry.schematic.edit.name"));
+
+        Label descLabel = new Label(i18n("xenon.mindustry.schematic.edit.description"));
+        TextArea descField = new TextArea(summary.description());
+        descField.setWrapText(true);
+        descField.setPrefRowCount(3);
+
+        Label labelsLabel = new Label(i18n("xenon.mindustry.schematic.edit.labels"));
+        List<String> existingLabels = SchematicWriter.parseLabels(
+                summary.tags().get(SchematicWriter.TAG_LABELS));
+        JFXTextField labelsField = new JFXTextField(String.join(", ", existingLabels));
+        labelsField.setPromptText(i18n("xenon.mindustry.schematic.edit.labels.prompt"));
+
+        VBox body = new VBox(8, nameLabel, nameField, descLabel, descField, labelsLabel, labelsField);
+        body.setPadding(new Insets(4, 0, 0, 0));
+        body.setPrefWidth(420);
+        layout.setBody(body);
+
+        JFXButton cancel = new JFXButton(i18n("button.cancel"));
+        cancel.setOnAction(e -> layout.fireEvent(new DialogCloseEvent()));
+
+        JFXButton save = new JFXButton(i18n("xenon.mindustry.schematic.edit.save"));
+        save.getStyleClass().add("dialog-accept");
+        save.setDefaultButton(true);
+        save.setOnAction(e -> {
+            String newName = nameField.getText() == null ? "" : nameField.getText().trim();
+            String newDesc = descField.getText() == null ? "" : descField.getText();
+            List<String> newLabels = SchematicWriter.parseUserLabels(labelsField.getText());
+            layout.fireEvent(new DialogCloseEvent());
+            Schedulers.io().execute(() -> {
+                try {
+                    manager.updateMetadata(summary.file(), newName, newDesc, newLabels);
+                    Platform.runLater(() -> {
+                        Controllers.showToast(i18n("xenon.mindustry.schematic.edit.done"));
+                        reload();
+                    });
+                } catch (IOException ex) {
+                    LOG.warning("Failed to update schematic metadata for " + summary.file(), ex);
+                    Platform.runLater(() -> showError(ex));
+                }
+            });
+        });
+
+        layout.setActions(cancel, save);
+        Controllers.dialog(layout);
     }
 
     /// Exports the selected schematic to a user-chosen file.
