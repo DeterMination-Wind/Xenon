@@ -21,12 +21,14 @@ import org.jetbrains.annotations.NotNullByDefault;
 
 import java.util.Locale;
 
-/// Mindustry release era derived from a vanilla build number.
+/// Mindustry release era derived from a variant and build number.
 ///
-/// The boundaries come from the upstream release names: v4 ends at build 96,
-/// v5 spans 97-104, v6 spans 105-126, v7 spans 127-147 and the v8 line starts
-/// at build 148. Only vanilla builds share this numbering — Bleeding-Edge and
-/// client forks count differently, so they report {@link #UNKNOWN}.
+/// For vanilla releases the boundaries come from upstream release names: v4
+/// ends at build 96, v5 spans 97-104, v6 spans 105-126, v7 spans 127-147 and
+/// the v8 line starts at build 148. Official Bleeding-Edge builds from
+/// `Anuken/MindustryBuilds` track the `v9` mainline branch and report
+/// {@link #V9_PREVIEW} so the UI can surface the v8/v9 compatibility boundary.
+/// Client forks count differently and report {@link #UNKNOWN}.
 @NotNullByDefault
 public enum MindustryEra {
 
@@ -42,18 +44,25 @@ public enum MindustryEra {
     /// v7.x.
     V7,
 
-    /// v8.x and later.
+    /// v8.x stable line.
     V8,
+
+    /// Bleeding-Edge preview builds tracking the `v9` mainline branch.
+    V9_PREVIEW,
 
     /// Unknown build, or a variant that does not use the vanilla numbering.
     UNKNOWN;
 
     /// Classifies one version row.
     ///
-    /// @param variant release variant; only {@link VersionVariant#VANILLA} is classified
+    /// @param variant release variant; {@link VersionVariant#VANILLA} is classified by
+    ///                build number and {@link VersionVariant#BE} maps to {@link #V9_PREVIEW}
     /// @param build   build number, or `0` when unknown
     /// @return the era, or {@link #UNKNOWN} when the row cannot be classified
     public static MindustryEra of(VersionVariant variant, int build) {
+        if (variant == VersionVariant.BE) {
+            return V9_PREVIEW;
+        }
         if (variant != VersionVariant.VANILLA || build <= 0) {
             return UNKNOWN;
         }
@@ -76,6 +85,13 @@ public enum MindustryEra {
     /// current servers and mods target.
     public boolean isLegacy() {
         return this == CLASSIC || this == V5 || this == V6;
+    }
+
+    /// Whether this era represents Bleeding-Edge builds on the `v9` mainline
+    /// branch, which has breaking save, mod, and multiplayer protocol
+    /// differences from the stable `v8` line.
+    public boolean isV9Preview() {
+        return this == V9_PREVIEW;
     }
 
     /// Whether a vanilla build of this number runs on Java 8.

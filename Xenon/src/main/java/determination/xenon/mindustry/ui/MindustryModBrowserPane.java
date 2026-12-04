@@ -36,6 +36,7 @@ import determination.xenon.mindustry.mod.MindustryModManager;
 import determination.xenon.mindustry.mod.MindustryModParser;
 import determination.xenon.mindustry.mod.MindustryModRanking;
 import determination.xenon.mindustry.mod.MindustryModRankingRepository;
+import determination.xenon.mindustry.mod.MindustryModVersion;
 import determination.xenon.mindustry.mod.MindustryModsIndexRepository;
 import determination.xenon.mindustry.mod.MindustryRemoteMod;
 import determination.xenon.setting.Profiles;
@@ -727,16 +728,39 @@ public final class MindustryModBrowserPane extends BorderPane implements PageAwa
         com.jfoenix.controls.JFXListView<GitHubRelease> list = new com.jfoenix.controls.JFXListView<>();
         list.setItems(FXCollections.observableArrayList(releases));
         list.setCellFactory(lv -> new ListCell<>() {
+            private final Label textLabel = new Label();
+            private final Label typeBadge = new Label();
+            private final HBox row = new HBox(8, textLabel, typeBadge);
+
+            {
+                row.setAlignment(Pos.CENTER_LEFT);
+                typeBadge.getStyleClass().add("tag");
+                typeBadge.setMinWidth(Label.USE_PREF_SIZE);
+                typeBadge.setManaged(false);
+                typeBadge.setVisible(false);
+            }
+
             @Override protected void updateItem(GitHubRelease r, boolean empty) {
                 super.updateItem(r, empty);
-                if (empty || r == null) { setText(null); return; }
+                if (empty || r == null) {
+                    setText(null);
+                    setGraphic(null);
+                    return;
+                }
                 StringBuilder sb = new StringBuilder();
                 sb.append(r.getTagName() == null ? r.getName() : r.getTagName());
                 if (r.getPublishedAt() != null) {
                     sb.append("  ·  ").append(DATE.format(r.getPublishedAt()));
                 }
                 if (r.isPrerelease()) sb.append("  (prerelease)");
-                setText(sb.toString());
+                textLabel.setText(sb.toString());
+                @Nullable String badgeText = formatModTypeBadge(mod.resolveModType(r));
+                boolean showType = badgeText != null;
+                typeBadge.setText(showType ? badgeText : "");
+                typeBadge.setManaged(showType);
+                typeBadge.setVisible(showType);
+                setText(null);
+                setGraphic(row);
             }
         });
         list.getSelectionModel().selectFirst();
@@ -769,6 +793,19 @@ public final class MindustryModBrowserPane extends BorderPane implements PageAwa
 
         layout.setActions(cancel, next);
         Controllers.dialog(layout);
+    }
+
+    /// Formats a normalized `modType` (`java`, `js`, `json`) as a localized badge label.
+    private static @Nullable String formatModTypeBadge(@Nullable String modType) {
+        if (modType == null) {
+            return null;
+        }
+        return switch (modType) {
+            case MindustryModVersion.MOD_TYPE_JAVA -> i18n("xenon.mindustry.mod.type.java");
+            case MindustryModVersion.MOD_TYPE_JS -> i18n("xenon.mindustry.mod.type.js");
+            case MindustryModVersion.MOD_TYPE_JSON -> i18n("xenon.mindustry.mod.type.json");
+            default -> null;
+        };
     }
 
     /**

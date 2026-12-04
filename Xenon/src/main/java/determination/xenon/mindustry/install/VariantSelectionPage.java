@@ -17,6 +17,7 @@
  */
 package determination.xenon.mindustry.install;
 
+import determination.xenon.mindustry.MindustryVersionDisplay;
 import determination.xenon.mindustry.VersionVariant;
 import determination.xenon.mindustry.download.MindustryDownloadSource;
 import determination.xenon.ui.wizard.WizardController;
@@ -30,6 +31,8 @@ import javafx.scene.control.Label;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
 import java.awt.Desktop;
 import java.net.URI;
@@ -37,13 +40,12 @@ import java.util.Locale;
 
 import static determination.xenon.util.i18n.I18n.i18n;
 
-/**
- * Step 1 of the Xenon install wizard: choose a Mindustry variant.
- *
- * <p>One {@link Button} per variant; clicking advances to the version
- * list for that variant. The custom variant short-circuits to "drop a
- * jar through the import flow instead", so we do not present a list.</p>
- */
+/// Step 1 of the Xenon install wizard: choose a Mindustry variant.
+///
+/// One [Button] per variant; clicking advances to the version list for that
+/// variant. The custom variant short-circuits to "drop a jar through the import
+/// flow instead", so we do not present a list.
+@NotNullByDefault
 public final class VariantSelectionPage extends VBox implements WizardPage {
     private final WizardController controller;
 
@@ -53,6 +55,9 @@ public final class VariantSelectionPage extends VBox implements WizardPage {
     /// Page hint, kept as a field so [#rebuild()] can re-add it.
     private final Label hint = new Label(i18n("xenon.install.variant.hint"));
 
+    /// Creates the variant selection step bound to `controller`.
+    ///
+    /// @param controller parent wizard controller
     public VariantSelectionPage(WizardController controller) {
         this.controller = controller;
         setSpacing(8);
@@ -80,12 +85,16 @@ public final class VariantSelectionPage extends VBox implements WizardPage {
 
     private Region buildCard(VersionVariant variant, MindustryDownloadSource source) {
         boolean available = source.allowsVariant(variant);
+        boolean beV9 = MindustryVersionDisplay.isV9BleedingEdge(variant, null);
 
         VBox card = new VBox(4);
         card.setPadding(new Insets(12));
         card.getStyleClass().add("card");
 
-        Label name = new Label(variant.getDisplayName());
+        String heading = beV9
+                ? variant.getDisplayName() + " · " + i18n("xenon.mindustry.era.v9_preview")
+                : variant.getDisplayName();
+        Label name = new Label(heading);
         name.getStyleClass().add("card-title");
         Label desc = new Label(i18n("xenon.install.variant." + variant.name().toLowerCase(Locale.ROOT) + ".desc"));
         desc.setWrapText(true);
@@ -101,7 +110,7 @@ public final class VariantSelectionPage extends VBox implements WizardPage {
         });
 
         Hyperlink upstream = new Hyperlink(i18n("xenon.install.variant.upstream"));
-        String url = variant.getUpstreamUrl();
+        @Nullable String url = variant.getUpstreamUrl();
         if (url != null) {
             upstream.setOnAction(e -> {
                 try {
@@ -113,7 +122,16 @@ public final class VariantSelectionPage extends VBox implements WizardPage {
         }
 
         actions.getChildren().addAll(choose, upstream);
-        card.getChildren().addAll(name, desc, actions);
+        card.getChildren().addAll(name, desc);
+
+        if (beV9) {
+            Label warning = new Label(i18n(MindustryVersionDisplay.BE_V9_WARNING_KEY));
+            warning.setWrapText(true);
+            warning.getStyleClass().add("subtitle-label");
+            card.getChildren().add(warning);
+        }
+
+        card.getChildren().add(actions);
 
         if (!available) {
             Label reason = new Label(i18n("xenon.install.variant.unavailable",

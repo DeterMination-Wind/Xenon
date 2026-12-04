@@ -33,6 +33,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -149,6 +150,10 @@ public final class MindustryLaunchService {
         if (v.getJarPath() == null || v.getJarPath().isBlank()) v.setJarPath(id + ".jar");
         if (v.getJavaReq() <= 0) v.setJavaReq(v.getBuild() > 0 && v.getBuild() < 140 ? 8 : 17);
 
+        ImportFingerprint fingerprint = ImportFingerprint.forJar(jar);
+        v.setImportSourceSha256(fingerprint.sourceSha256());
+        v.setImportCoreFingerprint(fingerprint.coreFingerprint());
+
         repo.save(v);
         LOG.info("Imported " + metadata.describe() + " as " + id);
         return v;
@@ -160,15 +165,29 @@ public final class MindustryLaunchService {
         return buildLaunchOptions(repo, version, null);
     }
 
-    /**
-     * Build {@link LaunchOptions} and inject {@code -Dmindustry.player.*}
-     * for the given player profile. {@code playerProfile == null} omits
-     * the hook entirely (the engine then keeps whatever is in its own
-     * settings file, fresh-random on first run).
-     */
+    /// Builds [LaunchOptions] and injects `-Dmindustry.player.*` for the given
+    /// player profile.
+    ///
+    /// Passing `null` for `playerProfile` omits the hook entirely so the engine
+    /// keeps whatever is already in `settings.bin`.
     public static LaunchOptions buildLaunchOptions(XenonGameRepository repo,
                                                    MindustryVersion version,
-                                                   UuidProfile playerProfile) throws IOException, InterruptedException {
+                                                   @Nullable UuidProfile playerProfile)
+            throws IOException, InterruptedException {
+        return buildLaunchOptions(repo, version, playerProfile, null);
+    }
+
+    /// Builds [LaunchOptions] with an optional player profile and direct-connect
+    /// server address (`host:port`).
+    ///
+    /// When `directConnectAddress` is non-blank, the address is passed via
+    /// `-Dmindustry.connect=<address>` and pre-filled into `settings.bin`'s
+    /// `ip` entry so Mindustry's in-game join dialog opens with that target.
+    public static LaunchOptions buildLaunchOptions(XenonGameRepository repo,
+                                                   MindustryVersion version,
+                                                   @Nullable UuidProfile playerProfile,
+                                                   @Nullable String directConnectAddress)
+            throws IOException, InterruptedException {
         Path versionRoot = repo.getVersionRoot(version);
         Path jar = version.resolveJar(versionRoot);
         if (!Files.isRegularFile(jar)) {
@@ -202,6 +221,7 @@ public final class MindustryLaunchService {
                 .gameArgs(LaunchOptions.tokenize(version.getGameArgs()));
         applyMemoryDefaults(builder, version, dataDir);
 
+        Map<String, Object> settingsUpdates = new java.util.LinkedHashMap<>();
         if (playerProfile != null
                 && playerProfile.uuid != null && !playerProfile.uuid.isBlank()
                 && playerProfile.nickname != null && !playerProfile.nickname.isBlank()) {
@@ -211,8 +231,19 @@ public final class MindustryLaunchService {
             // into settings.bin too — that's the source of truth the
             // engine reads on startup regardless of mods.
             MindustryPlayerLaunchHook.applyTo(builder, playerProfile);
-            MindustrySettingsBin.setPlayerProfile(dataDir,
-                    playerProfile.uuid, playerProfile.nickname);
+            settingsUpdates.put("uuid", playerProfile.uuid);
+            settingsUpdates.put("name", playerProfile.nickname);
+            settingsUpdates.put("name-forced", Boolean.TRUE);
+        }
+        if (directConnectAddress != null && !directConnectAddress.isBlank()) {
+            String normalizedAddress = directConnectAddress.trim();
+            builder.directConnectAddress(normalizedAddress);
+            // Pre-fill Mindustry's last-connected server address so vanilla
+            // clients show it immediately in the Join Game dialog.
+            settingsUpdates.put("ip", normalizedAddress);
+        }
+        if (!settingsUpdates.isEmpty()) {
+            MindustrySettingsBin.putValues(dataDir, settingsUpdates);
         }
         return builder.build();
     }

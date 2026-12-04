@@ -19,6 +19,7 @@ package determination.xenon.mindustry.schematic;
 
 import determination.xenon.util.io.FileUtils;
 import determination.xenon.util.logging.Logger;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.nio.file.DirectoryStream;
@@ -199,6 +200,32 @@ public final class SchematicManager {
      * Copy {@code msch} to {@code dst}, creating any missing parent
      * directories. The destination is overwritten if it already exists.
      */
+    /**
+     * Losslessly update {@code name}, {@code description}, and/or {@code labels}
+     * inside {@code msch} via atomic write-back while preserving unknown tags
+     * and the raw block/tile payload.
+     */
+    public SchematicSummary updateMetadata(Path msch,
+                                           @Nullable String name,
+                                           @Nullable String description,
+                                           @Nullable List<String> labels) throws IOException {
+        Objects.requireNonNull(msch, "msch");
+        SchematicSummary updated = SchematicWriter.updateMetadata(msch, name, description, labels);
+        Logger.LOG.info("Updated schematic metadata for " + msch);
+        return updated;
+    }
+
+    /**
+     * Update metadata on disk and return the resulting Base64 share code.
+     */
+    public String updateMetadataAndExportBase64(Path msch,
+                                                @Nullable String name,
+                                                @Nullable String description,
+                                                @Nullable List<String> labels) throws IOException {
+        updateMetadata(msch, name, description, labels);
+        return exportBase64(msch);
+    }
+
     public Path exportFile(Path msch, Path dst) throws IOException {
         Objects.requireNonNull(msch, "msch");
         Objects.requireNonNull(dst, "dst");

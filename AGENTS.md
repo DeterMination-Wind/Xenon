@@ -70,12 +70,18 @@ definitions live in `Xenon/build.gradle.kts`, root default tasks are `clean buil
 | `XenonBoot/**` | `XenonBoot/AGENTS.md` |
 | `**/I18N*.properties` | root i18n + `:Xenon:checkTranslations` |
 | `.github/workflows/**` or release/updater | root traps; inspect CI logs before editing |
+| `release-notes/**` | root Release notes section + `release-notes/README.md` |
 
 ## Commit discipline
 
 - This checkout (`Xenon-fork`) is the source of truth. One logical change per commit; stage only intended files. Don't push, tag, or publish.
 - `config/mods/` contains local test jars and is ignored; never commit them. Build outputs and generated bundles stay ignored.
 - Don't edit the workspace-root `AGENTS.md` outside this repo (`../AGENTS.md`) or sibling repositories.
+
+## Release notes
+
+- Author user-facing release notes under `release-notes/v<x.y.z>.md` following `release-notes/README.md` (bilingual `## 中文` and `## English`).
+- **Strict scope for 修复 / Fixed:** the `### 修复` / `### Fixed` section must **only** record bug fixes and regressions that affect users of the previous official release. Never mix internal fixes, follow-up patches, or polish made while developing the current release's brand-new features into `修复 / Fixed` — those belong to the feature entry under `新增 / Added` (or stay out of the changelog).
 
 ## Release artifacts
 

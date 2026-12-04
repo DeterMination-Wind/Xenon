@@ -19,12 +19,13 @@ package determination.xenon.mindustry.ui;
 
 import com.jfoenix.controls.JFXButton;
 import determination.xenon.mindustry.MindustryImportFlow;
-import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.mindustry.MindustryLaunchScriptWriter;
 import determination.xenon.mindustry.MindustryLaunchService;
+import determination.xenon.mindustry.MindustryVersion;
+import determination.xenon.mindustry.MindustryVersionDisplay;
 import determination.xenon.mindustry.XenonGameRepository;
-import determination.xenon.mindustry.trash.MindustryTrashService;
 import determination.xenon.mindustry.save.MindustryLaunchSaveService;
+import determination.xenon.mindustry.trash.MindustryTrashService;
 import determination.xenon.setting.Profile;
 import determination.xenon.setting.Profiles;
 import determination.xenon.task.Schedulers;
@@ -35,15 +36,18 @@ import determination.xenon.ui.animation.TransitionPane;
 import determination.xenon.ui.construct.AdvancedListBox;
 import determination.xenon.ui.construct.MessageDialogPane;
 import determination.xenon.ui.construct.PageAware;
-import org.jetbrains.annotations.Nullable;
 import determination.xenon.ui.construct.TabHeader;
 import determination.xenon.ui.decorator.DecoratorAnimatedPage;
 import determination.xenon.ui.decorator.DecoratorPage;
 import javafx.application.Platform;
 import javafx.beans.property.ReadOnlyObjectProperty;
 import javafx.beans.property.ReadOnlyObjectWrapper;
+import javafx.geometry.Insets;
+import javafx.scene.control.Label;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -51,12 +55,10 @@ import java.nio.file.Path;
 import static determination.xenon.util.i18n.I18n.i18n;
 import static determination.xenon.util.logging.Logger.LOG;
 
-/**
- * Per-instance management page for a Mindustry version. Mirrors HMCL's
- * {@code VersionPage} layout (left sidebar + transition pane) but every
- * tab is Mindustry-shaped: Mod / Save / Schematic / Crash / Health. The HMCL
- * VersionPage stays in place for legacy MC instances.
- */
+/// Per-instance management page for a Mindustry version. Mirrors HMCL's
+/// `VersionPage` layout (left sidebar + transition pane) with Mindustry tabs:
+/// Mod / Save / Schematic / Crash / Health / Settings / Dev.
+@NotNullByDefault
 public final class MindustryVersionPage extends DecoratorAnimatedPage implements DecoratorPage, PageAware {
 
     private final ReadOnlyObjectWrapper<State> state = new ReadOnlyObjectWrapper<>();
@@ -72,8 +74,7 @@ public final class MindustryVersionPage extends DecoratorAnimatedPage implements
             new TabHeader.Tab<>("settingsTab");
     private final TabHeader.Tab<MindustryDevPane> devTab = new TabHeader.Tab<>("devTab");
 
-    @Nullable
-    private final Profile profile;
+    private final @Nullable Profile profile;
     private final MindustryVersion version;
     private final Path versionRoot;
     private final Path workingDirectory;
@@ -90,7 +91,7 @@ public final class MindustryVersionPage extends DecoratorAnimatedPage implements
     ///
     /// @param profile the profile that owns the instance and whose version
     ///                list is refreshed after the instance is deleted, or
-    ///                {@code null} when the page was opened without one
+    ///                `null` when the page was opened without one
     /// @param version the instance to manage
     public MindustryVersionPage(@Nullable Profile profile, MindustryVersion version) {
         this.profile = profile;
@@ -113,18 +114,23 @@ public final class MindustryVersionPage extends DecoratorAnimatedPage implements
         // The health report audits the same directory the next launch reads:
         // with a save archive selected that is the runtime copy, not `dataDir`.
         healthTab.setNodeSupplier(() -> new MindustryHealthPane(version, versionRoot, launchDataDir));
-        String launchSaveFile = version.getLaunchSaveFile();
+        @Nullable String launchSaveFile = version.getLaunchSaveFile();
         boolean archiveRuntime = launchSaveFile != null && !launchSaveFile.isBlank();
         settingsTab.setNodeSupplier(() ->
-                new MindustrySettingsEditorPane(launchDataDir, version.getId(), archiveRuntime));
+                new MindustrySettingsEditorPane(launchDataDir, version.getId(), archiveRuntime, repo));
         devTab.setNodeSupplier(() -> new MindustryDevPane(version, launchDataDir));
 
         tab = new TabHeader(transitionPane, modTab, saveTab, schematicTab, crashTab, healthTab,
                 settingsTab, devTab);
         tab.select(modTab);
 
+        boolean beV9 = MindustryVersionDisplay.isV9BleedingEdge(version.getVariant(), version.getBuildType());
+        String sidebarTitle = beV9
+                ? version.getName() + " · " + i18n("xenon.mindustry.era.v9_preview")
+                : version.getName();
+
         AdvancedListBox sideBar = new AdvancedListBox()
-                .startCategory(version.getName())
+                .startCategory(sidebarTitle)
                 .addNavigationDrawerTab(tab, modTab, i18n("xenon.mindustry.modlist.title"), SVG.EXTENSION, SVG.EXTENSION_FILL)
                 .addNavigationDrawerTab(tab, saveTab, i18n("xenon.mindustry.save.title"), SVG.ARCHIVE, SVG.ARCHIVE_FILL)
                 .addNavigationDrawerTab(tab, schematicTab, i18n("xenon.mindustry.schematic.title"), SVG.SCHEMA, SVG.SCHEMA_FILL)
@@ -148,12 +154,28 @@ public final class MindustryVersionPage extends DecoratorAnimatedPage implements
         FXUtils.setLimitHeight(toolbar, 40 * 9 + 12 * 2);
 
         setLeft(sideBar, toolbar);
-        setCenter(transitionPane);
+        if (beV9) {
+            Label banner = new Label(i18n(MindustryVersionDisplay.BE_V9_WARNING_KEY));
+            banner.setWrapText(true);
+            banner.getStyleClass().add("card");
+            banner.setPadding(new Insets(8, 12, 8, 12));
+            banner.setMaxWidth(Double.MAX_VALUE);
+            VBox.setMargin(banner, new Insets(10, 12, 0, 12));
+            VBox.setVgrow(transitionPane, Priority.ALWAYS);
+            VBox center = new VBox(banner, transitionPane);
+            setCenter(center);
+        } else {
+            setCenter(transitionPane);
+        }
 
-        String title = version.getGroup().isBlank()
-                ? version.getName()
-                : version.getName() + " · " + version.getGroup();
-        state.set(State.fromTitle(i18n("version.manage.manage.title", title), -1));
+        StringBuilder titleBuilder = new StringBuilder(version.getName());
+        if (beV9) {
+            titleBuilder.append(" · ").append(i18n("xenon.mindustry.era.v9_preview"));
+        }
+        if (!version.getGroup().isBlank()) {
+            titleBuilder.append(" · ").append(version.getGroup());
+        }
+        state.set(State.fromTitle(i18n("version.manage.manage.title", titleBuilder.toString()), -1));
     }
 
     @Override
@@ -258,7 +280,7 @@ public final class MindustryVersionPage extends DecoratorAnimatedPage implements
         chooser.getExtensionFilters().setAll(
                 new javafx.stage.FileChooser.ExtensionFilter(extension, extension));
         chooser.setInitialFileName(version.getName() + (windows ? ".bat" : ".sh"));
-        java.io.File file = FXUtils.showSaveDialog(chooser, Controllers.getStage());
+        @Nullable java.io.File file = FXUtils.showSaveDialog(chooser, Controllers.getStage());
         if (file == null) {
             return;
         }

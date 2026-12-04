@@ -310,12 +310,63 @@ public final class MindustryImportFlow {
         return file != null && "xenon".equalsIgnoreCase(FileUtils.getExtension(file));
     }
 
-    /** Prompt for a target id, then install a .xenon modpack into the Mindustry repository. */
+    /// Checks for an existing instance matching `file` by original file
+    /// fingerprint first (then core content fingerprint) before running
+    /// `proceed`. When a duplicate is found, prompts the user to either reuse
+    /// the existing instance or explicitly import a separate copy.
+    private static void checkDuplicateBeforeImport(@Nullable Profile profile,
+                                                   XenonGameRepository repo,
+                                                   Path file,
+                                                   Runnable proceed) {
+        Schedulers.io().execute(() -> {
+            Optional<ImportFingerprint.DuplicateMatch> match = Optional.empty();
+            try {
+                repo.refresh();
+                match = repo.findDuplicateImport(file);
+            } catch (Exception ex) {
+                LOG.warning("Duplicate fingerprint check skipped for " + file + ": " + ex.getMessage());
+            }
+            Optional<ImportFingerprint.DuplicateMatch> found = match;
+            Schedulers.javafx().execute(() -> {
+                if (found.isEmpty()) {
+                    proceed.run();
+                    return;
+                }
+                ImportFingerprint.DuplicateMatch dup = found.get();
+                MindustryVersion existing = dup.existing();
+                String key = dup.kind() == ImportFingerprint.MatchKind.ORIGINAL_FINGERPRINT
+                        ? "xenon.mindustry.import.duplicate.original"
+                        : "xenon.mindustry.import.duplicate.core";
+                Controllers.confirm(
+                        i18n(key, existing.getName(), existing.getId()),
+                        i18n("xenon.mindustry.import.duplicate.title"),
+                        MessageDialogPane.MessageType.WARNING,
+                        proceed,
+                        () -> {
+                            if (profile != null) {
+                                selectVersion(profile, existing);
+                                Controllers.showToast(i18n("xenon.mindustry.import.duplicate.selected",
+                                        existing.getName()));
+                            }
+                        });
+            });
+        });
+    }
+
+    /// Prompt for a target id, then install a `.xenon` modpack into the
+    /// Mindustry repository after checking for duplicate fingerprints.
     public static void showInstallModpackDialog(Path file) {
         if (!isXenonModpackFile(file)) {
             return;
         }
+        Profile profile = Profiles.getSelectedProfile();
+        XenonGameRepository repo = repository(profile);
+        checkDuplicateBeforeImport(profile, repo, file, () -> promptAndInstallModpack(profile, repo, file));
+    }
 
+    private static void promptAndInstallModpack(@Nullable Profile profile,
+                                                XenonGameRepository repo,
+                                                Path file) {
         String suggested = sanitizeId(file.getFileName().toString().replaceFirst("(?i)\\.xenon$", ""));
         Controllers.prompt(i18n("xenon.mindustry.import.id.prompt"), (id, handler) -> {
             String trimmed = id == null ? "" : id.trim();
@@ -324,8 +375,6 @@ public final class MindustryImportFlow {
                 return;
             }
 
-            Profile profile = Profiles.getSelectedProfile();
-            XenonGameRepository repo = repository(profile);
             repo.refresh();
             if (repo.has(trimmed)) {
                 handler.reject(i18n("xenon.mindustry.import.id.duplicate"));
@@ -365,7 +414,7 @@ public final class MindustryImportFlow {
         }
     }
 
-    /** Show a FileChooser, then run the import + launch chain. */
+    /** Show a FileChooser, check for duplicate imports, then run the import + launch chain. */
     public static void showImportAndLaunchDialog() {
         FileChooser chooser = new FileChooser();
         chooser.setTitle(i18n("xenon.mindustry.import.choose"));
@@ -374,6 +423,14 @@ public final class MindustryImportFlow {
         Path file = FileUtils.toPath(FXUtils.showOpenDialog(chooser, Controllers.getStage()));
         if (file == null) return;
 
+        Profile profile = Profiles.getSelectedProfile();
+        XenonGameRepository repo = repository(profile);
+        checkDuplicateBeforeImport(profile, repo, file, () -> promptAndImportJar(profile, repo, file));
+    }
+
+    private static void promptAndImportJar(@Nullable Profile profile,
+                                           XenonGameRepository repo,
+                                           Path file) {
         // Default id = filename without extension, sanitised.
         String suggested = sanitizeId(file.getFileName().toString().replaceFirst("(?i)\\.jar$", ""));
 
@@ -383,8 +440,6 @@ public final class MindustryImportFlow {
                 handler.reject(i18n("xenon.mindustry.import.id.invalid"));
                 return;
             }
-            Profile profile = Profiles.getSelectedProfile();
-            XenonGameRepository repo = repository(profile);
             repo.refresh();
             if (repo.has(trimmed)) {
                 handler.reject(i18n("xenon.mindustry.import.id.duplicate"));

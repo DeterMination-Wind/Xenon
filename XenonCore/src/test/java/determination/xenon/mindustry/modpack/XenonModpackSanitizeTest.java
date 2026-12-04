@@ -27,6 +27,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
@@ -37,9 +38,11 @@ import java.util.zip.ZipFile;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/// Tests that `.xenon` exports strip the exporter's identity by default.
+/// Tests that `.xenon` exports strip the exporter's identity and private server
+/// lists by default.
 @NotNullByDefault
 public final class XenonModpackSanitizeTest {
 
@@ -94,6 +97,77 @@ public final class XenonModpackSanitizeTest {
         assertTrue(exported.containsKey("uuid"));
         assertTrue(exported.containsKey("usid-1.2.3.4"));
         assertEquals("player-nick", exported.get("name"));
+    }
+
+    /// The default sanitized export excludes standalone `server_list.json` files
+    /// at the data directory root and inside subdirectories while keeping normal
+    /// content and leaving the live files untouched.
+    @Test
+    public void excludesServerListJsonWhenSanitized(@TempDir Path tempDir) throws IOException {
+        Fixture fixture = fixture(tempDir);
+        Path rootServerList = fixture.dataDir().resolve("server_list.json");
+        Path nestedSavesList = fixture.dataDir().resolve("saves").resolve("server_list.json");
+        Path nestedUpperList = fixture.dataDir().resolve("mods").resolve("sub")
+                .resolve("SERVER_LIST.JSON");
+        Path normalMod = fixture.dataDir().resolve("mods").resolve("sample.zip");
+        Files.createDirectories(nestedSavesList.getParent());
+        Files.createDirectories(nestedUpperList.getParent());
+        String privatePayload = "[{\"name\":\"Private\",\"address\":\"10.0.0.8:6567\"}]";
+        Files.writeString(rootServerList, privatePayload, StandardCharsets.UTF_8);
+        Files.writeString(nestedSavesList, privatePayload, StandardCharsets.UTF_8);
+        Files.writeString(nestedUpperList, privatePayload, StandardCharsets.UTF_8);
+        Files.write(normalMod, new byte[]{9, 8, 7});
+
+        Path out = tempDir.resolve("sanitized.xenon");
+        XenonModpackPacker.XenonModpackManifest manifest =
+                XenonModpackPacker.pack(fixture.repo(), fixture.version(), out);
+
+        assertTrue(manifest.sanitized);
+        assertTrue(manifest.removedFiles.contains("server_list.json"));
+        assertTrue(manifest.removedFiles.contains("saves/server_list.json"));
+        assertTrue(manifest.removedFiles.contains("mods/sub/SERVER_LIST.JSON"));
+        assertEquals(3, manifest.removedFiles.size());
+
+        try (ZipFile zip = new ZipFile(out.toFile())) {
+            assertNull(zip.getEntry("server_list.json"));
+            assertNull(zip.getEntry("saves/server_list.json"));
+            assertNull(zip.getEntry("mods/sub/SERVER_LIST.JSON"));
+            assertNotNull(zip.getEntry("mods/sample.zip"));
+        }
+
+        // Live files on disk remain untouched.
+        assertEquals(privatePayload, Files.readString(rootServerList, StandardCharsets.UTF_8));
+        assertEquals(privatePayload, Files.readString(nestedSavesList, StandardCharsets.UTF_8));
+    }
+
+    /// `--keep-personal` includes standalone `server_list.json` files verbatim.
+    @Test
+    public void keepsServerListJsonWhenUnsanitized(@TempDir Path tempDir) throws IOException {
+        Fixture fixture = fixture(tempDir);
+        Path rootServerList = fixture.dataDir().resolve("server_list.json");
+        Path nestedSavesList = fixture.dataDir().resolve("saves").resolve("server_list.json");
+        Files.createDirectories(nestedSavesList.getParent());
+        String privatePayload = "[{\"name\":\"Private\",\"address\":\"10.0.0.8:6567\"}]";
+        Files.writeString(rootServerList, privatePayload, StandardCharsets.UTF_8);
+        Files.writeString(nestedSavesList, privatePayload, StandardCharsets.UTF_8);
+
+        Path out = tempDir.resolve("unsanitized.xenon");
+        XenonModpackPacker.XenonModpackManifest manifest =
+                XenonModpackPacker.pack(fixture.repo(), fixture.version(), out,
+                        XenonModpackPacker.ExportMonitor.NONE, false);
+
+        assertFalse(manifest.sanitized);
+        assertTrue(manifest.removedFiles.isEmpty());
+
+        try (ZipFile zip = new ZipFile(out.toFile())) {
+            ZipEntry rootEntry = zip.getEntry("server_list.json");
+            ZipEntry nestedEntry = zip.getEntry("saves/server_list.json");
+            assertNotNull(rootEntry);
+            assertNotNull(nestedEntry);
+            try (InputStream in = zip.getInputStream(rootEntry)) {
+                assertEquals(privatePayload, new String(in.readAllBytes(), StandardCharsets.UTF_8));
+            }
+        }
     }
 
     /// Builds an instance whose settings.bin mixes identity and gameplay keys.

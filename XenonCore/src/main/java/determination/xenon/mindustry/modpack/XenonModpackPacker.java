@@ -24,6 +24,7 @@ import determination.xenon.mindustry.VersionVariant;
 import determination.xenon.mindustry.XenonGameRepository;
 import determination.xenon.mindustry.uuid.MindustrySettingsBin;
 import determination.xenon.mindustry.uuid.SanitizedSettings;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
@@ -48,19 +49,15 @@ import java.util.zip.ZipOutputStream;
 
 import static determination.xenon.util.logging.Logger.LOG;
 
-/**
- * Pack a Mindustry instance (jar metadata + mods/ + saves/ + schematics/
- * + settings.bin) into a single zip described by a top-level
- * {@code xenon-modpack.json}. The accompanying
- * {@link XenonModpackInstaller} can replay the zip onto a fresh
- * version-root.
- *
- * <p>The format is intentionally simpler than HMCL's: no Curse / Modrinth
- * indirection, all bundled bytes live inside the zip. {@code source}
- * values in the JSON are advisory only — if a future installer wants to
- * skip downloading bundled blobs and pull from GitHub instead, it can.
- * </p>
- */
+/// Packs a Mindustry instance (`game.jar` + `mods/` + `saves/` + `schematics/`
+/// + `maps/` + `settings.bin`) into a single `.xenon` zip archive described by
+/// a top-level `xenon-modpack.json`.
+///
+/// The accompanying [XenonModpackInstaller] can replay the zip onto a fresh
+/// version-root. When sanitized, personal identity entries in `settings.bin`
+/// are stripped and standalone `server_list.json` files are excluded so private
+/// server addresses are not leaked.
+@NotNullByDefault
 public final class XenonModpackPacker {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     public static final String MANIFEST = "xenon-modpack.json";
@@ -70,14 +67,28 @@ public final class XenonModpackPacker {
     private XenonModpackPacker() {
     }
 
-    /** Pack the given version into {@code zipFile}. Returns the manifest written. */
+    /// Packs the given version into `zipFile` with sanitization enabled.
+    ///
+    /// @param repo    repository owning the version root
+    /// @param version instance to pack
+    /// @param zipFile destination archive, overwritten
+    /// @return the manifest written into the archive
+    /// @throws IOException when the jar is missing or a file cannot be read/written
     public static XenonModpackManifest pack(XenonGameRepository repo,
                                             MindustryVersion version,
                                             Path zipFile) throws IOException {
         return pack(repo, version, zipFile, ExportMonitor.NONE);
     }
 
-    /** Pack the given version into {@code zipFile}, reporting progress and honouring cancellation. */
+    /// Packs the given version into `zipFile`, reporting progress and honouring
+    /// cancellation, with sanitization enabled.
+    ///
+    /// @param repo    repository owning the version root
+    /// @param version instance to pack
+    /// @param zipFile destination archive, overwritten
+    /// @param monitor progress / cancellation sink
+    /// @return the manifest written into the archive
+    /// @throws IOException when the jar is missing or a file cannot be read/written
     public static XenonModpackManifest pack(XenonGameRepository repo,
                                             MindustryVersion version,
                                             Path zipFile,
@@ -89,16 +100,18 @@ public final class XenonModpackPacker {
     ///
     /// With `sanitize`, `settings.bin` is rewritten into the archive without
     /// the entries that identify the exporting player (`uuid`, `usid-*`, `ip`,
-    /// `name`, `servers`, ban lists). The live `settings.bin` is never
-    /// modified: the filtered copy is staged in a temporary file and only that
-    /// copy is zipped. The manifest records which keys were dropped so the
-    /// recipient can see exactly what was redacted.
+    /// `name`, `servers`, ban lists) and standalone `server_list.json` files
+    /// (whether at the data directory root or inside subdirectories) are
+    /// excluded. The live files in the data directory are never modified: the
+    /// filtered `settings.bin` copy is staged in a temporary file and only that
+    /// copy is zipped. The manifest records which keys and files were dropped
+    /// so the recipient can see exactly what was redacted.
     ///
     /// @param repo     repository owning the version root
     /// @param version  instance to pack
     /// @param zipFile  destination archive, overwritten
     /// @param monitor  progress / cancellation sink
-    /// @param sanitize whether to strip personal identity from `settings.bin`
+    /// @param sanitize whether to strip personal identity and private server lists
     /// @return the manifest written into the archive
     /// @throws IOException when the jar is missing or a file cannot be read/written
     public static XenonModpackManifest pack(XenonGameRepository repo,
@@ -132,7 +145,13 @@ public final class XenonModpackPacker {
                         .sorted(Comparator.comparing(Path::toString))
                         .toList()) {
                     String relative = src.relativize(file).toString().replace('\\', '/');
-                    entries.add(new PendingEntry(file, dir + "/" + relative, Files.size(file)));
+                    String entryName = dir + "/" + relative;
+                    if (sanitize && SanitizedSettings.isPersonalFile(entryName)) {
+                        manifest.removedFiles.add(entryName);
+                        LOG.info("Excluding personal file from sanitized export: " + entryName);
+                        continue;
+                    }
+                    entries.add(new PendingEntry(file, entryName, Files.size(file)));
                 }
             }
         }
@@ -162,6 +181,26 @@ public final class XenonModpackPacker {
             }
             if (exported != null) {
                 entries.add(new PendingEntry(exported, "settings.bin", Files.size(exported)));
+            }
+        }
+
+        if (Files.isDirectory(dataDir)) {
+            try (Stream<Path> rootFiles = Files.list(dataDir)) {
+                List<Path> personalFiles = rootFiles
+                        .filter(Files::isRegularFile)
+                        .filter(p -> p.getFileName() != null
+                                && SanitizedSettings.isPersonalFile(p.getFileName().toString()))
+                        .sorted()
+                        .toList();
+                for (Path personalFile : personalFiles) {
+                    String fileName = personalFile.getFileName().toString();
+                    if (sanitize) {
+                        manifest.removedFiles.add(fileName);
+                        LOG.info("Excluding " + fileName + " from sanitized export");
+                    } else {
+                        entries.add(new PendingEntry(personalFile, fileName, Files.size(personalFile)));
+                    }
+                }
             }
         }
 
@@ -246,21 +285,21 @@ public final class XenonModpackPacker {
     private record PendingEntry(Path file, String entryName, long size) {
     }
 
-    /** Receives byte progress from a streaming modpack export. */
+    /// Receives byte progress from a streaming modpack export.
     public interface ExportMonitor {
         ExportMonitor NONE = new ExportMonitor() {
         };
 
-        /** Called whenever the packer has written more payload bytes. */
+        /// Called whenever the packer has written more payload bytes.
         default void update(long writtenBytes, long totalBytes) {
         }
 
-        /** Whether the caller has requested cancellation. */
+        /// Whether the caller has requested cancellation.
         default boolean isCancelled() {
             return false;
         }
 
-        /** Throw a cancellation exception when the export should stop. */
+        /// Throws a cancellation exception when the export should stop.
         default void checkCancelled() {
             if (isCancelled()) {
                 throw new CancellationException("Modpack export cancelled");
@@ -268,25 +307,28 @@ public final class XenonModpackPacker {
         }
     }
 
-    /** POJO mirroring {@code xenon-modpack.json}. Public for Gson + UI. */
+    /// POJO mirroring `xenon-modpack.json`. Public for Gson + UI.
     public static final class XenonModpackManifest {
-        public String name;
-        public String version;
-        public VersionVariant variant;
+        public @Nullable String name;
+        public @Nullable String version;
+        public @Nullable VersionVariant variant;
         public int minBuild;
-        public String exportedAt;
+        public @Nullable String exportedAt;
         public final List<Entry> files = new ArrayList<>();
         public final Map<String, String> settings = new LinkedHashMap<>();
-        /// Whether personal identity was stripped from {@code settings.bin}.
+        /// Whether personal identity and private server lists were stripped.
         public boolean sanitized = true;
         /// Settings keys dropped by the sanitizer, for recipient transparency.
         public final List<String> removedSettingsKeys = new ArrayList<>();
+        /// Standalone personal files excluded by the sanitizer (e.g. `server_list.json`).
+        public final List<String> removedFiles = new ArrayList<>();
 
+        /// One bundled or referenced archive entry.
         public static final class Entry {
-            public String path;
+            public @Nullable String path;
             public long size;
-            public String sha1;
-            public String source; // "bundled" | "github" | "url"
+            public @Nullable String sha1;
+            public @Nullable String source; // "bundled" | "github" | "url"
 
             public Entry() {
             }

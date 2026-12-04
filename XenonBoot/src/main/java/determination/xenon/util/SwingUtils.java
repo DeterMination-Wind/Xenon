@@ -17,14 +17,20 @@
  */
 package determination.xenon.util;
 
-import javax.swing.*;
+import java.awt.AWTError;
+import java.awt.GraphicsEnvironment;
+import java.awt.HeadlessException;
+import javax.swing.JOptionPane;
+import javax.swing.UIManager;
 
 /**
+ * Java-8-compatible Swing dialog utilities with safe headless fallback.
+ *
  * @author Glavo
  */
 public final class SwingUtils {
     static {
-        if (System.getProperty("swing.defaultlaf") == null) {
+        if (!GraphicsEnvironment.isHeadless() && System.getProperty("swing.defaultlaf") == null) {
             try {
                 UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
             } catch (Throwable ignored) {
@@ -44,7 +50,7 @@ public final class SwingUtils {
     }
 
     public static void showInfoDialog(Object message, String title) {
-        JOptionPane.showMessageDialog(null, message, title, JOptionPane.INFORMATION_MESSAGE);
+        showDialog(message, title, JOptionPane.INFORMATION_MESSAGE);
     }
 
     public static void showWarningDialog(Object message) {
@@ -52,7 +58,7 @@ public final class SwingUtils {
     }
 
     public static void showWarningDialog(Object message, String title) {
-        JOptionPane.showMessageDialog(null, message, title, JOptionPane.WARNING_MESSAGE);
+        showDialog(message, title, JOptionPane.WARNING_MESSAGE);
     }
 
     public static void showErrorDialog(Object message) {
@@ -60,6 +66,18 @@ public final class SwingUtils {
     }
 
     public static void showErrorDialog(Object message, String title) {
-        JOptionPane.showMessageDialog(null, message, title, JOptionPane.ERROR_MESSAGE);
+        showDialog(message, title, JOptionPane.ERROR_MESSAGE);
+    }
+
+    private static void showDialog(Object message, String title, int messageType) {
+        if (GraphicsEnvironment.isHeadless()) {
+            System.err.println(title + ": " + message);
+            return;
+        }
+        try {
+            JOptionPane.showMessageDialog(null, message, title, messageType);
+        } catch (HeadlessException | AWTError e) {
+            System.err.println(title + ": " + message);
+        }
     }
 }

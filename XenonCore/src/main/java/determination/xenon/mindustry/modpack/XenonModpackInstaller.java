@@ -18,8 +18,11 @@
 package determination.xenon.mindustry.modpack;
 
 import com.google.gson.Gson;
+import determination.xenon.mindustry.ImportFingerprint;
 import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.mindustry.XenonGameRepository;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -32,32 +35,36 @@ import java.util.zip.ZipInputStream;
 
 import static determination.xenon.util.logging.Logger.LOG;
 
-/**
- * Replay a {@link XenonModpackPacker}-produced zip onto a fresh
- * Mindustry version directory. Manifest-listed files are extracted
- * verbatim; the launcher hands the user back a ready-to-launch
- * {@link MindustryVersion}.
- */
+/// Replay a [XenonModpackPacker]-produced zip onto a fresh Mindustry version
+/// directory. Manifest-listed files are extracted verbatim; the launcher hands
+/// the user back a ready-to-launch [MindustryVersion] with its original and
+/// core import fingerprints recorded for duplicate detection.
+@NotNullByDefault
 public final class XenonModpackInstaller {
     private static final Gson GSON = new Gson();
 
     private XenonModpackInstaller() {
     }
 
-    /**
-     * Install {@code zipFile} into {@code versions/<targetId>/}. The
-     * caller-provided {@link XenonGameRepository} is updated with a
-     * fresh {@link MindustryVersion} entry.
-     */
+    /// Install `zipFile` into `versions/<targetId>/`. The caller-provided
+    /// [XenonGameRepository] is updated with a fresh [MindustryVersion] entry.
+    ///
+    /// @param repo     repository owning the target version directory
+    /// @param zipFile  `.xenon` modpack archive to extract
+    /// @param targetId instance id for the newly created version
+    /// @return the registered version
+    /// @throws IOException when the archive is invalid or extraction fails
     public static MindustryVersion install(XenonGameRepository repo,
                                            Path zipFile,
                                            String targetId) throws IOException {
+        ImportFingerprint fingerprint = ImportFingerprint.forModpack(zipFile);
+
         Path versionRoot = repo.getVersionRoot(targetId);
         Files.createDirectories(versionRoot);
         Path dataDir = versionRoot.resolve(".data");
         Files.createDirectories(dataDir);
 
-        XenonModpackPacker.XenonModpackManifest manifest = null;
+        @Nullable XenonModpackPacker.XenonModpackManifest manifest = null;
         boolean hasGameJar = false;
         Path targetJar = versionRoot.resolve(targetId + ".jar");
 
@@ -102,6 +109,8 @@ public final class XenonModpackInstaller {
         v.setBuildType("custom");
         v.setJarPath(targetId + ".jar");
         v.setJavaReq(manifest.minBuild > 0 && manifest.minBuild < 140 ? 8 : 17);
+        v.setImportSourceSha256(fingerprint.sourceSha256());
+        v.setImportCoreFingerprint(fingerprint.coreFingerprint());
         repo.save(v);
         return v;
     }

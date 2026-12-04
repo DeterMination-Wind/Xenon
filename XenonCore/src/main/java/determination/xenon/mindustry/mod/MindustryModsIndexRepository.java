@@ -25,6 +25,8 @@ import com.google.gson.JsonSyntaxException;
 import determination.xenon.mindustry.download.MirrorSelector;
 import determination.xenon.util.io.NetworkUtils;
 import determination.xenon.util.logging.Logger;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.net.URI;
@@ -49,46 +51,22 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
-/**
- * Parser for the community-maintained {@code Anuken/mindustry-mods} index. The index is a single JSON array
- * served from {@code raw.githubusercontent.com}; every entry roughly
- * follows the shape
- * <pre>
- * {
- *   "repo":"Anuken/ExampleJavaMod",
- *   "name":"example",
- *   "displayName":"Example Mod",
- *   "stars":12,
- *   "lastUpdated":"2026-01-02T03:04:05Z",
- *   "issues":3,
- *   "description":"...",
- *   "author":"Anuken",
- *   "dependencies":["..."],
- *   "icon":"https://..."
- * }
- * </pre>
- * but the schema drifts without warning — every field is parsed
- * defensively and missing or malformed fields fall back to defaults
- * rather than aborting the whole listing.
- *
- * <p>The raw response body is funnelled through {@link MirrorSelector}
- * so the request honours whichever GitHub mirror the launcher already
- * picked. Successful refreshes are persisted to
- * {@code <cacheRoot>/mods/community-index.json}; if the next refresh
- * fails the on-disk copy is replayed.</p>
- */
+/// Parser for the community-maintained `Anuken/mindustry-mods` index.
+///
+/// The index is a single JSON array served from `raw.githubusercontent.com`.
+/// Every field is parsed defensively so schema drift or missing per-tag
+/// metadata falls back to defaults rather than aborting the whole listing.
+///
+/// Successful refreshes are persisted to `<cacheRoot>/mods/community-index.json`;
+/// if the next refresh fails, the on-disk copy is replayed.
+@NotNullByDefault
 public final class MindustryModsIndexRepository {
 
-    /** Upstream URL of the community index (Anuken/MindustryMods, master branch). */
+    /// Upstream URL of the community index (`Anuken/MindustryMods`, master branch).
     public static final String INDEX_URL =
             "https://raw.githubusercontent.com/Anuken/MindustryMods/master/mods.json";
 
-    /**
-     * Pre-cached copy of the same index on the project mirror. The mirror answers this
-     * path as a static file, and {@link NetworkUtils#resolvePlayMirrorIp(URI)} rewrites
-     * the host to the current IPv4 address, so the request keeps working while the
-     * domain authority itself is intercepted.
-     */
+    /// Pre-cached copy of the same index on the project mirror.
     public static final String MIRROR_INDEX_URL =
             "http://play.mindustry.men/github/repos/Anuken/mindustry-mods/mods.json";
 
@@ -97,23 +75,26 @@ public final class MindustryModsIndexRepository {
 
     private final HttpClient http;
     private final MirrorSelector mirror;
-    private final Path cacheFile;
+    private final @Nullable Path cacheFile;
 
-    /** Snapshot of the most recent successful refresh; never {@code null}. */
+    /// Snapshot of the most recent successful refresh; never `null`.
     private volatile List<MindustryRemoteMod> snapshot = Collections.emptyList();
-    /** Lower-cased {@code name} -&gt; entry, kept in sync with {@link #snapshot}. */
+
+    /// Lower-cased `name` -> entry, kept in sync with [#snapshot].
     private volatile Map<String, MindustryRemoteMod> byName = Collections.emptyMap();
 
-    /**
-     * @param cacheRoot launcher caches root (e.g. {@code Metadata.getCachesDirectory()});
-     *                  may be {@code null} to disable on-disk caching
-     */
-    public MindustryModsIndexRepository(Path cacheRoot) {
+    /// Creates a repository backed by the default [MirrorSelector].
+    ///
+    /// @param cacheRoot launcher caches root; may be `null` to disable on-disk caching
+    public MindustryModsIndexRepository(@Nullable Path cacheRoot) {
         this(cacheRoot, MirrorSelector.getInstance());
     }
 
-    /** Visible for callers that want to inject a custom selector (tests, mocks). */
-    public MindustryModsIndexRepository(Path cacheRoot, MirrorSelector mirror) {
+    /// Creates a repository with an explicit [MirrorSelector] (for tests/mocks).
+    ///
+    /// @param cacheRoot launcher caches root; may be `null` to disable on-disk caching
+    /// @param mirror    mirror selector for upstream index fetches
+    public MindustryModsIndexRepository(@Nullable Path cacheRoot, MirrorSelector mirror) {
         this.mirror = Objects.requireNonNull(mirror, "mirror");
         this.cacheFile = cacheRoot == null
                 ? null
@@ -124,9 +105,10 @@ public final class MindustryModsIndexRepository {
                 .build();
     }
 
+    /// Fetches and parses the latest remote index, falling back to cache on error.
     public List<MindustryRemoteMod> refresh() throws IOException {
         String body;
-        IOException networkError = null;
+        @Nullable IOException networkError = null;
         try {
             body = fetch();
         } catch (IOException e) {
@@ -140,9 +122,7 @@ public final class MindustryModsIndexRepository {
         try {
             parsed = parse(body);
         } catch (JsonSyntaxException e) {
-            // Upstream returned non-JSON (e.g. an HTML error page proxied
-            // through a misbehaving mirror). Replay the cache if we have one.
-            String cached = readCachedBody();
+            @Nullable String cached = readCachedBody();
             if (cached != null && !cached.equals(body)) {
                 Logger.LOG.warning("mindustry-mods index parse failed, replaying cache: " + e.getMessage());
                 parsed = parse(cached);
@@ -151,7 +131,6 @@ public final class MindustryModsIndexRepository {
             }
         }
 
-        // Persist on success — but only when we actually went to the network.
         if (networkError == null) {
             writeCache(body);
         }
@@ -159,13 +138,12 @@ public final class MindustryModsIndexRepository {
         return parsed;
     }
 
-    public Optional<MindustryRemoteMod> findByName(String name) {
+    /// Looks up a mod by internal name or `owner/repo` (case-insensitive).
+    public Optional<MindustryRemoteMod> findByName(@Nullable String name) {
         if (name == null || name.isBlank()) return Optional.empty();
         String key = name.toLowerCase(Locale.ROOT);
-        MindustryRemoteMod direct = byName.get(key);
+        @Nullable MindustryRemoteMod direct = byName.get(key);
         if (direct != null) return Optional.of(direct);
-        // Fall back to repo match (case-insensitive); cheap because snapshots
-        // are typically a few thousand entries.
         for (MindustryRemoteMod m : snapshot) {
             if (m.getRepo() != null && m.getRepo().equalsIgnoreCase(name)) {
                 return Optional.of(m);
@@ -174,19 +152,14 @@ public final class MindustryModsIndexRepository {
         return Optional.empty();
     }
 
-    /** Most recent snapshot without triggering a refresh. */
+    /// Most recent snapshot without triggering a refresh.
     public List<MindustryRemoteMod> currentSnapshot() {
         return snapshot;
     }
 
-    /**
-     * Load the on-disk cache synchronously without touching the network.
-     * Returns an empty list if no cache exists. Safe to call from the FX
-     * thread — the file is small (a few hundred KB) and reading it is
-     * O(milliseconds).
-     */
+    /// Loads the on-disk cache synchronously without touching the network.
     public List<MindustryRemoteMod> loadCache() {
-        String body = readCachedBody();
+        @Nullable String body = readCachedBody();
         if (body == null || body.isEmpty()) return Collections.emptyList();
         try {
             List<MindustryRemoteMod> parsed = parse(body);
@@ -203,7 +176,7 @@ public final class MindustryModsIndexRepository {
     // ------------------------------------------------------------------
 
     private String fetch() throws IOException {
-        IOException lastError = null;
+        @Nullable IOException lastError = null;
         for (URI uri : fetchCandidates()) {
             try {
                 return fetch(uri);
@@ -248,7 +221,7 @@ public final class MindustryModsIndexRepository {
         return resp.body();
     }
 
-    private String readCachedBody() {
+    private @Nullable String readCachedBody() {
         if (cacheFile == null || !Files.isRegularFile(cacheFile)) return null;
         try {
             return Files.readString(cacheFile, StandardCharsets.UTF_8);
@@ -261,7 +234,7 @@ public final class MindustryModsIndexRepository {
     private void writeCache(String body) {
         if (cacheFile == null) return;
         try {
-            Path parent = cacheFile.getParent();
+            @Nullable Path parent = cacheFile.getParent();
             if (parent != null) Files.createDirectories(parent);
             Files.writeString(cacheFile, body, StandardCharsets.UTF_8,
                     StandardOpenOption.CREATE,
@@ -287,7 +260,7 @@ public final class MindustryModsIndexRepository {
     // Parsing
     // ------------------------------------------------------------------
 
-    /** Visible for tests / fixtures. */
+    /// Parses a raw community mod index JSON payload. Visible for tests / fixtures.
     static List<MindustryRemoteMod> parse(String json) {
         JsonElement root = JsonParser.parseString(json);
         if (!root.isJsonArray()) {
@@ -304,7 +277,7 @@ public final class MindustryModsIndexRepository {
         for (JsonElement el : arr) {
             if (el == null || !el.isJsonObject()) continue;
             try {
-                MindustryRemoteMod mod = parseEntry(el.getAsJsonObject());
+                @Nullable MindustryRemoteMod mod = parseEntry(el.getAsJsonObject());
                 if (mod != null) out.add(mod);
             } catch (RuntimeException e) {
                 Logger.LOG.log(System.Logger.Level.DEBUG,
@@ -314,45 +287,156 @@ public final class MindustryModsIndexRepository {
         return out;
     }
 
-    private static MindustryRemoteMod parseEntry(JsonObject obj) {
-        String repo = string(obj, "repo");
+    private static @Nullable MindustryRemoteMod parseEntry(JsonObject obj) {
+        @Nullable String repo = string(obj, "repo");
         if (repo == null || repo.isBlank()) {
             // An entry without a repo is unusable — every install path
             // resolves through GitHub.
             return null;
         }
-        String name = string(obj, "name");
-        String displayName = string(obj, "displayName");
-        String author = string(obj, "author");
-        String description = string(obj, "description");
-        String latestTag = firstNonBlank(string(obj, "latestTag"), string(obj, "version"));
-        String downloadUrl = firstNonBlank(string(obj, "downloadUrl"), string(obj, "download"));
+        @Nullable String name = string(obj, "name");
+        @Nullable String displayName = string(obj, "displayName");
+        @Nullable String author = string(obj, "author");
+        @Nullable String description = string(obj, "description");
+        @Nullable String latestTag = firstNonBlank(string(obj, "latestTag"), string(obj, "version"));
+        @Nullable String downloadUrl = firstNonBlank(string(obj, "downloadUrl"), string(obj, "download"));
         int stars = intValue(obj, "stars", 0);
         int issues = intValue(obj, "issues", 0);
-        String iconUrl = firstNonBlank(string(obj, "icon"), string(obj, "iconUrl"));
-        Instant lastUpdated = instant(obj, "lastUpdated");
+        @Nullable String iconUrl = firstNonBlank(string(obj, "icon"), string(obj, "iconUrl"));
+        @Nullable Instant lastUpdated = instant(obj, "lastUpdated");
         List<String> dependencies = stringArray(obj, "dependencies");
+        @Nullable String modType = parseModType(obj);
+        List<MindustryModVersion.RemoteVersion> versions = parseVersions(obj);
         return new MindustryRemoteMod(name, displayName, author, description,
                 repo, latestTag, downloadUrl, stars, issues, iconUrl,
-                lastUpdated, dependencies);
+                lastUpdated, dependencies, modType, versions);
     }
 
-    private static String string(JsonObject obj, String key) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) return null;
-        JsonElement el = obj.get(key);
+    /// Parses a normalized `modType` from an object, accepting `modType`, `type`,
+    /// or the legacy `"java": true` boolean flag.
+    private static @Nullable String parseModType(JsonObject obj) {
+        @Nullable String explicit = MindustryModVersion.normalizeModType(string(obj, "modType"));
+        if (explicit == null) {
+            explicit = MindustryModVersion.normalizeModType(string(obj, "type"));
+        }
+        if (explicit != null) {
+            return explicit;
+        }
+        if (Boolean.TRUE.equals(boolValue(obj, "java"))) {
+            return MindustryModVersion.MOD_TYPE_JAVA;
+        }
+        return null;
+    }
+
+    /// Parses optional per-tag version entries from `versions`, `releases`,
+    /// `tags`, or `tagModTypes`.
+    private static List<MindustryModVersion.RemoteVersion> parseVersions(JsonObject obj) {
+        for (String key : List.of("versions", "releases", "tags", "tagModTypes")) {
+            if (!obj.has(key) || obj.get(key).isJsonNull()) {
+                continue;
+            }
+            JsonElement el = obj.get(key);
+            if (el.isJsonArray()) {
+                List<MindustryModVersion.RemoteVersion> parsed = parseVersionsArray(el.getAsJsonArray());
+                if (!parsed.isEmpty()) {
+                    return parsed;
+                }
+            } else if (el.isJsonObject()) {
+                List<MindustryModVersion.RemoteVersion> parsed = parseVersionsMap(el.getAsJsonObject());
+                if (!parsed.isEmpty()) {
+                    return parsed;
+                }
+            }
+        }
+        return Collections.emptyList();
+    }
+
+    private static List<MindustryModVersion.RemoteVersion> parseVersionsArray(JsonArray arr) {
+        List<MindustryModVersion.RemoteVersion> out = new ArrayList<>(arr.size());
+        for (JsonElement item : arr) {
+            if (item == null || !item.isJsonObject()) {
+                continue;
+            }
+            JsonObject versionObj = item.getAsJsonObject();
+            @Nullable String tag = firstNonBlank(
+                    string(versionObj, "tag"),
+                    firstNonBlank(string(versionObj, "tagName"), string(versionObj, "version")));
+            if (tag == null || tag.isBlank()) {
+                continue;
+            }
+            @Nullable String downloadUrl = firstNonBlank(
+                    string(versionObj, "downloadUrl"), string(versionObj, "download"));
+            @Nullable Instant publishedAt = firstNonNull(
+                    instant(versionObj, "publishedAt"),
+                    firstNonNull(instant(versionObj, "published_at"), instant(versionObj, "date")));
+            @Nullable String modType = parseModType(versionObj);
+            out.add(new MindustryModVersion.RemoteVersion(tag, downloadUrl, publishedAt, modType));
+        }
+        return out;
+    }
+
+    private static List<MindustryModVersion.RemoteVersion> parseVersionsMap(JsonObject map) {
+        List<MindustryModVersion.RemoteVersion> out = new ArrayList<>(map.size());
+        for (Map.Entry<String, JsonElement> entry : map.entrySet()) {
+            String tag = entry.getKey();
+            JsonElement value = entry.getValue();
+            if (tag == null || tag.isBlank() || value == null || value.isJsonNull()) {
+                continue;
+            }
+            if (value.isJsonPrimitive()) {
+                @Nullable String modType = MindustryModVersion.normalizeModType(safeString(value));
+                out.add(new MindustryModVersion.RemoteVersion(tag, null, null, modType));
+            } else if (value.isJsonObject()) {
+                JsonObject versionObj = value.getAsJsonObject();
+                @Nullable String downloadUrl = firstNonBlank(
+                        string(versionObj, "downloadUrl"), string(versionObj, "download"));
+                @Nullable Instant publishedAt = firstNonNull(
+                        instant(versionObj, "publishedAt"),
+                        firstNonNull(instant(versionObj, "published_at"), instant(versionObj, "date")));
+                @Nullable String modType = parseModType(versionObj);
+                out.add(new MindustryModVersion.RemoteVersion(tag, downloadUrl, publishedAt, modType));
+            }
+        }
+        return out;
+    }
+
+    private static @Nullable String safeString(JsonElement el) {
         if (!el.isJsonPrimitive()) return null;
         try {
-            String s = el.getAsString();
-            return s == null ? null : s;
+            return el.getAsString();
         } catch (RuntimeException e) {
             return null;
         }
     }
 
-    private static String firstNonBlank(String a, String b) {
+    private static @Nullable String string(JsonObject obj, String key) {
+        if (!obj.has(key) || obj.get(key).isJsonNull()) return null;
+        return safeString(obj.get(key));
+    }
+
+    private static @Nullable Boolean boolValue(JsonObject obj, String key) {
+        if (!obj.has(key) || obj.get(key).isJsonNull()) return null;
+        JsonElement el = obj.get(key);
+        if (!el.isJsonPrimitive()) return null;
+        try {
+            if (el.getAsJsonPrimitive().isBoolean()) return el.getAsBoolean();
+            String s = el.getAsString().trim();
+            if ("true".equalsIgnoreCase(s)) return Boolean.TRUE;
+            if ("false".equalsIgnoreCase(s)) return Boolean.FALSE;
+            return null;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static @Nullable String firstNonBlank(@Nullable String a, @Nullable String b) {
         if (a != null && !a.isBlank()) return a;
         if (b != null && !b.isBlank()) return b;
         return null;
+    }
+
+    private static <T> @Nullable T firstNonNull(@Nullable T a, @Nullable T b) {
+        return a != null ? a : b;
     }
 
     private static int intValue(JsonObject obj, String key, int def) {
@@ -369,8 +453,8 @@ public final class MindustryModsIndexRepository {
         }
     }
 
-    private static Instant instant(JsonObject obj, String key) {
-        String raw = string(obj, key);
+    private static @Nullable Instant instant(JsonObject obj, String key) {
+        @Nullable String raw = string(obj, key);
         if (raw == null || raw.isBlank()) return null;
         // Common shapes: "2026-01-02T03:04:05Z" or "2026-01-02 03:04:05".
         String candidate = raw.contains(" ") && !raw.contains("T")

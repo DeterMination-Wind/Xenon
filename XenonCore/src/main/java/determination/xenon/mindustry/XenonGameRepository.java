@@ -184,6 +184,17 @@ public final class XenonGameRepository {
         return Optional.ofNullable(versions.get(id));
     }
 
+    /// Checks whether `file` duplicates an already-installed instance in this
+    /// repository, prioritizing the recorded original file SHA-256 before
+    /// falling back to the repack-resilient core fingerprint.
+    ///
+    /// @param file candidate local `.jar` or `.xenon` file
+    /// @return matching installed instance details, or empty when unique
+    /// @throws IOException when `file` cannot be read
+    public Optional<ImportFingerprint.DuplicateMatch> findDuplicateImport(Path file) throws IOException {
+        return ImportFingerprint.findDuplicate(this, file);
+    }
+
     public synchronized Collection<MindustryVersion> all() {
         return new ArrayList<>(versions.values());
     }

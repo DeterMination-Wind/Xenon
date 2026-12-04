@@ -17,10 +17,12 @@
  */
 package determination.xenon.mindustry.save;
 
+import determination.xenon.mindustry.trash.MindustryTrashService;
 import determination.xenon.util.io.FileUtils;
 import determination.xenon.util.logging.Logger;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -32,6 +34,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -42,6 +45,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -64,6 +70,7 @@ import java.util.zip.ZipOutputStream;
  * <p>This service does <em>not</em> cache results — call {@link #list()} again
  * after any mutation if the UI needs a refreshed view.</p>
  */
+@NotNullByDefault
 public final class SaveBackupService {
 
     /** Filename suffix Mindustry uses for save files. */
@@ -71,6 +78,9 @@ public final class SaveBackupService {
 
     /** Sub-folder of {@code saves/} where {@link #backup(SaveSummary)} drops copies. */
     public static final String BACKUPS_SUBDIR = "backups";
+
+    /// Trash entry kind used for automatic pre-restore protection snapshots.
+    public static final String RESTORE_SNAPSHOT_KIND = "restore-snapshot";
 
     private static final DateTimeFormatter BACKUP_STAMP =
             DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneId.systemDefault());
@@ -308,8 +318,8 @@ public final class SaveBackupService {
     /// @param base       live save name without its extension
     /// @return the newest matching backup, or `null` when there is none
     private static @Nullable Path newestBackup(Path backupsDir, String base) throws IOException {
-        Path best = null;
-        Instant bestStamp = null;
+        @Nullable Path best = null;
+        @Nullable Instant bestStamp = null;
         try (DirectoryStream<Path> stream = Files.newDirectoryStream(backupsDir)) {
             for (Path entry : stream) {
                 if (!Files.isRegularFile(entry)) {
@@ -371,6 +381,183 @@ public final class SaveBackupService {
         }
     }
 
+    /// Effect restoring a backup will have on one file path.
+    @NotNullByDefault
+    public enum RestoreAction {
+        /// The file does not exist at the destination and will be created.
+        ADD,
+        /// An existing file at the destination will be replaced.
+        OVERWRITE,
+        /// An existing file at the destination is absent from the backup and will be removed.
+        DELETE
+    }
+
+    /// Pre-flight inspection entry for one file affected by a restore.
+    ///
+    /// @param relativePath      path relative to the restore root (or file name for single-file restores)
+    /// @param action            whether the file will be added, overwritten, or deleted
+    /// @param backupModifiedAt  last-modified time of the backup file, or `null` for [RestoreAction#DELETE]
+    /// @param currentModifiedAt last-modified time of the current file, or `null` for [RestoreAction#ADD]
+    /// @param modifiedTimeDelta `Duration.between(backupModifiedAt, currentModifiedAt)` when both exist;
+    ///                          positive means the current file is newer than the backup
+    @NotNullByDefault
+    public record RestoreEntry(
+            String relativePath,
+            RestoreAction action,
+            @Nullable Instant backupModifiedAt,
+            @Nullable Instant currentModifiedAt,
+            @Nullable Duration modifiedTimeDelta) {
+
+        /// Validates required fields.
+        public RestoreEntry {
+            Objects.requireNonNull(relativePath, "relativePath");
+            Objects.requireNonNull(action, "action");
+        }
+    }
+
+    /// Structured pre-flight plan produced by [#planRestore(Path, Path)].
+    ///
+    /// @param backup           backup file or directory to restore from
+    /// @param target           destination file or directory to restore into
+    /// @param entries          all affected files in deterministic path order
+    /// @param addedCount       number of files with [RestoreAction#ADD]
+    /// @param overwrittenCount number of files with [RestoreAction#OVERWRITE]
+    /// @param deletedCount     number of files with [RestoreAction#DELETE]
+    @NotNullByDefault
+    public record RestorePlan(
+            Path backup,
+            Path target,
+            @Unmodifiable List<RestoreEntry> entries,
+            int addedCount,
+            int overwrittenCount,
+            int deletedCount) {
+
+        /// Validates required fields and wraps entries defensively.
+        public RestorePlan {
+            Objects.requireNonNull(backup, "backup");
+            Objects.requireNonNull(target, "target");
+            entries = List.copyOf(entries);
+        }
+
+        /// Whether restoring will overwrite or delete any existing save data.
+        ///
+        /// @return `true` when at least one existing file will be overwritten or deleted
+        public boolean hasOverwrites() {
+            return overwrittenCount > 0 || deletedCount > 0;
+        }
+
+        /// Returns only the entries that overwrite or delete existing data.
+        ///
+        /// @return unmodifiable list of destructive entries
+        public @Unmodifiable List<RestoreEntry> overwrittenEntries() {
+            return entries.stream()
+                    .filter(entry -> entry.action() != RestoreAction.ADD)
+                    .toList();
+        }
+
+        /// Whether no files are affected by the restore.
+        ///
+        /// @return `true` when [#entries()] is empty
+        public boolean isEmpty() {
+            return entries.isEmpty();
+        }
+    }
+
+    /// Computes a pre-flight restore plan before overwriting any save data.
+    ///
+    /// Supports both single-file `.msav` backups and directory-level save
+    /// backups. For each affected file, records its relative path, whether it
+    /// will be added, overwritten, or deleted, and the modification timestamps
+    /// plus time difference (`current - backup`) so callers can warn users
+    /// before rolling back recent progress.
+    ///
+    /// @param backup backup file or directory
+    /// @param target destination file or directory
+    /// @return structured restore plan
+    /// @throws IOException when the backup does not exist or files cannot be inspected
+    public RestorePlan planRestore(Path backup, Path target) throws IOException {
+        Objects.requireNonNull(backup, "backup");
+        Objects.requireNonNull(target, "target");
+        Path normBackup = backup.toAbsolutePath().normalize();
+        Path normTarget = target.toAbsolutePath().normalize();
+        if (!Files.exists(normBackup)) {
+            throw new IOException("Backup path does not exist: " + normBackup);
+        }
+
+        if (Files.isDirectory(normBackup)) {
+            return planDirectoryRestore(normBackup, normTarget);
+        }
+        return planSingleFileRestore(normBackup, normTarget);
+    }
+
+    /// Plans a single-file `.msav` restore.
+    private RestorePlan planSingleFileRestore(Path backup, Path target) throws IOException {
+        if (!Files.isRegularFile(backup, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Backup file does not exist or is a symbolic link: " + backup);
+        }
+        if (Files.isDirectory(target)) {
+            throw new IOException("Cannot restore single backup file over a directory: " + target);
+        }
+        String rel = relativeDisplayPath(target);
+        Instant backupTime = Files.getLastModifiedTime(backup).toInstant();
+        if (Files.isRegularFile(target, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            Instant currentTime = Files.getLastModifiedTime(target).toInstant();
+            Duration delta = Duration.between(backupTime, currentTime);
+            RestoreEntry entry = new RestoreEntry(rel, RestoreAction.OVERWRITE, backupTime, currentTime, delta);
+            return new RestorePlan(backup, target, List.of(entry), 0, 1, 0);
+        }
+        RestoreEntry entry = new RestoreEntry(rel, RestoreAction.ADD, backupTime, null, null);
+        return new RestorePlan(backup, target, List.of(entry), 1, 0, 0);
+    }
+
+    /// Plans a directory-level save tree restore.
+    private RestorePlan planDirectoryRestore(Path backupDir, Path targetDir) throws IOException {
+        if (Files.exists(targetDir) && !Files.isDirectory(targetDir)) {
+            throw new IOException("Cannot restore backup directory over a regular file: " + targetDir);
+        }
+        if (backupDir.equals(targetDir)) {
+            throw new IOException("Backup directory and target directory must not be identical: " + backupDir);
+        }
+        boolean backupUnderSavesBackups = targetDir.equals(savesDir) && backupDir.startsWith(savesDir.resolve(BACKUPS_SUBDIR));
+        if (backupDir.startsWith(targetDir) && !backupUnderSavesBackups) {
+            throw new IOException("Backup directory must not reside inside target directory: " + backupDir);
+        }
+        Map<String, Path> backupFiles = collectFiles(backupDir, false);
+        Map<String, Path> targetFiles = Files.isDirectory(targetDir)
+                ? collectFiles(targetDir, targetDir.equals(savesDir))
+                : Map.of();
+
+        TreeSet<String> allPaths = new TreeSet<>();
+        allPaths.addAll(backupFiles.keySet());
+        allPaths.addAll(targetFiles.keySet());
+
+        List<RestoreEntry> entries = new ArrayList<>(allPaths.size());
+        int added = 0;
+        int overwritten = 0;
+        int deleted = 0;
+
+        for (String rel : allPaths) {
+            @Nullable Path src = backupFiles.get(rel);
+            @Nullable Path dst = targetFiles.get(rel);
+            if (src != null && dst != null) {
+                Instant backupTime = Files.getLastModifiedTime(src).toInstant();
+                Instant currentTime = Files.getLastModifiedTime(dst).toInstant();
+                entries.add(new RestoreEntry(rel, RestoreAction.OVERWRITE,
+                        backupTime, currentTime, Duration.between(backupTime, currentTime)));
+                overwritten++;
+            } else if (src != null) {
+                Instant backupTime = Files.getLastModifiedTime(src).toInstant();
+                entries.add(new RestoreEntry(rel, RestoreAction.ADD, backupTime, null, null));
+                added++;
+            } else if (dst != null) {
+                Instant currentTime = Files.getLastModifiedTime(dst).toInstant();
+                entries.add(new RestoreEntry(rel, RestoreAction.DELETE, null, currentTime, null));
+                deleted++;
+            }
+        }
+        return new RestorePlan(backupDir, targetDir, entries, added, overwritten, deleted);
+    }
+
     /**
      * Restore a previously-written backup over a live save slot. The target's
      * parent directory is created if needed; an existing target file at
@@ -381,18 +568,161 @@ public final class SaveBackupService {
      * @param target destination, typically {@code <savesDir>/<slot>.msav}
      */
     public void restore(Path backup, Path target) throws IOException {
-        Objects.requireNonNull(backup, "backup");
-        Objects.requireNonNull(target, "target");
-        if (!Files.isRegularFile(backup)) {
-            throw new IOException("Backup file does not exist: " + backup);
+        restore(backup, target, null);
+    }
+
+    /// Restores a backup over a live save file or directory, optionally saving
+    /// an automatic pre-restore protection snapshot into [MindustryTrashService]
+    /// whenever existing save data would be overwritten or deleted.
+    ///
+    /// @param backup       backup file or directory to restore from
+    /// @param target       destination file or directory
+    /// @param trashService recycle bin that receives the pre-restore snapshot,
+    ///                     or `null` to skip snapshotting
+    /// @return the trash entry created for the pre-restore protection snapshot,
+    ///         or `null` when nothing existed to overwrite or `trashService` is `null`
+    /// @throws IOException when planning, snapshotting, or restoring fails
+    public @Nullable MindustryTrashService.Entry restore(
+            Path backup,
+            Path target,
+            @Nullable MindustryTrashService trashService) throws IOException {
+        RestorePlan plan = planRestore(backup, target);
+        @Nullable MindustryTrashService.Entry snapshotEntry = null;
+        if (trashService != null && plan.hasOverwrites()) {
+            snapshotEntry = snapshotBeforeRestore(plan, trashService);
         }
 
-        Path parent = target.getParent();
-        if (parent != null) {
-            Files.createDirectories(parent);
+        if (Files.isDirectory(plan.backup())) {
+            restoreDirectory(plan);
+        } else {
+            @Nullable Path parent = plan.target().getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
+            }
+            Files.copy(plan.backup(), plan.target(),
+                    StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+            Logger.LOG.info("Restored save " + plan.backup().getFileName() + " -> " + plan.target());
         }
-        Files.copy(backup, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
-        Logger.LOG.info("Restored save " + backup.getFileName() + " -> " + target);
+        return snapshotEntry;
+    }
+
+    /// Stages a snapshot directory containing all files about to be overwritten
+    /// or deleted and moves it into the recycle bin via [MindustryTrashService].
+    private MindustryTrashService.Entry snapshotBeforeRestore(
+            RestorePlan plan,
+            MindustryTrashService trashService) throws IOException {
+        @Nullable Path targetParent = plan.target().getParent();
+        Path stagingBase = targetParent != null ? targetParent : savesDir;
+        Files.createDirectories(stagingBase);
+
+        String baseName = plan.target().getFileName() == null
+                ? "saves"
+                : sanitizeForFilename(stripExtension(plan.target().getFileName().toString()));
+        String stamp = BACKUP_STAMP.format(LocalDateTime.now().atZone(ZoneId.systemDefault()));
+        Path snapshotDir = stagingBase.resolve("restore-snapshot-" + baseName + "-" + stamp);
+        for (int attempt = 1; Files.exists(snapshotDir); attempt++) {
+            snapshotDir = stagingBase.resolve("restore-snapshot-" + baseName + "-" + stamp + "-" + attempt);
+        }
+
+        Files.createDirectories(snapshotDir);
+        try {
+            if (Files.isDirectory(plan.backup())) {
+                for (RestoreEntry entry : plan.overwrittenEntries()) {
+                    Path currentFile = resolveWithin(plan.target(), entry.relativePath());
+                    if (Files.isRegularFile(currentFile, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                        Path dest = resolveWithin(snapshotDir, entry.relativePath());
+                        @Nullable Path destParent = dest.getParent();
+                        if (destParent != null) {
+                            Files.createDirectories(destParent);
+                        }
+                        Files.copy(currentFile, dest,
+                                StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+                    }
+                }
+            } else if (Files.isRegularFile(plan.target())) {
+                Path fileName = plan.target().getFileName();
+                Path dest = snapshotDir.resolve(fileName == null ? "save" + MSAV_EXT : fileName.toString());
+                Files.copy(plan.target(), dest,
+                        StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+            }
+            MindustryTrashService.Entry entry = trashService.trash(snapshotDir, RESTORE_SNAPSHOT_KIND);
+            Logger.LOG.info("Saved pre-restore protection snapshot to trash: " + entry.directory());
+            return entry;
+        } catch (IOException | RuntimeException ex) {
+            deleteQuietly(snapshotDir);
+            throw ex;
+        }
+    }
+
+    /// Applies a planned directory-level restore.
+    private void restoreDirectory(RestorePlan plan) throws IOException {
+        Files.createDirectories(plan.target());
+        for (RestoreEntry entry : plan.entries()) {
+            Path dest = resolveWithin(plan.target(), entry.relativePath());
+            if (entry.action() == RestoreAction.DELETE) {
+                Files.deleteIfExists(dest);
+            } else {
+                Path src = resolveWithin(plan.backup(), entry.relativePath());
+                @Nullable Path destParent = dest.getParent();
+                if (destParent != null) {
+                    Files.createDirectories(destParent);
+                }
+                Files.copy(src, dest,
+                        StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+            }
+        }
+        Logger.LOG.info("Restored save directory " + plan.backup() + " -> " + plan.target());
+    }
+
+    private static Path resolveWithin(Path root, String relativePath) throws IOException {
+        Path normalizedRoot = root.toAbsolutePath().normalize();
+        Path resolved = normalizedRoot.resolve(relativePath).normalize();
+        if (!resolved.startsWith(normalizedRoot)) {
+            throw new IOException("Restore path escapes root directory: " + relativePath);
+        }
+        return resolved;
+    }
+
+    /// Collects regular non-symlink files under `root` keyed by forward-slash relative path.
+    private static Map<String, Path> collectFiles(Path root, boolean skipBackupsDir) throws IOException {
+        Map<String, Path> result = new TreeMap<>();
+        try (Stream<Path> stream = Files.walk(root)) {
+            for (Path file : stream
+                    .filter(p -> !Files.isSymbolicLink(p)
+                            && Files.isRegularFile(p, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                    .toList()) {
+                Path relative = root.relativize(file);
+                if (skipBackupsDir && relative.getNameCount() > 0
+                        && BACKUPS_SUBDIR.equals(relative.getName(0).toString())) {
+                    continue;
+                }
+                result.put(relative.toString().replace('\\', '/'), file);
+            }
+        }
+        return result;
+    }
+
+    /// Formats a target file path relative to [#savesDir] when inside it.
+    private String relativeDisplayPath(Path target) {
+        if (target.startsWith(savesDir) && !target.equals(savesDir)) {
+            return savesDir.relativize(target).toString().replace('\\', '/');
+        }
+        @Nullable Path name = target.getFileName();
+        return name == null ? target.toString() : name.toString();
+    }
+
+    /// Best-effort recursive cleanup for an aborted snapshot staging directory.
+    private static void deleteQuietly(Path root) {
+        if (!Files.exists(root)) {
+            return;
+        }
+        try (Stream<Path> stream = Files.walk(root)) {
+            for (Path path : stream.sorted(Comparator.reverseOrder()).toList()) {
+                Files.deleteIfExists(path);
+            }
+        } catch (IOException ignored) {
+            // Cleanup is best-effort after an error.
+        }
     }
 
     // ---------------------------------------------------------------------
@@ -425,7 +755,7 @@ public final class SaveBackupService {
             throw new IOException("Save file does not exist: " + msav);
         }
 
-        Path parent = msav.getParent();
+        @Nullable Path parent = msav.getParent();
         if (parent == null) {
             throw new IOException("Refusing to rename file with no parent directory: " + msav);
         }
@@ -476,7 +806,7 @@ public final class SaveBackupService {
             throw new IOException("Save file does not exist: " + msav);
         }
 
-        Path parent = zipTarget.getParent();
+        @Nullable Path parent = zipTarget.getParent();
         if (parent != null) {
             Files.createDirectories(parent);
         }
@@ -537,7 +867,7 @@ public final class SaveBackupService {
         Files.createDirectories(otherVersionSavesDir);
 
         String base = stripExtension(msav.getFileName().toString());
-        Path srcParent = msav.getParent();
+        @Nullable Path srcParent = msav.getParent();
         String tag = (srcParent == null || srcParent.getFileName() == null)
                 ? "unknown"
                 : sanitizeForFilename(srcParent.getFileName().toString());

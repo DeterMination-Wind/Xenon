@@ -121,6 +121,10 @@ public final class MindustryVersion {
     private boolean devAutoRebuild;
     /// Whether a successful build restarts the game.
     private boolean devAutoRestart;
+    /// Lowercase hex SHA-256 of the original locally imported `.jar` or `.xenon` file, or `null`.
+    private @Nullable String importSourceSha256;
+    /// Repack-resilient core content fingerprint of the imported package, or `null`.
+    private @Nullable String importCoreFingerprint;
 
     /** Runtime-only versions root that owns this instance; Gson never persists it. */
     private transient @Nullable Path repositoryRoot;
@@ -405,6 +409,36 @@ public final class MindustryVersion {
     /// @param devAutoRestart desired state
     public void setDevAutoRestart(boolean devAutoRestart) {
         this.devAutoRestart = devAutoRestart;
+    }
+
+    /// Original file SHA-256 recorded when this instance was locally imported, or `null`.
+    ///
+    /// @return lowercase hex SHA-256 of the imported source file, or `null`
+    public @Nullable String getImportSourceSha256() {
+        return importSourceSha256 == null || importSourceSha256.isBlank() ? null : importSourceSha256;
+    }
+
+    /// Records the original file SHA-256 of a locally imported package.
+    ///
+    /// @param importSourceSha256 lowercase hex SHA-256, or `null` to clear
+    public void setImportSourceSha256(@Nullable String importSourceSha256) {
+        this.importSourceSha256 = importSourceSha256 == null || importSourceSha256.isBlank()
+                ? null : importSourceSha256.trim();
+    }
+
+    /// Repack-resilient core content fingerprint recorded at import time, or `null`.
+    ///
+    /// @return lowercase hex core fingerprint, or `null`
+    public @Nullable String getImportCoreFingerprint() {
+        return importCoreFingerprint == null || importCoreFingerprint.isBlank() ? null : importCoreFingerprint;
+    }
+
+    /// Records the repack-resilient core content fingerprint of a locally imported package.
+    ///
+    /// @param importCoreFingerprint lowercase hex core fingerprint, or `null` to clear
+    public void setImportCoreFingerprint(@Nullable String importCoreFingerprint) {
+        this.importCoreFingerprint = importCoreFingerprint == null || importCoreFingerprint.isBlank()
+                ? null : importCoreFingerprint.trim();
     }
 
     /**

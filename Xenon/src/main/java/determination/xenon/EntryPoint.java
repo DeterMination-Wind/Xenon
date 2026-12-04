@@ -20,6 +20,7 @@ package determination.xenon;
 import determination.xenon.analytics.XenonAnalytics;
 import determination.xenon.util.FileSaver;
 import determination.xenon.util.SelfDependencyPatcher;
+import determination.xenon.util.StartupFailureDialog;
 import determination.xenon.util.SwingUtils;
 import determination.xenon.java.JavaRuntime;
 import determination.xenon.util.io.FileUtils;
@@ -68,7 +69,11 @@ public final class EntryPoint {
         addEnableNativeAccess();
         enableUnsafeMemoryAccess();
 
-        Launcher.main(args);
+        try {
+            Launcher.main(args);
+        } catch (Throwable e) {
+            StartupFailureDialog.showAndExit(e);
+        }
     }
 
     public static void exit(int exitCode) {
@@ -221,7 +226,7 @@ public final class EntryPoint {
             Class.forName("javafx.beans.binding.Binding"); // javafx.base
             Class.forName("javafx.stage.Stage");           // javafx.graphics
             Class.forName("javafx.scene.control.Skin");    // javafx.controls
-        } catch (Exception e) {
+        } catch (Throwable e) {
             LOG.warning("JavaFX is incomplete or not found", e);
             showErrorAndExit(i18n("fatal.javafx.incomplete"));
         }

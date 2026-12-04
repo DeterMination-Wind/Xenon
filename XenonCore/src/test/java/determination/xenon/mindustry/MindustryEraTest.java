@@ -24,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/// Tests the vanilla build-to-era classification.
+/// Tests the Mindustry variant/build-to-era classification.
 @NotNullByDefault
 public final class MindustryEraTest {
 
@@ -42,22 +42,37 @@ public final class MindustryEraTest {
         assertEquals(MindustryEra.V8, MindustryEra.of(VersionVariant.VANILLA, 160));
     }
 
-    /// Non-vanilla feeds and unknown builds are not classified.
+    /// Bleeding-Edge builds map to the v9 preview era regardless of build number.
     @Test
-    public void nonVanillaVariantsStayUnknown() {
-        assertEquals(MindustryEra.UNKNOWN, MindustryEra.of(VersionVariant.BE, 27965));
+    public void bleedingEdgeMapsToV9Preview() {
+        assertEquals(MindustryEra.V9_PREVIEW, MindustryEra.of(VersionVariant.BE, 27965));
+        assertEquals(MindustryEra.V9_PREVIEW, MindustryEra.of(VersionVariant.BE, 0));
+        assertTrue(MindustryEra.V9_PREVIEW.isV9Preview());
+        assertFalse(MindustryEra.V9_PREVIEW.isLegacy());
+        assertEquals("xenon.mindustry.era.v9_preview", MindustryEra.V9_PREVIEW.i18nKey());
+    }
+
+    /// Fork feeds and unknown vanilla builds stay unclassified.
+    @Test
+    public void forkVariantsAndUnknownBuildsStayUnknown() {
         assertEquals(MindustryEra.UNKNOWN, MindustryEra.of(VersionVariant.MINDUSTRY_X, 34));
+        assertEquals(MindustryEra.UNKNOWN, MindustryEra.of(VersionVariant.CN_ARC, 150));
+        assertEquals(MindustryEra.UNKNOWN, MindustryEra.of(VersionVariant.FOO, 150));
+        assertEquals(MindustryEra.UNKNOWN, MindustryEra.of(VersionVariant.CUSTOM, 150));
         assertEquals(MindustryEra.UNKNOWN, MindustryEra.of(VersionVariant.VANILLA, 0));
     }
 
-    /// The legacy flag covers everything before v7.
+    /// The legacy flag covers everything before v7, and v9 preview is only true for V9_PREVIEW.
     @Test
-    public void legacyFlagCoversPreV7Eras() {
+    public void legacyAndPreviewFlagsAreDisjoint() {
         assertTrue(MindustryEra.CLASSIC.isLegacy());
         assertTrue(MindustryEra.V5.isLegacy());
         assertTrue(MindustryEra.V6.isLegacy());
         assertFalse(MindustryEra.V7.isLegacy());
         assertFalse(MindustryEra.V8.isLegacy());
+        assertFalse(MindustryEra.V9_PREVIEW.isLegacy());
+        assertFalse(MindustryEra.V8.isV9Preview());
+        assertFalse(MindustryEra.UNKNOWN.isV9Preview());
     }
 
     /// Build 140 is the Java 17 cut-off.
