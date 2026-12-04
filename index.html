@@ -86,8 +86,13 @@
     /* Vibrancy Toolbar */
     .vibrancy-toolbar {
       height: 52px;
+      min-height: 52px;
+      max-height: 52px;
+      flex: 0 0 52px;
       background-color: var(--color-light-grey);
       border-bottom: 1px solid var(--border-default);
+      white-space: nowrap;
+      overflow: hidden;
     }
 
     /* Vibrancy Sidebar */
@@ -276,6 +281,7 @@
       max-width: 1280px;
       margin: 0 auto;
       min-height: 100vh;
+      min-height: 100dvh;
       display: flex;
       flex-direction: column;
       background-color: var(--color-deepest);
@@ -283,9 +289,25 @@
       border-right: 1px solid var(--border-subtle);
     }
 
+    .app-workspace {
+      flex: 1 1 0%;
+      min-height: 0;
+    }
+
     @media (min-width: 1024px) {
+      html, body {
+        height: 100%;
+        overflow: hidden;
+      }
+      .app-shell {
+        height: 100vh;
+        height: 100dvh;
+        overflow: hidden;
+      }
       .app-workspace {
-        height: calc(100vh - 52px);
+        display: flex;
+        flex: 1 1 0%;
+        min-height: 0;
         overflow: hidden;
       }
       .app-sidebar-desktop {
@@ -293,6 +315,8 @@
         overflow-y: auto;
       }
       .app-main-desktop {
+        flex: 1 1 0%;
+        min-width: 0;
         height: 100%;
         overflow-y: auto;
       }
@@ -303,7 +327,7 @@
 
   <div class="app-shell">
     <!-- Vibrancy Toolbar (52px, #3a3a3c, centered Georgia 13px title) -->
-    <header class="vibrancy-toolbar sticky top-0 z-30 px-4 flex items-center justify-between gap-3 shrink-0">
+    <header class="vibrancy-toolbar sticky top-0 z-50 px-4 flex items-center justify-between gap-3 shrink-0">
       <!-- Left: macOS Traffic Lights + Mobile Sidebar Toggle -->
       <div class="flex items-center gap-3 min-w-[96px]">
         <div class="flex items-center gap-2" aria-hidden="true">
