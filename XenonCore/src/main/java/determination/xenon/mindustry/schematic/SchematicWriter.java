@@ -34,7 +34,6 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -66,6 +65,8 @@ public final class SchematicWriter {
 
     /// Maximum tag count representable by the unsigned-byte tagCount field.
     private static final int MAX_TAG_COUNT = 255;
+    private static final int MAX_COMPRESSED_BYTES = 16 * 1024 * 1024;
+    private static final int MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024;
 
     private SchematicWriter() {
     }
@@ -173,6 +174,9 @@ public final class SchematicWriter {
         if (rawMsch.length < SchematicReader.MAGIC.length + 1) {
             throw new IOException("Truncated .msch header (" + rawMsch.length + " bytes)");
         }
+        if (rawMsch.length > MAX_COMPRESSED_BYTES) {
+            throw new IOException("Schematic payload exceeds maximum allowed size (" + MAX_COMPRESSED_BYTES + " bytes)");
+        }
         for (int i = 0; i < SchematicReader.MAGIC.length; i++) {
             if (rawMsch[i] != SchematicReader.MAGIC[i]) {
                 throw new IOException("Invalid .msch magic at byte " + i);
@@ -204,9 +208,9 @@ public final class SchematicWriter {
                     String value = in.readUTF();
                     tags.put(key, value);
                 }
-                remainingPayload = in.readAllBytes();
+                remainingPayload = readBoundedBytes(in, MAX_DECOMPRESSED_BYTES);
             } catch (EOFException e) {
-                throw new IOException("Truncated .msch header or tag section", e);
+                throw new IOException("Truncated .msch stream", e);
             }
         } catch (ZipException e) {
             throw new IOException("Failed to inflate .msch payload", e);
@@ -234,8 +238,13 @@ public final class SchematicWriter {
             out.writeShort(height);
             out.writeByte(tags.size());
             for (Map.Entry<String, String> entry : tags.entrySet()) {
-                out.writeUTF(entry.getKey());
-                out.writeUTF(entry.getValue());
+                try {
+                    out.writeUTF(entry.getKey());
+                    out.writeUTF(entry.getValue());
+                } catch (java.io.UTFDataFormatException e) {
+                    throw new IOException("Schematic tag '" + entry.getKey()
+                            + "' exceeds .msch 65,535-byte UTF limit", e);
+                }
             }
             out.write(remainingPayload);
         }
@@ -256,6 +265,9 @@ public final class SchematicWriter {
                                                   @Nullable String description,
                                                   @Nullable List<String> labels) throws IOException {
         Objects.requireNonNull(mschFile, "mschFile");
+        if (Files.size(mschFile) > MAX_COMPRESSED_BYTES) {
+            throw new IOException("Schematic file exceeds maximum allowed size (" + MAX_COMPRESSED_BYTES + " bytes)");
+        }
         byte[] original = Files.readAllBytes(mschFile);
         byte[] rewritten = updateMetadata(original, name, description, labels);
         writeAtomically(mschFile, rewritten);
@@ -313,6 +325,21 @@ public final class SchematicWriter {
     /// @return immutable list of parsed labels
     public static @Unmodifiable List<String> readLabels(SchematicSummary summary) {
         Objects.requireNonNull(summary, "summary");
-        return new ArrayList<>(parseLabels(summary.tags().get(TAG_LABELS))).stream().toList();
+        return parseLabels(summary.tags().get(TAG_LABELS));
+    }
+
+    private static byte[] readBoundedBytes(java.io.InputStream in, int maxBytes) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        int total = 0;
+        int read;
+        while ((read = in.read(buffer)) != -1) {
+            total += read;
+            if (total > maxBytes) {
+                throw new IOException("Decompressed .msch payload exceeds limit (" + maxBytes + " bytes)");
+            }
+            out.write(buffer, 0, read);
+        }
+        return out.toByteArray();
     }
 }

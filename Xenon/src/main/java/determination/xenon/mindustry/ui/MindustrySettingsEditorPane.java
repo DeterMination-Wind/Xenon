@@ -594,6 +594,21 @@ public final class MindustrySettingsEditorPane extends BorderPane implements Pag
             showWarning(i18n("xenon.mindustry.settings.running"));
             return;
         }
+        if (dirty.get()) {
+            JFXButton discard = new JFXButton(i18n("xenon.mindustry.settings.discard"));
+            discard.getStyleClass().add("dialog-accept");
+            discard.setOnAction(event -> {
+                dirty.set(false);
+                openCopyDialog();
+            });
+            Controllers.dialog(new MessageDialogPane.Builder(
+                    i18n("xenon.mindustry.settings.dirty.reload"),
+                    i18n("xenon.mindustry.settings.copy.title"),
+                    MessageDialogPane.MessageType.QUESTION)
+                    .actionOrCancel(discard, null)
+                    .build());
+            return;
+        }
         if (repository == null) {
             Controllers.dialog(i18n("xenon.mindustry.settings.copy.none"),
                     i18n("xenon.mindustry.settings.copy.title"),

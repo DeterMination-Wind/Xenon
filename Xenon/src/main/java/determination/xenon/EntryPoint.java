@@ -226,7 +226,7 @@ public final class EntryPoint {
             Class.forName("javafx.beans.binding.Binding"); // javafx.base
             Class.forName("javafx.stage.Stage");           // javafx.graphics
             Class.forName("javafx.scene.control.Skin");    // javafx.controls
-        } catch (Exception e) {
+        } catch (Throwable e) {
             LOG.warning("JavaFX is incomplete or not found", e);
             showErrorAndExit(i18n("fatal.javafx.incomplete"));
         }

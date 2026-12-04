@@ -18,7 +18,9 @@
 package determination.xenon.mindustry;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonParseException;
 import determination.xenon.mindustry.modpack.XenonModpackPacker;
+import determination.xenon.mindustry.uuid.SanitizedSettings;
 import determination.xenon.util.logging.Logger;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -59,6 +61,7 @@ public record ImportFingerprint(
 ) {
 
     private static final int BUFFER_SIZE = 64 * 1024;
+    private static final int MAX_MANIFEST_BYTES = 1024 * 1024;
     private static final Gson GSON = new Gson();
 
     /// Validates required fields.
@@ -180,8 +183,10 @@ public record ImportFingerprint(
         boolean isModpack = candidateFile.getFileName() != null
                 && candidateFile.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".xenon");
 
+        List<MindustryVersion> installed = new ArrayList<>(repo.all());
+
         // 1. Prioritize original file SHA-256 recorded at import time.
-        for (MindustryVersion existing : repo.all()) {
+        for (MindustryVersion existing : installed) {
             @Nullable String recordedSource = existing.getImportSourceSha256();
             if (recordedSource != null && recordedSource.equalsIgnoreCase(candidate.sourceSha256())) {
                 return Optional.of(new DuplicateMatch(existing, MatchKind.ORIGINAL_FINGERPRINT, candidate));
@@ -190,7 +195,7 @@ public record ImportFingerprint(
 
         // 2. Fall back to core content fingerprint (handles repacked/sanitized archives).
         if (candidate.coreFingerprint() != null) {
-            for (MindustryVersion existing : repo.all()) {
+            for (MindustryVersion existing : installed) {
                 @Nullable String recordedCore = existing.getImportCoreFingerprint();
                 if (recordedCore != null && recordedCore.equalsIgnoreCase(candidate.coreFingerprint())) {
                     return Optional.of(new DuplicateMatch(existing, MatchKind.CORE_FINGERPRINT, candidate));
@@ -200,7 +205,7 @@ public record ImportFingerprint(
 
         // 3. Legacy instances without stored fingerprints: compare against installed jar on disk.
         if (!isModpack) {
-            for (MindustryVersion existing : repo.all()) {
+            for (MindustryVersion existing : installed) {
                 if (existing.getImportSourceSha256() != null || existing.getImportCoreFingerprint() != null) {
                     continue;
                 }
@@ -250,7 +255,7 @@ public record ImportFingerprint(
                 }
             }
             return toHex(digest.digest());
-        } catch (IOException ex) {
+        } catch (IOException | IllegalArgumentException ex) {
             return null;
         }
     }
@@ -262,8 +267,9 @@ public record ImportFingerprint(
 
             @Nullable ZipEntry manifestEntry = zip.getEntry(XenonModpackPacker.MANIFEST);
             if (manifestEntry != null && !manifestEntry.isDirectory()) {
-                try (InputStream in = zip.getInputStream(manifestEntry)) {
-                    String json = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+                byte[] manifestBytes = readBounded(zip, manifestEntry, MAX_MANIFEST_BYTES);
+                if (manifestBytes != null) {
+                    String json = new String(manifestBytes, StandardCharsets.UTF_8);
                     @Nullable XenonModpackPacker.XenonModpackManifest manifest =
                             GSON.fromJson(json, XenonModpackPacker.XenonModpackManifest.class);
                     if (manifest != null) {
@@ -283,14 +289,35 @@ public record ImportFingerprint(
                 String name = entry.getName();
                 if (name.equals(XenonModpackPacker.MANIFEST)
                         || name.equals(XenonModpackPacker.GAME_JAR)
-                        || name.equals("settings.bin")) {
+                        || name.equals("settings.bin")
+                        || SanitizedSettings.isPersonalFile(name)) {
                     continue;
                 }
                 updateLine(digest, name + "|" + entry.getSize() + "|" + entry.getCrc());
             }
             return toHex(digest.digest());
-        } catch (IOException ex) {
+        } catch (IOException | IllegalArgumentException | JsonParseException ex) {
             return null;
+        }
+    }
+
+    private static byte @Nullable [] readBounded(ZipFile zip, ZipEntry entry, int maxBytes) throws IOException {
+        if (entry.getSize() > maxBytes) {
+            return null;
+        }
+        try (InputStream in = zip.getInputStream(entry);
+             java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
+            byte[] buf = new byte[BUFFER_SIZE];
+            int total = 0;
+            int read;
+            while ((read = in.read(buf)) != -1) {
+                total += read;
+                if (total > maxBytes) {
+                    return null;
+                }
+                out.write(buf, 0, read);
+            }
+            return out.toByteArray();
         }
     }
 

@@ -315,8 +315,10 @@ public final class MindustryModsIndexRepository {
     /// Parses a normalized `modType` from an object, accepting `modType`, `type`,
     /// or the legacy `"java": true` boolean flag.
     private static @Nullable String parseModType(JsonObject obj) {
-        @Nullable String explicit = MindustryModVersion.normalizeModType(
-                firstNonBlank(string(obj, "modType"), string(obj, "type")));
+        @Nullable String explicit = MindustryModVersion.normalizeModType(string(obj, "modType"));
+        if (explicit == null) {
+            explicit = MindustryModVersion.normalizeModType(string(obj, "type"));
+        }
         if (explicit != null) {
             return explicit;
         }

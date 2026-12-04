@@ -86,6 +86,7 @@ public final class MindustryNetplayPane extends BorderPane {
     private final VBox localServerBox = new VBox(2);
     private final Label localServerStatus = new Label();
     private final JFXButton localServerAdd = FXUtils.newRaisedButton(i18n("xenon.netplay.local.add"));
+    private final java.util.concurrent.atomic.AtomicInteger localServerRefreshSeq = new java.util.concurrent.atomic.AtomicInteger();
     private final JFXButton localServerRefresh = FXUtils.newRaisedButton(i18n("button.refresh"));
     private final VBox serverBox = new VBox(2);
     private final VBox peerBox = new VBox(2);
@@ -179,12 +180,15 @@ public final class MindustryNetplayPane extends BorderPane {
         setCenter(scroll);
 
         Runnable listener = () -> Platform.runLater(this::refreshMdtbbs);
+        javafx.beans.value.ChangeListener<String> versionListener = (obs, oldVal, newVal) -> refreshLocalServers();
         mdtbbs.setStateListener(listener);
         sceneProperty().addListener((obs, oldScene, newScene) -> {
             if (oldScene != null && newScene == null) {
                 mdtbbs.setStateListener(null);
+                Profiles.selectedVersionProperty().removeListener(versionListener);
             } else if (oldScene == null && newScene != null) {
                 mdtbbs.setStateListener(listener);
+                Profiles.selectedVersionProperty().addListener(versionListener);
                 refreshMdtbbs();
                 refreshLocalServers();
             }
@@ -889,6 +893,7 @@ public final class MindustryNetplayPane extends BorderPane {
 
     /// Reloads the selected instance's local `server_list.json`.
     private void refreshLocalServers() {
+        int seq = localServerRefreshSeq.incrementAndGet();
         Optional<MindustryVersion> selected = selectedVersion();
         if (selected.isEmpty()) {
             localServerBox.getChildren().clear();
@@ -905,10 +910,18 @@ public final class MindustryNetplayPane extends BorderPane {
             try {
                 LocalServerListStore store = localServerStore(version);
                 LocalServerListStore.LoadResult result = store.load();
-                Platform.runLater(() -> renderLocalServers(displayName, result));
+                Platform.runLater(() -> {
+                    if (localServerRefreshSeq.get() != seq) {
+                        return;
+                    }
+                    renderLocalServers(version, displayName, result);
+                });
             } catch (IOException e) {
                 LOG.warning("Failed to load local server_list.json", e);
                 Platform.runLater(() -> {
+                    if (localServerRefreshSeq.get() != seq) {
+                        return;
+                    }
                     localServerBox.getChildren().clear();
                     localServerStatus.setText(i18n("xenon.netplay.local.failed", e.getMessage()));
                 });
@@ -917,7 +930,9 @@ public final class MindustryNetplayPane extends BorderPane {
     }
 
     /// Renders the loaded local server entries for the active instance.
-    private void renderLocalServers(String instanceName, LocalServerListStore.LoadResult result) {
+    private void renderLocalServers(MindustryVersion version,
+                                    String instanceName,
+                                    LocalServerListStore.LoadResult result) {
         localServerBox.getChildren().clear();
         if (result.status() == LocalServerListStore.Status.CORRUPT) {
             localServerAdd.setDisable(true);
@@ -935,12 +950,14 @@ public final class MindustryNetplayPane extends BorderPane {
         }
         localServerStatus.setText(i18n("xenon.netplay.local.count", instanceName, entries.size()));
         for (int i = 0; i < entries.size(); i++) {
-            localServerBox.getChildren().add(localServerItem(entries.get(i), i));
+            localServerBox.getChildren().add(localServerItem(version, entries.get(i), i));
         }
     }
 
     /// Builds one row for a local private server entry.
-    private AdvancedListItem localServerItem(LocalServerListStore.ServerEntry entry, int index) {
+    private AdvancedListItem localServerItem(MindustryVersion version,
+                                             LocalServerListStore.ServerEntry entry,
+                                             int index) {
         AdvancedListItem item = new AdvancedListItem();
         item.setTitle(entry.displayName());
         item.setSubtitle(entry.formattedAddress());
@@ -949,10 +966,10 @@ public final class MindustryNetplayPane extends BorderPane {
         copy.setOnAction(e -> FXUtils.copyText(entry.formattedAddress()));
 
         JFXButton edit = FXUtils.newRaisedButton(i18n("xenon.netplay.local.edit"));
-        edit.setOnAction(e -> openLocalServerDialog(entry, index));
+        edit.setOnAction(e -> openLocalServerDialog(version, entry, index));
 
         JFXButton delete = FXUtils.newRaisedButton(i18n("xenon.netplay.local.delete"));
-        delete.setOnAction(e -> confirmDeleteLocalServer(entry, index));
+        delete.setOnAction(e -> confirmDeleteLocalServer(version, entry, index));
 
         JFXButton join = FXUtils.newRaisedButton(i18n("xenon.netplay.local.join"));
         join.setOnAction(e -> launchSelectedInstance(entry.formattedAddress()));
@@ -963,7 +980,7 @@ public final class MindustryNetplayPane extends BorderPane {
         return item;
     }
 
-    /// Opens the add/edit dialog for one local `server_list.json` entry.
+    /// Opens the add/edit dialog for the currently selected instance.
     private void openLocalServerDialog(@Nullable LocalServerListStore.ServerEntry existing, int index) {
         Optional<MindustryVersion> selected = selectedVersion();
         if (selected.isEmpty()) {
@@ -971,7 +988,13 @@ public final class MindustryNetplayPane extends BorderPane {
                     i18n("xenon.netplay.title"), MessageDialogPane.MessageType.WARNING);
             return;
         }
-        MindustryVersion version = selected.get();
+        openLocalServerDialog(selected.get(), existing, index);
+    }
+
+    /// Opens the add/edit dialog for one local `server_list.json` entry bound to `version`.
+    private void openLocalServerDialog(MindustryVersion version,
+                                       @Nullable LocalServerListStore.ServerEntry existing,
+                                       int index) {
 
         JFXDialogLayout layout = new JFXDialogLayout();
         layout.setHeading(new Label(i18n(existing == null
@@ -1048,12 +1071,9 @@ public final class MindustryNetplayPane extends BorderPane {
     }
 
     /// Asks for confirmation before removing a local server entry.
-    private void confirmDeleteLocalServer(LocalServerListStore.ServerEntry entry, int index) {
-        Optional<MindustryVersion> selected = selectedVersion();
-        if (selected.isEmpty()) {
-            return;
-        }
-        MindustryVersion version = selected.get();
+    private void confirmDeleteLocalServer(MindustryVersion version,
+                                          LocalServerListStore.ServerEntry entry,
+                                          int index) {
         Controllers.dialog(new MessageDialogPane.Builder(
                 i18n("xenon.netplay.local.delete.confirm", entry.displayName()),
                 i18n("xenon.netplay.local.title"),
@@ -1078,10 +1098,13 @@ public final class MindustryNetplayPane extends BorderPane {
         return id == null ? Optional.empty() : MindustryRoutes.get(id);
     }
 
-    /// Opens the local server store for `version`'s resolved data directory.
+    /// Opens the local server store for `version`'s effective launch data directory.
     private static LocalServerListStore localServerStore(MindustryVersion version) {
         XenonGameRepository repo = MindustryImportFlow.repositoryForVersion(version);
-        Path dataDir = version.resolveDataDir(repo.getVersionRoot(version));
+        Path versionRoot = repo.getVersionRoot(version);
+        Path baseDataDir = version.resolveDataDir(versionRoot);
+        Path dataDir = determination.xenon.mindustry.save.MindustryLaunchSaveService
+                .resolveLaunchDataDir(versionRoot, baseDataDir, version.getLaunchSaveFile());
         return LocalServerListStore.forDataDir(dataDir);
     }
 

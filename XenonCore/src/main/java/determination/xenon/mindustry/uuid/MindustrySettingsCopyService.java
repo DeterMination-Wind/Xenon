@@ -186,7 +186,12 @@ public final class MindustrySettingsCopyService {
     /// @return `true` when the key belongs to campaign progress state
     public static boolean isCampaignProgressKey(String key) {
         String lower = key.toLowerCase(Locale.ROOT);
-        if ("last-planet".equals(lower) || "last-sector".equals(lower)) {
+        if ("last-planet".equals(lower)
+                || "last-sector".equals(lower)
+                || "lastplanet".equals(lower)) {
+            return true;
+        }
+        if (lower.endsWith("-unlocked") || lower.endsWith("-seen")) {
             return true;
         }
         for (String prefix : CAMPAIGN_PREFIXES) {

@@ -184,15 +184,23 @@ public final class XenonModpackPacker {
             }
         }
 
-        Path serverList = dataDir.resolve(SanitizedSettings.SERVER_LIST_FILE_NAME);
-        if (Files.isRegularFile(serverList)) {
-            if (sanitize) {
-                manifest.removedFiles.add(SanitizedSettings.SERVER_LIST_FILE_NAME);
-                LOG.info("Excluding " + SanitizedSettings.SERVER_LIST_FILE_NAME
-                        + " from sanitized export");
-            } else {
-                entries.add(new PendingEntry(serverList,
-                        SanitizedSettings.SERVER_LIST_FILE_NAME, Files.size(serverList)));
+        if (Files.isDirectory(dataDir)) {
+            try (Stream<Path> rootFiles = Files.list(dataDir)) {
+                List<Path> personalFiles = rootFiles
+                        .filter(Files::isRegularFile)
+                        .filter(p -> p.getFileName() != null
+                                && SanitizedSettings.isPersonalFile(p.getFileName().toString()))
+                        .sorted()
+                        .toList();
+                for (Path personalFile : personalFiles) {
+                    String fileName = personalFile.getFileName().toString();
+                    if (sanitize) {
+                        manifest.removedFiles.add(fileName);
+                        LOG.info("Excluding " + fileName + " from sanitized export");
+                    } else {
+                        entries.add(new PendingEntry(personalFile, fileName, Files.size(personalFile)));
+                    }
+                }
             }
         }
 

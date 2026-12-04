@@ -191,7 +191,7 @@ public final class XenonGameRepository {
     /// @param file candidate local `.jar` or `.xenon` file
     /// @return matching installed instance details, or empty when unique
     /// @throws IOException when `file` cannot be read
-    public synchronized Optional<ImportFingerprint.DuplicateMatch> findDuplicateImport(Path file) throws IOException {
+    public Optional<ImportFingerprint.DuplicateMatch> findDuplicateImport(Path file) throws IOException {
         return ImportFingerprint.findDuplicate(this, file);
     }
 

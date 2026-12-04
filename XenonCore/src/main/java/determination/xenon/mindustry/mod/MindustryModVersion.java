@@ -131,7 +131,7 @@ public final class MindustryModVersion {
             return null;
         }
         return switch (normalized) {
-            case "java", "jar", "jvm", "dex" -> MOD_TYPE_JAVA;
+            case "java", "jar", "jvm", "dex", "kotlin", "kt" -> MOD_TYPE_JAVA;
             case "js", "javascript" -> MOD_TYPE_JS;
             case "json", "hjson" -> MOD_TYPE_JSON;
             default -> null;

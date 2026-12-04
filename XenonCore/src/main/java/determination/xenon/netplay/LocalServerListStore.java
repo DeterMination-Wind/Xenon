@@ -176,7 +176,7 @@ public final class LocalServerListStore {
     /// never overwritten.
     ///
     /// @param name display name (may be empty)
-    /// @param host server host name or IP (may include `:port` when `port <= 0`)
+    /// @param host server host name or IP (without port)
     /// @param port server port (`1..65535`)
     /// @return the newly appended entry
     /// @throws IOException when the existing file is corrupt or writing fails
@@ -270,6 +270,12 @@ public final class LocalServerListStore {
         if (trimmed.isEmpty()) {
             throw new IllegalArgumentException("Server address must not be blank");
         }
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (Character.isWhitespace(c) || Character.isISOControl(c)) {
+                throw new IllegalArgumentException("Server address contains invalid whitespace or control character: " + rawAddress);
+            }
+        }
         validatePort(defaultPort);
 
         if (trimmed.startsWith("[")) {
@@ -293,6 +299,9 @@ public final class LocalServerListStore {
 
         int firstColon = trimmed.indexOf(':');
         int lastColon = trimmed.lastIndexOf(':');
+        if (firstColon == 0 && firstColon == lastColon) {
+            throw new IllegalArgumentException("Invalid server address: " + rawAddress);
+        }
         if (firstColon > 0 && firstColon == lastColon) {
             String host = trimmed.substring(0, firstColon).trim();
             String portPart = trimmed.substring(firstColon + 1).trim();
@@ -409,21 +418,31 @@ public final class LocalServerListStore {
             }
             return;
         }
+        if (obj.has("address")) {
+            JsonElement addrElem = obj.get("address");
+            if (addrElem.isJsonArray()) {
+                JsonArray addresses = addrElem.getAsJsonArray();
+                if (addresses.isEmpty()) {
+                    addresses.add(formatted);
+                } else {
+                    addresses.set(0, new JsonPrimitive(formatted));
+                }
+                if (obj.has("port")) {
+                    obj.addProperty("port", port);
+                }
+                return;
+            }
+            if (addrElem.isJsonPrimitive()) {
+                obj.addProperty("address", formatted);
+                if (obj.has("port")) {
+                    obj.addProperty("port", port);
+                }
+                return;
+            }
+        }
         if (obj.has("host") && obj.get("host").isJsonPrimitive()) {
             obj.addProperty("host", host);
             obj.addProperty("port", port);
-            return;
-        }
-        if (obj.has("address") && obj.get("address").isJsonArray()) {
-            JsonArray addresses = obj.getAsJsonArray("address");
-            if (addresses.isEmpty()) {
-                addresses.add(formatted);
-            } else {
-                addresses.set(0, new JsonPrimitive(formatted));
-            }
-            if (obj.has("port")) {
-                obj.addProperty("port", port);
-            }
             return;
         }
         obj.addProperty("address", formatted);
@@ -500,8 +519,8 @@ public final class LocalServerListStore {
         if (parent != null) {
             Files.createDirectories(parent);
         }
-        Path temp = absolute.resolveSibling(absolute.getFileName() + ".tmp-"
-                + Long.toHexString(System.nanoTime()));
+        Path temp = Files.createTempFile(parent != null ? parent : Path.of("."),
+                absolute.getFileName() + ".", ".tmp");
         String payload = GSON.toJson(root) + "\n";
         try {
             Files.writeString(temp, payload, StandardCharsets.UTF_8);

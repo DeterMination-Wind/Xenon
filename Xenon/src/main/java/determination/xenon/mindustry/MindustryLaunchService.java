@@ -221,6 +221,7 @@ public final class MindustryLaunchService {
                 .gameArgs(LaunchOptions.tokenize(version.getGameArgs()));
         applyMemoryDefaults(builder, version, dataDir);
 
+        Map<String, Object> settingsUpdates = new java.util.LinkedHashMap<>();
         if (playerProfile != null
                 && playerProfile.uuid != null && !playerProfile.uuid.isBlank()
                 && playerProfile.nickname != null && !playerProfile.nickname.isBlank()) {
@@ -230,15 +231,19 @@ public final class MindustryLaunchService {
             // into settings.bin too — that's the source of truth the
             // engine reads on startup regardless of mods.
             MindustryPlayerLaunchHook.applyTo(builder, playerProfile);
-            MindustrySettingsBin.setPlayerProfile(dataDir,
-                    playerProfile.uuid, playerProfile.nickname);
+            settingsUpdates.put("uuid", playerProfile.uuid);
+            settingsUpdates.put("name", playerProfile.nickname);
+            settingsUpdates.put("name-forced", Boolean.TRUE);
         }
         if (directConnectAddress != null && !directConnectAddress.isBlank()) {
             String normalizedAddress = directConnectAddress.trim();
             builder.directConnectAddress(normalizedAddress);
             // Pre-fill Mindustry's last-connected server address so vanilla
             // clients show it immediately in the Join Game dialog.
-            MindustrySettingsBin.putValues(dataDir, Map.of("ip", normalizedAddress));
+            settingsUpdates.put("ip", normalizedAddress);
+        }
+        if (!settingsUpdates.isEmpty()) {
+            MindustrySettingsBin.putValues(dataDir, settingsUpdates);
         }
         return builder.build();
     }

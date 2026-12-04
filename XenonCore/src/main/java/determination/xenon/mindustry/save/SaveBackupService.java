@@ -492,12 +492,15 @@ public final class SaveBackupService {
 
     /// Plans a single-file `.msav` restore.
     private RestorePlan planSingleFileRestore(Path backup, Path target) throws IOException {
-        if (!Files.isRegularFile(backup)) {
-            throw new IOException("Backup file does not exist: " + backup);
+        if (!Files.isRegularFile(backup, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Backup file does not exist or is a symbolic link: " + backup);
+        }
+        if (Files.isDirectory(target)) {
+            throw new IOException("Cannot restore single backup file over a directory: " + target);
         }
         String rel = relativeDisplayPath(target);
         Instant backupTime = Files.getLastModifiedTime(backup).toInstant();
-        if (Files.isRegularFile(target)) {
+        if (Files.isRegularFile(target, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
             Instant currentTime = Files.getLastModifiedTime(target).toInstant();
             Duration delta = Duration.between(backupTime, currentTime);
             RestoreEntry entry = new RestoreEntry(rel, RestoreAction.OVERWRITE, backupTime, currentTime, delta);
@@ -509,6 +512,16 @@ public final class SaveBackupService {
 
     /// Plans a directory-level save tree restore.
     private RestorePlan planDirectoryRestore(Path backupDir, Path targetDir) throws IOException {
+        if (Files.exists(targetDir) && !Files.isDirectory(targetDir)) {
+            throw new IOException("Cannot restore backup directory over a regular file: " + targetDir);
+        }
+        if (backupDir.equals(targetDir)) {
+            throw new IOException("Backup directory and target directory must not be identical: " + backupDir);
+        }
+        boolean backupUnderSavesBackups = targetDir.equals(savesDir) && backupDir.startsWith(savesDir.resolve(BACKUPS_SUBDIR));
+        if (backupDir.startsWith(targetDir) && !backupUnderSavesBackups) {
+            throw new IOException("Backup directory must not reside inside target directory: " + backupDir);
+        }
         Map<String, Path> backupFiles = collectFiles(backupDir, false);
         Map<String, Path> targetFiles = Files.isDirectory(targetDir)
                 ? collectFiles(targetDir, targetDir.equals(savesDir))
@@ -598,9 +611,8 @@ public final class SaveBackupService {
     private MindustryTrashService.Entry snapshotBeforeRestore(
             RestorePlan plan,
             MindustryTrashService trashService) throws IOException {
-        Path stagingBase = Files.isDirectory(plan.target())
-                ? plan.target().getParent() != null ? plan.target().getParent() : savesDir
-                : plan.target().getParent() != null ? plan.target().getParent() : savesDir;
+        @Nullable Path targetParent = plan.target().getParent();
+        Path stagingBase = targetParent != null ? targetParent : savesDir;
         Files.createDirectories(stagingBase);
 
         String baseName = plan.target().getFileName() == null
@@ -616,9 +628,9 @@ public final class SaveBackupService {
         try {
             if (Files.isDirectory(plan.backup())) {
                 for (RestoreEntry entry : plan.overwrittenEntries()) {
-                    Path currentFile = plan.target().resolve(entry.relativePath());
-                    if (Files.isRegularFile(currentFile)) {
-                        Path dest = snapshotDir.resolve(entry.relativePath());
+                    Path currentFile = resolveWithin(plan.target(), entry.relativePath());
+                    if (Files.isRegularFile(currentFile, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                        Path dest = resolveWithin(snapshotDir, entry.relativePath());
                         @Nullable Path destParent = dest.getParent();
                         if (destParent != null) {
                             Files.createDirectories(destParent);
@@ -646,11 +658,11 @@ public final class SaveBackupService {
     private void restoreDirectory(RestorePlan plan) throws IOException {
         Files.createDirectories(plan.target());
         for (RestoreEntry entry : plan.entries()) {
-            Path dest = plan.target().resolve(entry.relativePath());
+            Path dest = resolveWithin(plan.target(), entry.relativePath());
             if (entry.action() == RestoreAction.DELETE) {
                 Files.deleteIfExists(dest);
             } else {
-                Path src = plan.backup().resolve(entry.relativePath());
+                Path src = resolveWithin(plan.backup(), entry.relativePath());
                 @Nullable Path destParent = dest.getParent();
                 if (destParent != null) {
                     Files.createDirectories(destParent);
@@ -662,11 +674,23 @@ public final class SaveBackupService {
         Logger.LOG.info("Restored save directory " + plan.backup() + " -> " + plan.target());
     }
 
-    /// Collects regular files under `root` keyed by forward-slash relative path.
+    private static Path resolveWithin(Path root, String relativePath) throws IOException {
+        Path normalizedRoot = root.toAbsolutePath().normalize();
+        Path resolved = normalizedRoot.resolve(relativePath).normalize();
+        if (!resolved.startsWith(normalizedRoot)) {
+            throw new IOException("Restore path escapes root directory: " + relativePath);
+        }
+        return resolved;
+    }
+
+    /// Collects regular non-symlink files under `root` keyed by forward-slash relative path.
     private static Map<String, Path> collectFiles(Path root, boolean skipBackupsDir) throws IOException {
         Map<String, Path> result = new TreeMap<>();
         try (Stream<Path> stream = Files.walk(root)) {
-            for (Path file : stream.filter(Files::isRegularFile).toList()) {
+            for (Path file : stream
+                    .filter(p -> !Files.isSymbolicLink(p)
+                            && Files.isRegularFile(p, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                    .toList()) {
                 Path relative = root.relativize(file);
                 if (skipBackupsDir && relative.getNameCount() > 0
                         && BACKUPS_SUBDIR.equals(relative.getName(0).toString())) {

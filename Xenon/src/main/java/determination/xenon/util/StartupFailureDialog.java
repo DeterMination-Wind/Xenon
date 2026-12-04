@@ -133,8 +133,14 @@ public final class StartupFailureDialog {
             logFile = LOG.getLogFile();
         } catch (Throwable ignored) {
         }
-        show(throwable, logFile, Metadata.XENON_CURRENT_DIRECTORY.resolve("logs"));
-        EntryPoint.exit(1);
+        @Nullable Path fallbackLogsDir = null;
+        try {
+            fallbackLogsDir = Metadata.XENON_CURRENT_DIRECTORY.resolve("logs");
+        } catch (Throwable ignored) {
+        }
+        if (show(throwable, logFile, fallbackLogsDir)) {
+            EntryPoint.exit(1);
+        }
     }
 
     /// Displays the startup failure diagnostic once per process.
@@ -142,13 +148,22 @@ public final class StartupFailureDialog {
     /// @param throwable       startup failure cause, possibly `null`
     /// @param logFile         active log file, possibly `null`
     /// @param fallbackLogsDir fallback logs directory, possibly `null`
-    public static void show(@Nullable Throwable throwable,
-                            @Nullable Path logFile,
-                            @Nullable Path fallbackLogsDir) {
+    /// @return `true` if this invocation claimed display ownership and finished
+    ///     showing the diagnostic, or `false` if another thread already claimed it
+    public static boolean show(@Nullable Throwable throwable,
+                               @Nullable Path logFile,
+                               @Nullable Path fallbackLogsDir) {
         if (!SHOWN.compareAndSet(false, true)) {
-            return;
+            if (throwable != null) {
+                try {
+                    LOG.error("Secondary JavaFX startup failure suppressed while dialog is active", throwable);
+                } catch (Throwable ignored) {
+                }
+            }
+            return false;
         }
         showInternal(throwable, logFile, fallbackLogsDir, GraphicsEnvironment.isHeadless());
+        return true;
     }
 
     /// Package-private entry point for unit testing without touching GUI windows.

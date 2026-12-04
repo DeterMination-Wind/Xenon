@@ -345,9 +345,9 @@ public final class MindustryImportFlow {
                         () -> {
                             if (profile != null) {
                                 selectVersion(profile, existing);
+                                Controllers.showToast(i18n("xenon.mindustry.import.duplicate.selected",
+                                        existing.getName()));
                             }
-                            Controllers.showToast(i18n("xenon.mindustry.import.duplicate.selected",
-                                    existing.getName()));
                         });
             });
         });

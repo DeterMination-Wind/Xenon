@@ -234,4 +234,14 @@ public final class LocalServerListStoreTest {
         assertThrows(IllegalArgumentException.class,
                 () -> LocalServerListStore.parseAddress("   ", 6567));
     }
+
+    @Test
+    void parseAddressRejectsEmptyHostAndWhitespace() {
+        assertThrows(IllegalArgumentException.class,
+                () -> LocalServerListStore.parseAddress(":6567", LocalServerListStore.DEFAULT_PORT));
+        assertThrows(IllegalArgumentException.class,
+                () -> LocalServerListStore.parseAddress("play example.com:6567", LocalServerListStore.DEFAULT_PORT));
+        assertThrows(IllegalArgumentException.class,
+                () -> LocalServerListStore.parseAddress("play.example.com\n:6567", LocalServerListStore.DEFAULT_PORT));
+    }
 }

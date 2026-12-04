@@ -406,7 +406,7 @@ public final class MindustrySchematicListPane extends BorderPane implements Page
                         Controllers.showToast(i18n("xenon.mindustry.schematic.edit.done"));
                         reload();
                     });
-                } catch (IOException ex) {
+                } catch (IOException | RuntimeException ex) {
                     LOG.warning("Failed to update schematic metadata for " + summary.file(), ex);
                     Platform.runLater(() -> showError(ex));
                 }

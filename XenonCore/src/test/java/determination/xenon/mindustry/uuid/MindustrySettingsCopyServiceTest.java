@@ -253,4 +253,13 @@ public final class MindustrySettingsCopyServiceTest {
                 sourceDir, targetDir, MindustrySettingsCopyService.CopyMode.FILL_MISSING));
         assertEquals("corrupt-data", Files.readString(corruptTarget));
     }
+
+    @Test
+    void excludesMindustryTechTreeUnlockedAndLastPlanetKeys() {
+        assertTrue(MindustrySettingsCopyService.isExcluded("block-duo-unlocked"));
+        assertTrue(MindustrySettingsCopyService.isExcluded("item-copper-unlocked"));
+        assertTrue(MindustrySettingsCopyService.isExcluded("unit-dagger-seen"));
+        assertTrue(MindustrySettingsCopyService.isExcluded("lastplanet"));
+        assertFalse(MindustrySettingsCopyService.isExcluded("sfxvol"));
+    }
 }
