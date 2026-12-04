@@ -3,368 +3,637 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Xenon Mod 排行榜 — Mindustry 模组推荐可视化</title>
+  <title>Xenon Mod 排行榜 — Mindustry 模组推荐</title>
+  <link rel="icon" type="image/png" sizes="64x64" href="data:image/png;base64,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" />
+  <link rel="shortcut icon" type="image/png" href="data:image/png;base64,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" />
+  <link rel="apple-touch-icon" href="data:image/png;base64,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" />
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <style>
     :root {
       color-scheme: dark;
+      /* Colors */
+      --color-deepest: #1c1c1e;
+      --color-mid: #2c2c2e;
+      --color-light-grey: #3a3a3c;
+      --color-system-blue: #0a84ff;
+      --color-system-green: #30d158;
+      --color-system-orange: #ff9f0a;
+      --color-system-red: #ff453a;
+
+      /* Surfaces & Borders */
+      --surface-deepest: #1c1c1e;
+      --surface-mid: #2c2c2e;
+      --surface-light-grey: #3a3a3c;
+      --surface-vibrancy: rgba(28, 28, 30, 0.8);
+      --border-subtle: rgba(255, 255, 255, 0.08);
+      --border-default: rgba(255, 255, 255, 0.10);
+      --border-strong: rgba(255, 255, 255, 0.12);
+      --text-primary: rgba(255, 255, 255, 0.92);
+      --text-secondary: rgba(255, 255, 255, 0.60);
+      --text-tertiary: rgba(255, 255, 255, 0.42);
+
+      /* Typography */
+      --font-serif: 'Georgia', 'New York', 'Times New Roman', serif;
+      --font-sans: 'SF Pro Text', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+      --font-mono: 'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+      /* Radii */
+      --radius-cards: 10px;
+      --radius-buttons: 6px;
+      --radius-inputs: 6px;
+      --radius-panels: 14px;
+      --radius-pills: 999px;
     }
-    body {
-      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
-      background: radial-gradient(circle at 15% 0%, rgba(14, 165, 233, 0.14), transparent 38%),
-                  radial-gradient(circle at 85% 10%, rgba(245, 158, 11, 0.10), transparent 36%),
-                  #090e1a;
-      color: #e2e8f0;
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background-color: var(--color-deepest);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.5;
       min-height: 100vh;
+      -webkit-font-smoothing: antialiased;
     }
-    .glass-card {
-      background: rgba(15, 23, 42, 0.78);
-      border: 1px solid rgba(148, 163, 184, 0.14);
-      backdrop-filter: blur(12px);
+
+    .font-serif-mac {
+      font-family: var(--font-serif);
     }
-    .glass-modal {
-      background: rgba(11, 18, 33, 0.96);
-      border: 1px solid rgba(56, 189, 248, 0.24);
-      box-shadow: 0 25px 60px -15px rgba(0, 0, 0, 0.75);
+
+    .font-mono-mac {
+      font-family: var(--font-mono);
     }
-    .row-hover {
-      transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease;
+
+    /* Color-only 200ms ease-out transitions */
+    .mac-transition {
+      transition: background-color 200ms ease-out, color 200ms ease-out, border-color 200ms ease-out;
     }
-    .row-hover:hover {
-      background-color: rgba(30, 41, 59, 0.85);
-      border-color: rgba(56, 189, 248, 0.35);
+
+    @media (prefers-reduced-motion: reduce) {
+      .mac-transition, * {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+      }
     }
-    .rank-gold {
-      background: linear-gradient(135deg, rgba(251, 191, 36, 0.24), rgba(217, 119, 6, 0.18));
-      border: 1px solid rgba(251, 191, 36, 0.55);
-      color: #fcd34d;
+
+    /* Vibrancy Toolbar */
+    .vibrancy-toolbar {
+      height: 52px;
+      background-color: var(--color-light-grey);
+      border-bottom: 1px solid var(--border-default);
     }
-    .rank-silver {
-      background: linear-gradient(135deg, rgba(226, 232, 240, 0.22), rgba(148, 163, 184, 0.16));
-      border: 1px solid rgba(203, 213, 225, 0.5);
-      color: #f1f5f9;
+
+    /* Vibrancy Sidebar */
+    .vibrancy-sidebar {
+      width: 240px;
+      background-color: var(--surface-vibrancy);
+      backdrop-filter: blur(40px);
+      -webkit-backdrop-filter: blur(40px);
+      border-right: 1px solid var(--border-default);
+      padding: 12px;
     }
-    .rank-bronze {
-      background: linear-gradient(135deg, rgba(251, 146, 60, 0.22), rgba(194, 65, 12, 0.18));
-      border: 1px solid rgba(251, 146, 60, 0.5);
-      color: #fdba74;
+
+    .sidebar-item {
+      min-height: 36px;
+      padding: 0 12px;
+      border-radius: var(--radius-buttons);
+      color: var(--text-primary);
+      font-size: 13px;
+      font-weight: 400;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: none;
+      cursor: pointer;
     }
-    .custom-scroll::-webkit-scrollbar {
+    .sidebar-item:hover {
+      background-color: rgba(255, 255, 255, 0.08);
+    }
+    .sidebar-item.is-selected {
+      background-color: rgba(10, 132, 255, 0.18);
+      color: #ffffff;
+      font-weight: 500;
+    }
+
+    /* System Button */
+    .sys-btn-primary {
+      background-color: var(--color-system-blue);
+      color: #ffffff;
+      border: none;
+      border-radius: var(--radius-buttons);
+      font-size: 13px;
+      font-weight: 500;
+      padding: 6px 14px;
+      cursor: pointer;
+    }
+    .sys-btn-primary:hover:not(:disabled) {
+      background-color: #2190ff;
+    }
+    .sys-btn-primary:active:not(:disabled) {
+      background-color: #0070e0;
+    }
+    .sys-btn-primary:disabled {
+      background-color: rgba(255, 255, 255, 0.12);
+      color: rgba(255, 255, 255, 0.40);
+      cursor: not-allowed;
+    }
+
+    .sys-btn-secondary {
+      background-color: rgba(255, 255, 255, 0.08);
+      color: var(--text-primary);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-buttons);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 5px 10px;
+      cursor: pointer;
+    }
+    .sys-btn-secondary:hover:not(:disabled) {
+      background-color: rgba(255, 255, 255, 0.14);
+    }
+    .sys-btn-secondary:disabled {
+      background-color: rgba(255, 255, 255, 0.05);
+      color: rgba(255, 255, 255, 0.35);
+      cursor: not-allowed;
+    }
+
+    /* Segmented Control */
+    .segmented-track {
+      display: inline-flex;
+      align-items: center;
+      height: 28px;
+      padding: 2px;
+      border-radius: 8px;
+      background-color: rgba(255, 255, 255, 0.06);
+      border: 1px solid var(--border-subtle);
+    }
+    .segmented-item {
+      height: 22px;
+      padding: 0 10px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 500;
+      letter-spacing: 0.02em;
+      color: var(--text-secondary);
+      background: transparent;
+      border: none;
+      cursor: pointer;
+    }
+    .segmented-item:hover {
+      color: var(--text-primary);
+    }
+    .segmented-item.is-active {
+      background-color: var(--color-light-grey);
+      color: #ffffff;
+      box-shadow: 0 1px 0 rgba(255, 255, 255, 0.06) inset;
+    }
+
+    /* Inputs */
+    .mac-input {
+      background-color: var(--color-deepest);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-inputs);
+      color: var(--text-primary);
+      font-size: 13px;
+      height: 30px;
+    }
+    .mac-input:focus {
+      outline: none;
+      border-color: var(--color-system-blue);
+    }
+
+    /* Surface Cards */
+    .mac-card {
+      background-color: var(--color-deepest);
+      border: 1px solid var(--border-default);
+      border-radius: var(--radius-cards);
+      padding: 16px;
+    }
+
+    /* List Rows */
+    .mac-list-row {
+      min-height: 44px;
+      padding: 8px 12px;
+      border-radius: 6px;
+      background-color: transparent;
+      cursor: pointer;
+    }
+    .mac-list-row:hover {
+      background-color: rgba(255, 255, 255, 0.06);
+    }
+    .mac-list-row.is-selected {
+      background-color: rgba(10, 132, 255, 0.18);
+    }
+    .mac-list-row:focus-visible {
+      outline: 1px solid var(--color-system-blue);
+      outline-offset: -1px;
+    }
+
+    .mac-divider {
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    /* Floating Panel / Modal */
+    .mac-panel {
+      background-color: var(--color-mid);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-panels);
+      box-shadow: 0 1px 0 rgba(255, 255, 255, 0.08) inset, 0 20px 48px rgba(0, 0, 0, 0.5);
+    }
+
+    .mac-popover {
+      background-color: var(--color-light-grey);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-cards);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+    }
+
+    /* Scrollbars */
+    .mac-scroll::-webkit-scrollbar {
       width: 6px;
       height: 6px;
     }
-    .custom-scroll::-webkit-scrollbar-track {
-      background: rgba(15, 23, 42, 0.4);
+    .mac-scroll::-webkit-scrollbar-track {
+      background: transparent;
     }
-    .custom-scroll::-webkit-scrollbar-thumb {
-      background: rgba(100, 116, 139, 0.45);
-      border-radius: 9999px;
+    .mac-scroll::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.14);
+      border-radius: 999px;
+    }
+
+    /* Desktop App Shell */
+    .app-shell {
+      max-width: 1280px;
+      margin: 0 auto;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      background-color: var(--color-deepest);
+      border-left: 1px solid var(--border-subtle);
+      border-right: 1px solid var(--border-subtle);
+    }
+
+    @media (min-width: 1024px) {
+      .app-workspace {
+        height: calc(100vh - 52px);
+        overflow: hidden;
+      }
+      .app-sidebar-desktop {
+        height: 100%;
+        overflow-y: auto;
+      }
+      .app-main-desktop {
+        height: 100%;
+        overflow-y: auto;
+      }
     }
   </style>
 </head>
-<body class="antialiased selection:bg-sky-500/30 selection:text-sky-200">
+<body>
 
-  <!-- Top Navigation / Hero -->
-  <header class="sticky top-0 z-30 border-b border-slate-800/80 bg-slate-950/85 backdrop-blur-md">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3">
-      <div class="flex items-center gap-3 min-w-0">
-        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-sky-400 to-amber-400 p-[1px] shrink-0">
-          <div class="w-full h-full rounded-[11px] bg-slate-950 flex items-center justify-center">
-            <i data-lucide="radar" class="w-5 h-5 text-sky-400"></i>
-          </div>
+  <div class="app-shell">
+    <!-- Vibrancy Toolbar (52px, #3a3a3c, centered Georgia 13px title) -->
+    <header class="vibrancy-toolbar sticky top-0 z-30 px-4 flex items-center justify-between gap-3 shrink-0">
+      <!-- Left: macOS Traffic Lights + Mobile Sidebar Toggle -->
+      <div class="flex items-center gap-3 min-w-[96px]">
+        <div class="flex items-center gap-2" aria-hidden="true">
+          <span class="w-3 h-3 rounded-full inline-block" style="background-color:#ff453a;"></span>
+          <span class="w-3 h-3 rounded-full inline-block" style="background-color:#ff9f0a;"></span>
+          <span class="w-3 h-3 rounded-full inline-block" style="background-color:#30d158;"></span>
         </div>
-        <div class="min-w-0">
-          <div class="flex items-center gap-2 flex-wrap">
-            <h1 class="text-base sm:text-lg font-bold tracking-tight text-white truncate">Xenon Mod 排行榜</h1>
-            <span id="gameVersionBadge" class="text-[11px] font-medium px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30">Mindustry v160.8</span>
-          </div>
-          <p id="subtitleText" class="text-xs text-slate-400 truncate">Xenon recommendation · maintenance-first</p>
+        <button id="mobileSidebarBtn" type="button" aria-label="切换侧边栏" class="lg:hidden sys-btn-secondary mac-transition inline-flex items-center gap-1 px-2 py-1">
+          <i data-lucide="panel-left" class="w-3.5 h-3.5"></i>
+          <span>筛选</span>
+        </button>
+      </div>
+
+      <!-- Center: Serif 13px Title -->
+      <div class="min-w-0 text-center flex-1">
+        <div class="font-serif-mac text-[13px] font-normal tracking-tight text-white/95 truncate">
+          <img src="data:image/png;base64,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" alt="Xenon" class="inline-block w-4 h-4 mr-1.5 -mt-0.5 rounded-[3px] align-middle" />Xenon Mod 排行榜 <span class="text-white/40 mx-1">·</span> <span id="gameVersionBadge" class="font-mono-mac text-[12px] text-white/65">v160.8</span>
         </div>
       </div>
 
-      <div class="flex items-center gap-2 flex-wrap">
-        <span id="dataSourceStatus" class="inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-lg bg-slate-800/80 border border-slate-700/80 text-slate-300">
-          <span id="statusDot" class="w-2 h-2 rounded-full bg-amber-400"></span>
-          <span id="statusLabel">快照数据</span>
+      <!-- Right: Status + Refresh System Button + Source Link -->
+      <div class="flex items-center justify-end gap-2 shrink-0">
+        <span id="dataSourceStatus" class="hidden sm:inline-flex items-center gap-1.5 text-[11px] font-medium px-2 py-1 rounded-[6px]" style="background-color:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.08); color:rgba(255,255,255,0.72);">
+          <span id="statusDot" class="w-2 h-2 rounded-full" style="background-color:#ff9f0a;"></span>
+          <span id="statusLabel">内置快照</span>
         </span>
-        <button id="refreshBtn" type="button" class="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 transition cursor-pointer">
+        <button id="refreshBtn" type="button" class="sys-btn-primary mac-transition inline-flex items-center gap-1.5">
           <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
-          <span>刷新实时数据</span>
+          <span class="hidden sm:inline">刷新数据</span>
         </button>
-        <a href="https://github.com/DeterMination-Wind/Xenon/blob/main/remote/mod-ranking.json" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700/80 text-slate-200 border border-slate-700 transition">
+        <a href="https://github.com/DeterMination-Wind/Xenon/blob/main/remote/mod-ranking.json" target="_blank" rel="noopener noreferrer" title="查看数据源 JSON" class="sys-btn-secondary mac-transition inline-flex items-center gap-1">
           <i data-lucide="github" class="w-3.5 h-3.5"></i>
-          <span class="hidden sm:inline">数据源 JSON</span>
+          <span class="hidden md:inline">JSON</span>
         </a>
       </div>
-    </div>
-  </header>
+    </header>
 
-  <main class="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-5">
+    <!-- Workspace: Fixed 240px Vibrancy Sidebar + Scrollable Mid-Grey Content -->
+    <div class="app-workspace flex flex-1 relative">
 
-    <!-- KPI Summary Strip -->
-    <section class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-      <div class="glass-card rounded-2xl p-4">
-        <div class="flex items-center justify-between text-xs text-slate-400 mb-1.5">
-          <span>正式上榜 / 总收录</span>
-          <i data-lucide="trophy" class="w-4 h-4 text-amber-400"></i>
-        </div>
-        <div class="flex items-baseline gap-2">
-          <span id="kpiRanked" class="text-2xl font-bold text-white tabular-nums">--</span>
-          <span id="kpiTotal" class="text-xs text-slate-400 tabular-nums">/ --</span>
-        </div>
-        <p id="kpiUpdated" class="text-[11px] text-slate-500 mt-1 truncate">更新于 --</p>
-      </div>
+      <!-- Mobile Sidebar Backdrop -->
+      <div id="sidebarBackdrop" class="hidden fixed inset-0 z-30 bg-black/50 lg:hidden"></div>
 
-      <div class="glass-card rounded-2xl p-4">
-        <div class="flex items-center justify-between text-xs text-slate-400 mb-1.5">
-          <span>榜首综合分</span>
-          <i data-lucide="crown" class="w-4 h-4 text-sky-400"></i>
-        </div>
-        <div class="flex items-baseline gap-2">
-          <span id="kpiTopScore" class="text-2xl font-bold text-sky-300 tabular-nums">--</span>
-          <span class="text-xs text-slate-400">/ 100</span>
-        </div>
-        <p id="kpiTopRepo" class="text-[11px] text-slate-400 mt-1 truncate">--</p>
-      </div>
-
-      <div class="glass-card rounded-2xl p-4">
-        <div class="flex items-center justify-between text-xs text-slate-400 mb-1.5">
-          <span>最新兼容模组</span>
-          <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-400"></i>
-        </div>
-        <div class="flex items-baseline gap-2">
-          <span id="kpiCompatible" class="text-2xl font-bold text-emerald-300 tabular-nums">--</span>
-          <span id="kpiCompatiblePct" class="text-xs text-slate-400 tabular-nums">--%</span>
-        </div>
-        <p class="text-[11px] text-slate-500 mt-1">含 latest-compatible 标签</p>
-      </div>
-
-      <div class="glass-card rounded-2xl p-4">
-        <div class="flex items-center justify-between text-xs text-slate-400 mb-1.5">
-          <span>四维评分权重</span>
-          <button id="toggleMethodBtn" type="button" class="text-[11px] text-sky-400 hover:text-sky-300 underline underline-offset-2 cursor-pointer">评分规则</button>
-        </div>
-        <div id="kpiWeights" class="grid grid-cols-2 gap-x-2 gap-y-1 text-xs mt-1">
-          <span class="text-sky-300">热度 35%</span>
-          <span class="text-amber-300">活跃 35%</span>
-          <span class="text-emerald-300">时效 20%</span>
-          <span class="text-violet-300">兼容 10%</span>
-        </div>
-      </div>
-    </section>
-
-    <!-- Collapsible Methodology Panel -->
-    <section id="methodologyPanel" class="hidden glass-card rounded-2xl p-4 sm:p-5 border-sky-500/25">
-      <div class="flex items-center justify-between gap-2 mb-3">
-        <div class="flex items-center gap-2">
-          <i data-lucide="sliders-horizontal" class="w-4 h-4 text-sky-400"></i>
-          <h2 class="text-sm font-semibold text-white">Xenon 评分算法与上榜门槛</h2>
-        </div>
-        <button id="closeMethodBtn" type="button" class="text-slate-400 hover:text-white p-1 rounded-lg cursor-pointer" aria-label="关闭评分规则">
-          <i data-lucide="x" class="w-4 h-4"></i>
-        </button>
-      </div>
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-        <div class="rounded-xl bg-slate-900/70 border border-slate-800 p-3.5 space-y-1.5">
-          <div class="font-medium text-slate-200">综合得分公式</div>
-          <p class="text-slate-400 leading-relaxed">总分 = 热度×<span id="mWeightPop">35%</span> + 活跃度×<span id="mWeightAct">35%</span> + 新鲜度×<span id="mWeightFresh">20%</span> + 兼容性×<span id="mWeightCompat">10%</span>。点击任意模组即可查看四维雷达图与各项实际加成。</p>
-        </div>
-        <div class="rounded-xl bg-slate-900/70 border border-slate-800 p-3.5 space-y-1.5">
-          <div class="font-medium text-slate-200">正式上榜资格 (Eligibility)</div>
-          <ul class="text-slate-400 space-y-1">
-            <li>• 最低 Stars：<span id="mMinStars" class="text-slate-200 font-medium">10</span></li>
-            <li>• 最低下载量：<span id="mMinDownloads" class="text-slate-200 font-medium">1,000</span></li>
-            <li>• 最近发布距今不超过：<span id="mMaxDays" class="text-slate-200 font-medium">365</span> 天</li>
-          </ul>
-        </div>
-        <div class="rounded-xl bg-slate-900/70 border border-slate-800 p-3.5 space-y-1.5">
-          <div class="font-medium text-slate-200">活跃度构成 (Activity)</div>
-          <ul class="text-slate-400 space-y-1">
-            <li>• 发布频率占比：<span id="mRelWeight" class="text-slate-200 font-medium">60%</span>（月上限 <span id="mRelCap">20</span> 次）</li>
-            <li>• 提交活跃占比：<span id="mComWeight" class="text-slate-200 font-medium">40%</span>（统计窗口 <span id="mComWeeks">13</span> 周）</li>
-            <li>• 基准游戏版本：<span id="mGameVer" class="text-sky-300 font-medium">160.8</span></li>
-          </ul>
-        </div>
-      </div>
-    </section>
-
-    <!-- Controls Toolbar -->
-    <section class="glass-card rounded-2xl p-4 space-y-3.5">
-      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <!-- Scope Tabs -->
-        <div id="scopeTabs" class="inline-flex rounded-xl bg-slate-900/90 p-1 border border-slate-800 self-start">
-          <button type="button" data-scope="ranked" class="scope-btn px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer">正式榜单 (<span id="countRanked">0</span>)</button>
-          <button type="button" data-scope="all" class="scope-btn px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer">全部模组 (<span id="countAll">0</span>)</button>
-          <button type="button" data-scope="unranked" class="scope-btn px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer">未入榜 (<span id="countUnranked">0</span>)</button>
+      <!-- Vibrancy Sidebar (240px) -->
+      <aside id="appSidebar" class="vibrancy-sidebar app-sidebar-desktop mac-scroll hidden lg:flex flex-col gap-5 shrink-0 fixed lg:static top-[52px] bottom-0 left-0 z-40">
+        <!-- Scope Navigation -->
+        <div>
+          <div class="px-3 mb-1.5 text-[11px] font-medium uppercase tracking-[0.02em]" style="color:rgba(255,255,255,0.42);">榜单视图</div>
+          <nav id="sidebarScopeList" class="space-y-0.5">
+            <button type="button" data-scope="ranked" class="sidebar-scope-btn sidebar-item mac-transition is-selected">
+              <span class="inline-flex items-center gap-2"><i data-lucide="trophy" class="w-4 h-4 text-[#0a84ff]"></i><span>正式榜单</span></span>
+              <span id="sideCountRanked" class="font-mono-mac text-[12px] text-white/50 tabular-nums">0</span>
+            </button>
+            <button type="button" data-scope="all" class="sidebar-scope-btn sidebar-item mac-transition">
+              <span class="inline-flex items-center gap-2"><i data-lucide="layers" class="w-4 h-4 text-white/60"></i><span>全部模组</span></span>
+              <span id="sideCountAll" class="font-mono-mac text-[12px] text-white/50 tabular-nums">0</span>
+            </button>
+            <button type="button" data-scope="unranked" class="sidebar-scope-btn sidebar-item mac-transition">
+              <span class="inline-flex items-center gap-2"><i data-lucide="clock" class="w-4 h-4 text-white/60"></i><span>未入榜候选</span></span>
+              <span id="sideCountUnranked" class="font-mono-mac text-[12px] text-white/50 tabular-nums">0</span>
+            </button>
+          </nav>
         </div>
 
-        <!-- Search & Sort -->
-        <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-1 lg:max-w-xl lg:justify-end">
-          <div class="relative flex-1">
-            <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"></i>
-            <input id="searchInput" type="text" placeholder="搜索仓库名或作者，例如 aquarion / determination-wind..." class="w-full pl-9 pr-8 py-2 rounded-xl bg-slate-900/90 border border-slate-700/80 focus:border-sky-400 focus:outline-none text-xs sm:text-sm text-slate-100 placeholder:text-slate-500" />
-            <button id="clearSearchBtn" type="button" class="hidden absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer" aria-label="清除搜索">
+        <div style="border-top:1px solid rgba(255,255,255,0.08);"></div>
+
+        <!-- Tag / Badge Filters -->
+        <div>
+          <div class="px-3 mb-1.5 text-[11px] font-medium uppercase tracking-[0.02em]" style="color:rgba(255,255,255,0.42);">标签筛选 (Badges)</div>
+          <div id="badgeFilters" class="space-y-0.5"></div>
+        </div>
+
+        <div style="border-top:1px solid rgba(255,255,255,0.08);"></div>
+
+        <!-- Compact Weights & Methodology Trigger -->
+        <div class="px-3 space-y-2.5">
+          <div class="flex items-center justify-between">
+            <span class="text-[11px] font-medium uppercase tracking-[0.02em]" style="color:rgba(255,255,255,0.42);">评分权重</span>
+            <button id="toggleMethodBtn" type="button" class="text-[11px] font-medium text-[#0a84ff] hover:underline cursor-pointer">详细规则</button>
+          </div>
+          <div id="kpiWeights" class="space-y-1.5 text-[12px] text-white/75 font-mono-mac">
+            <div class="flex items-center justify-between"><span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-[#0a84ff]"></span>热度</span><span>35%</span></div>
+            <div class="flex items-center justify-between"><span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-[#ff9f0a]"></span>活跃度</span><span>35%</span></div>
+            <div class="flex items-center justify-between"><span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-[#30d158]"></span>新鲜度</span><span>20%</span></div>
+            <div class="flex items-center justify-between"><span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-white/55"></span>兼容性</span><span>10%</span></div>
+          </div>
+          <p id="kpiUpdated" class="text-[11px] font-mono-mac text-white/40 pt-1">生成于 --</p>
+        </div>
+      </aside>
+
+      <!-- Main Content Area (#2c2c2e Mid Grey) -->
+      <main class="app-main-desktop mac-scroll flex-1 min-w-0 p-4 sm:p-6 space-y-6" style="background-color:var(--color-mid);">
+
+        <!-- Page Heading (Georgia Serif) & KPI Strip -->
+        <section class="space-y-4">
+          <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+            <div>
+              <h1 class="font-serif-mac text-[28px] sm:text-[32px] font-normal leading-[1.25] text-white/95">Xenon Mod 排行榜</h1>
+              <p id="subtitleText" class="text-[13px] text-white/60 mt-0.5">Xenon recommendation · maintenance-first</p>
+            </div>
+            <div id="resultSummary" class="text-[12px] text-white/55 font-mono-mac">共 0 个模组</div>
+          </div>
+
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div class="mac-card">
+              <div class="text-[11px] font-medium uppercase tracking-[0.02em] text-white/50">正式上榜 / 总收录</div>
+              <div class="mt-1.5 flex items-baseline gap-1.5">
+                <span id="kpiRanked" class="font-mono-mac text-[22px] font-medium text-white tabular-nums">--</span>
+                <span id="kpiTotal" class="font-mono-mac text-[12px] text-white/45 tabular-nums">/ --</span>
+              </div>
+            </div>
+
+            <div class="mac-card">
+              <div class="text-[11px] font-medium uppercase tracking-[0.02em] text-white/50">榜首综合分</div>
+              <div class="mt-1.5 flex items-baseline gap-1.5">
+                <span id="kpiTopScore" class="font-mono-mac text-[22px] font-medium text-[#0a84ff] tabular-nums">--</span>
+                <span class="font-mono-mac text-[11px] text-white/45">/ 100</span>
+              </div>
+              <div id="kpiTopRepo" class="mt-0.5 font-mono-mac text-[11px] text-white/50 truncate">--</div>
+            </div>
+
+            <div class="mac-card">
+              <div class="text-[11px] font-medium uppercase tracking-[0.02em] text-white/50">最新兼容模组</div>
+              <div class="mt-1.5 flex items-baseline gap-1.5">
+                <span id="kpiCompatible" class="font-mono-mac text-[22px] font-medium text-[#30d158] tabular-nums">--</span>
+                <span id="kpiCompatiblePct" class="font-mono-mac text-[12px] text-white/45 tabular-nums">--%</span>
+              </div>
+            </div>
+
+            <div class="mac-card">
+              <div class="text-[11px] font-medium uppercase tracking-[0.02em] text-white/50">基准版本与轴向</div>
+              <div class="mt-1.5 flex items-baseline gap-1.5">
+                <span id="kpiGameVer" class="font-mono-mac text-[22px] font-medium text-white tabular-nums">160.8</span>
+                <span class="text-[11px] text-white/45">维护优先</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Collapsible Methodology Panel -->
+        <section id="methodologyPanel" class="hidden mac-card space-y-3">
+          <div class="flex items-center justify-between pb-2.5 mac-divider">
+            <h2 class="font-serif-mac text-[18px] font-normal text-white/95">Xenon 评分算法与上榜资格</h2>
+            <button id="closeMethodBtn" type="button" aria-label="关闭评分规则" class="sys-btn-secondary mac-transition px-2 py-1">
               <i data-lucide="x" class="w-3.5 h-3.5"></i>
             </button>
           </div>
-
-          <select id="sortSelect" aria-label="排序方式" class="px-3 py-2 rounded-xl bg-slate-900/90 border border-slate-700/80 focus:border-sky-400 focus:outline-none text-xs sm:text-sm text-slate-200 cursor-pointer">
-            <option value="rank">按推荐排名</option>
-            <option value="score">按综合得分</option>
-            <option value="downloads">按下载量</option>
-            <option value="stars">按 Stars 数</option>
-            <option value="popularRank">按热度排名</option>
-            <option value="activity">按活跃度</option>
-            <option value="freshness">按新鲜度</option>
-          </select>
-        </div>
-      </div>
-
-      <!-- Badge Filter Pills + Legend -->
-      <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-800/80">
-        <div id="badgeFilters" class="flex flex-wrap items-center gap-1.5"></div>
-        <div class="flex items-center gap-3 text-[11px] text-slate-400">
-          <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-sm bg-sky-400"></span>热度</span>
-          <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-sm bg-amber-400"></span>活跃</span>
-          <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-sm bg-emerald-400"></span>时效</span>
-          <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-sm bg-violet-400"></span>兼容</span>
-        </div>
-      </div>
-    </section>
-
-    <!-- Leaderboard Table / Cards -->
-    <section class="glass-card rounded-2xl overflow-hidden">
-      <div class="px-4 py-3 border-b border-slate-800/80 flex items-center justify-between gap-2 text-xs text-slate-400">
-        <span id="resultSummary">共 0 个模组 · 点击任意模组查看雷达图与详细加成</span>
-        <span id="pageSummary" class="tabular-nums">第 1 / 1 页</span>
-      </div>
-
-      <!-- Desktop Header -->
-      <div class="hidden md:grid grid-cols-12 gap-3 px-4 py-2.5 bg-slate-900/60 border-b border-slate-800/80 text-[11px] font-medium uppercase tracking-wider text-slate-400">
-        <div class="col-span-1">排名</div>
-        <div class="col-span-4">模组 / 仓库</div>
-        <div class="col-span-2">综合分 &amp; 加成构成</div>
-        <div class="col-span-2 text-right">下载 / Stars</div>
-        <div class="col-span-3">标签</div>
-      </div>
-
-      <!-- Rows Container -->
-      <div id="modList" class="divide-y divide-slate-800/70"></div>
-
-      <!-- Empty State -->
-      <div id="emptyState" class="hidden py-14 text-center space-y-2">
-        <i data-lucide="search-x" class="w-8 h-8 text-slate-500 mx-auto"></i>
-        <p class="text-sm text-slate-300">没有匹配当前筛选条件的模组</p>
-        <button id="resetFiltersBtn" type="button" class="text-xs px-3 py-1.5 rounded-lg bg-sky-500/15 text-sky-300 border border-sky-500/30 hover:bg-sky-500/25 cursor-pointer">重置筛选条件</button>
-      </div>
-
-      <!-- Pagination Footer -->
-      <div id="paginationBar" class="px-4 py-3 border-t border-slate-800/80 bg-slate-900/40 flex items-center justify-between gap-3">
-        <button id="prevPageBtn" type="button" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-slate-200 border border-slate-700 transition cursor-pointer">
-          <i data-lucide="chevron-left" class="w-3.5 h-3.5"></i>
-          <span>上一页</span>
-        </button>
-        <div id="pageNumbers" class="flex items-center gap-1 flex-wrap justify-center"></div>
-        <button id="nextPageBtn" type="button" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-slate-200 border border-slate-700 transition cursor-pointer">
-          <span>下一页</span>
-          <i data-lucide="chevron-right" class="w-3.5 h-3.5"></i>
-        </button>
-      </div>
-    </section>
-
-  </main>
-
-  <!-- Mod Detail Modal -->
-  <div id="modModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-950/75 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="modalModName">
-    <div id="modalDialog" class="glass-modal w-full max-w-4xl max-h-[92vh] rounded-2xl flex flex-col overflow-hidden">
-
-      <!-- Modal Header -->
-      <div class="px-5 py-4 border-b border-slate-800 flex items-start justify-between gap-3 bg-slate-900/70">
-        <div class="min-w-0 space-y-1">
-          <div class="flex items-center gap-2 flex-wrap">
-            <span id="modalRankBadge" class="px-2.5 py-0.5 rounded-lg text-xs font-bold tabular-nums">#1</span>
-            <h2 id="modalModName" class="text-lg sm:text-xl font-bold text-white truncate">--</h2>
-            <span id="modalPopRank" class="text-xs px-2 py-0.5 rounded-md bg-slate-800 text-slate-300 border border-slate-700 tabular-nums">热度 #--</span>
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4 text-[13px]">
+            <div class="space-y-1">
+              <div class="text-[11px] font-medium uppercase tracking-[0.02em] text-white/50">加权总分公式</div>
+              <p class="text-white/75 leading-relaxed">
+                总分 = 热度×<span id="mWeightPop" class="font-mono-mac text-white">35%</span> + 活跃度×<span id="mWeightAct" class="font-mono-mac text-white">35%</span> + 新鲜度×<span id="mWeightFresh" class="font-mono-mac text-white">20%</span> + 兼容性×<span id="mWeightCompat" class="font-mono-mac text-white">10%</span>。
+              </p>
+            </div>
+            <div class="space-y-1">
+              <div class="text-[11px] font-medium uppercase tracking-[0.02em] text-white/50">上榜资格 (Eligibility)</div>
+              <ul class="text-white/75 space-y-0.5 font-mono-mac text-[12px]">
+                <li>Stars ≥ <span id="mMinStars" class="text-white">10</span></li>
+                <li>Downloads ≥ <span id="mMinDownloads" class="text-white">1,000</span></li>
+                <li>距最近发布 ≤ <span id="mMaxDays" class="text-white">365</span> 天</li>
+              </ul>
+            </div>
+            <div class="space-y-1">
+              <div class="text-[11px] font-medium uppercase tracking-[0.02em] text-white/50">活跃度构成 (Activity)</div>
+              <ul class="text-white/75 space-y-0.5 font-mono-mac text-[12px]">
+                <li>发布频率：<span id="mRelWeight" class="text-white">60%</span> (上限 <span id="mRelCap">20</span>/月)</li>
+                <li>提交活跃：<span id="mComWeight" class="text-white">40%</span> (窗口 <span id="mComWeeks">13</span> 周)</li>
+                <li>游戏版本：<span id="mGameVer" class="text-[#0a84ff]">160.8</span></li>
+              </ul>
+            </div>
           </div>
-          <div class="flex items-center gap-2 flex-wrap text-xs text-slate-400">
-            <a id="modalRepoLink" href="https://github.com/" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 text-sky-400 hover:text-sky-300 font-mono break-all">
-              <i data-lucide="github" class="w-3.5 h-3.5 shrink-0"></i>
-              <span id="modalRepoText">owner/repo</span>
-              <i data-lucide="external-link" class="w-3 h-3 shrink-0"></i>
-            </a>
-            <button id="copyRepoBtn" type="button" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition cursor-pointer">
-              <i data-lucide="copy" class="w-3 h-3"></i>
-              <span>复制仓库</span>
+        </section>
+
+        <!-- Control Bar: Segmented Control + Search + Sort -->
+        <section class="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div id="scopeTabs" class="segmented-track self-start">
+            <button type="button" data-scope="ranked" class="scope-btn segmented-item mac-transition is-active">正式榜单 (<span id="countRanked">0</span>)</button>
+            <button type="button" data-scope="all" class="scope-btn segmented-item mac-transition">全部 (<span id="countAll">0</span>)</button>
+            <button type="button" data-scope="unranked" class="scope-btn segmented-item mac-transition">未入榜 (<span id="countUnranked">0</span>)</button>
+          </div>
+
+          <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 flex-1 md:max-w-lg md:justify-end">
+            <div class="relative flex-1">
+              <i data-lucide="search" class="w-3.5 h-3.5 text-white/40 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+              <input id="searchInput" type="text" placeholder="搜索仓库或作者..." class="mac-input mac-transition w-full pl-8 pr-7 placeholder:text-white/35" />
+              <button id="clearSearchBtn" type="button" aria-label="清除搜索" class="hidden absolute right-2 top-1/2 -translate-y-1/2 text-white/45 hover:text-white cursor-pointer">
+                <i data-lucide="x" class="w-3.5 h-3.5"></i>
+              </button>
+            </div>
+
+            <select id="sortSelect" aria-label="排序方式" class="mac-input mac-transition px-2.5 cursor-pointer">
+              <option value="rank">按推荐排名</option>
+              <option value="score">按综合得分</option>
+              <option value="downloads">按下载量</option>
+              <option value="stars">按 Stars 数</option>
+              <option value="popularRank">按热度排名</option>
+              <option value="activity">按活跃度</option>
+              <option value="freshness">按新鲜度</option>
+            </select>
+          </div>
+        </section>
+
+        <!-- Leaderboard Surface -->
+        <section class="rounded-[10px] overflow-hidden" style="background-color:var(--color-deepest); border:1px solid var(--border-default);">
+          <!-- Table Column Header -->
+          <div class="hidden md:grid grid-cols-12 gap-3 px-4 py-2.5 text-[11px] font-medium uppercase tracking-[0.02em] text-white/45" style="background-color:rgba(255,255,255,0.03); border-bottom:1px solid var(--border-default);">
+            <div class="col-span-1">排名</div>
+            <div class="col-span-4">模组与仓库</div>
+            <div class="col-span-2">综合分 &amp; 构成</div>
+            <div class="col-span-2 text-right">下载 / Stars</div>
+            <div class="col-span-3">标签</div>
+          </div>
+
+          <!-- Mod List Rows -->
+          <div id="modList" class="p-1.5"></div>
+
+          <!-- Empty State -->
+          <div id="emptyState" class="hidden py-14 text-center space-y-2.5">
+            <i data-lucide="search-x" class="w-6 h-6 text-white/35 mx-auto"></i>
+            <p class="text-[13px] text-white/65">没有匹配当前筛选条件的模组</p>
+            <button id="resetFiltersBtn" type="button" class="sys-btn-secondary mac-transition">重置筛选条件</button>
+          </div>
+
+          <!-- Pagination Footer -->
+          <div id="paginationBar" class="px-4 py-2.5 flex items-center justify-between gap-2" style="border-top:1px solid var(--border-subtle); background-color:rgba(255,255,255,0.02);">
+            <button id="prevPageBtn" type="button" class="sys-btn-secondary mac-transition inline-flex items-center gap-1">
+              <i data-lucide="chevron-left" class="w-3.5 h-3.5"></i>
+              <span>上一页</span>
+            </button>
+            <div class="flex items-center gap-1.5 flex-wrap justify-center">
+              <div id="pageNumbers" class="flex items-center gap-1"></div>
+              <span id="pageSummary" class="font-mono-mac text-[11px] text-white/45 ml-2 tabular-nums">1 / 1</span>
+            </div>
+            <button id="nextPageBtn" type="button" class="sys-btn-secondary mac-transition inline-flex items-center gap-1">
+              <span>下一页</span>
+              <i data-lucide="chevron-right" class="w-3.5 h-3.5"></i>
             </button>
           </div>
+        </section>
+
+      </main>
+    </div>
+  </div>
+
+  <!-- Mod Detail Floating Panel (14px radius, macOS Elevation) -->
+  <div id="modModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/60 backdrop-blur-[8px]" role="dialog" aria-modal="true" aria-labelledby="modalModName">
+    <div id="modalDialog" class="mac-panel w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
+
+      <!-- Panel Toolbar (52px, #3a3a3c) -->
+      <div class="vibrancy-toolbar px-4 flex items-center justify-between gap-3 shrink-0">
+        <div class="flex items-center gap-2 min-w-0">
+          <button id="closeModalBtn" type="button" aria-label="关闭窗口" class="w-3 h-3 rounded-full cursor-pointer shrink-0" style="background-color:#ff453a;"></button>
+          <span class="w-3 h-3 rounded-full inline-block shrink-0 opacity-60" style="background-color:#ff9f0a;" aria-hidden="true"></span>
+          <span class="w-3 h-3 rounded-full inline-block shrink-0 opacity-60" style="background-color:#30d158;" aria-hidden="true"></span>
+          <span id="modalRankBadge" class="ml-2 font-mono-mac text-[11px] font-medium px-2 py-0.5 rounded-[6px] tabular-nums">#1</span>
         </div>
+
+        <div class="font-serif-mac text-[13px] text-white/90 truncate text-center flex-1">模组评分详情</div>
+
         <div class="flex items-center gap-1.5 shrink-0">
-          <button id="modalPrevBtn" type="button" title="上一个模组" class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-300 border border-slate-700 cursor-pointer">
-            <i data-lucide="chevron-left" class="w-4 h-4"></i>
+          <button id="modalPrevBtn" type="button" title="上一个模组 (←)" class="sys-btn-secondary mac-transition p-1.5">
+            <i data-lucide="chevron-left" class="w-3.5 h-3.5"></i>
           </button>
-          <button id="modalNextBtn" type="button" title="下一个模组" class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-300 border border-slate-700 cursor-pointer">
-            <i data-lucide="chevron-right" class="w-4 h-4"></i>
-          </button>
-          <button id="closeModalBtn" type="button" aria-label="关闭弹窗" class="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-500/20 hover:text-rose-300 text-slate-300 border border-slate-700 cursor-pointer">
-            <i data-lucide="x" class="w-4 h-4"></i>
+          <button id="modalNextBtn" type="button" title="下一个模组 (→)" class="sys-btn-secondary mac-transition p-1.5">
+            <i data-lucide="chevron-right" class="w-3.5 h-3.5"></i>
           </button>
         </div>
       </div>
 
-      <!-- Modal Body -->
-      <div class="p-5 overflow-y-auto custom-scroll space-y-5">
+      <!-- Panel Body -->
+      <div class="p-5 overflow-y-auto mac-scroll space-y-5">
 
-        <!-- Tags & Quick Stats -->
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div class="space-y-1">
-            <div class="text-[11px] uppercase tracking-wider text-slate-400">模组标签 (Badges)</div>
-            <div id="modalBadges" class="flex flex-wrap gap-1.5"></div>
+        <!-- Mod Title, Repo & Top Metrics -->
+        <div class="flex flex-col md:flex-row md:items-start justify-between gap-4 pb-4 mac-divider">
+          <div class="min-w-0 space-y-2">
+            <div class="flex items-center gap-2.5 flex-wrap">
+              <h2 id="modalModName" class="font-serif-mac text-[24px] sm:text-[28px] font-normal leading-[1.2] text-white truncate">--</h2>
+              <span id="modalPopRank" class="font-mono-mac text-[11px] px-2 py-0.5 rounded-[6px] text-white/70" style="background-color:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.08);">热度 #--</span>
+            </div>
+            <div class="flex items-center gap-2 flex-wrap">
+              <a id="modalRepoLink" href="https://github.com/" target="_blank" rel="noopener noreferrer" class="font-mono-mac text-[13px] text-[#0a84ff] hover:underline inline-flex items-center gap-1.5 break-all">
+                <i data-lucide="github" class="w-3.5 h-3.5 shrink-0"></i>
+                <span id="modalRepoText">owner/repo</span>
+                <i data-lucide="external-link" class="w-3 h-3 shrink-0"></i>
+              </a>
+              <button id="copyRepoBtn" type="button" class="sys-btn-secondary mac-transition inline-flex items-center gap-1 text-[11px] py-0.5 px-2">
+                <i data-lucide="copy" class="w-3 h-3"></i>
+                <span>复制仓库</span>
+              </button>
+            </div>
+            <div id="modalBadges" class="flex flex-wrap gap-1.5 pt-0.5"></div>
           </div>
-          <div class="flex items-center gap-2.5 shrink-0">
-            <div class="px-3 py-2 rounded-xl bg-slate-900/90 border border-slate-800 text-center min-w-[88px]">
-              <div class="text-[11px] text-slate-400">下载量</div>
-              <div id="modalDownloads" class="text-sm font-bold text-white tabular-nums">--</div>
+
+          <div class="flex items-center gap-2 shrink-0">
+            <div class="rounded-[10px] px-3 py-2 text-right min-w-[84px]" style="background-color:var(--color-deepest); border:1px solid var(--border-default);">
+              <div class="text-[11px] text-white/45">下载量</div>
+              <div id="modalDownloads" class="font-mono-mac text-[14px] font-medium text-white tabular-nums">--</div>
             </div>
-            <div class="px-3 py-2 rounded-xl bg-slate-900/90 border border-slate-800 text-center min-w-[74px]">
-              <div class="text-[11px] text-slate-400">Stars</div>
-              <div id="modalStars" class="text-sm font-bold text-amber-300 tabular-nums">--</div>
+            <div class="rounded-[10px] px-3 py-2 text-right min-w-[72px]" style="background-color:var(--color-deepest); border:1px solid var(--border-default);">
+              <div class="text-[11px] text-white/45">Stars</div>
+              <div id="modalStars" class="font-mono-mac text-[14px] font-medium text-[#ff9f0a] tabular-nums">--</div>
             </div>
-            <div class="px-3 py-2 rounded-xl bg-sky-500/10 border border-sky-500/30 text-center min-w-[92px]">
-              <div class="text-[11px] text-sky-300">综合总分</div>
-              <div id="modalTotalScore" class="text-base font-extrabold text-sky-300 tabular-nums">--</div>
+            <div class="rounded-[10px] px-3 py-2 text-right min-w-[88px]" style="background-color:rgba(10,132,255,0.12); border:1px solid rgba(10,132,255,0.35);">
+              <div class="text-[11px] text-[#0a84ff]">综合得分</div>
+              <div id="modalTotalScore" class="font-mono-mac text-[16px] font-semibold text-white tabular-nums">--</div>
             </div>
           </div>
         </div>
 
-        <!-- Radar Chart + Weighted Contributions Grid -->
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+        <!-- Radar Chart + Weighted Contributions -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
           <!-- Radar Chart Card -->
-          <div class="lg:col-span-6 rounded-2xl bg-slate-900/80 border border-slate-800 p-4 flex flex-col">
+          <div class="lg:col-span-6 mac-card flex flex-col">
             <div class="flex items-center justify-between mb-2">
-              <h3 class="text-sm font-semibold text-white flex items-center gap-1.5">
-                <i data-lucide="radar" class="w-4 h-4 text-sky-400"></i>
-                <span>四维能力雷达图</span>
-              </h3>
-              <span class="text-[11px] text-slate-400">对比上榜均值</span>
+              <h3 class="text-[15px] font-semibold text-white/90">四维能力雷达图</h3>
+              <span class="text-[11px] text-white/45">对比正式上榜均值</span>
             </div>
             <div class="relative h-72 w-full">
               <canvas id="modRadarCanvas"></canvas>
             </div>
           </div>
 
-          <!-- Weighted Bonus Breakdown -->
-          <div class="lg:col-span-6 rounded-2xl bg-slate-900/80 border border-slate-800 p-4 flex flex-col justify-between space-y-3">
+          <!-- Weighted Contributions Breakdown -->
+          <div class="lg:col-span-6 mac-card flex flex-col justify-between space-y-3">
             <div class="flex items-center justify-between">
-              <h3 class="text-sm font-semibold text-white flex items-center gap-1.5">
-                <i data-lucide="bar-chart-3" class="w-4 h-4 text-amber-400"></i>
-                <span>各项指标与加权加成</span>
-              </h3>
-              <span id="modalSumCheck" class="text-[11px] font-mono text-slate-400">总和 --</span>
+              <h3 class="text-[15px] font-semibold text-white/90">各自加权加成</h3>
+              <span id="modalSumCheck" class="font-mono-mac text-[11px] text-white/50">合计 --</span>
             </div>
-            <div id="modalContributions" class="space-y-3"></div>
-            <div id="modalEligibilityBox" class="rounded-xl bg-slate-950/70 border border-slate-800/90 p-3 text-xs text-slate-400 flex flex-wrap items-center justify-between gap-2"></div>
+            <div id="modalContributions" class="space-y-2.5"></div>
+            <div id="modalEligibilityBox" class="pt-2.5 text-[11px] text-white/55 flex flex-wrap items-center justify-between gap-2" style="border-top:1px solid var(--border-subtle);"></div>
           </div>
         </div>
 
@@ -372,8 +641,8 @@
     </div>
   </div>
 
-  <!-- Toast Notification -->
-  <div id="toast" class="hidden fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl bg-slate-900 border border-sky-500/40 text-xs sm:text-sm text-sky-200 shadow-xl"></div>
+  <!-- macOS Popover Toast -->
+  <div id="toast" class="hidden fixed bottom-5 right-5 z-50 mac-popover px-3.5 py-2 text-[12px] text-white/95"></div>
 
   <script>
     const LIVE_JSON_URL = 'https://raw.githubusercontent.com/DeterMination-Wind/Xenon/main/remote/mod-ranking.json';
@@ -382,31 +651,39 @@
     const BADGE_META = {
       'latest-compatible': {
         label: '适配最新',
-        cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+        color: '#30d158',
+        bg: 'rgba(48, 209, 88, 0.14)',
+        border: 'rgba(48, 209, 88, 0.30)',
         desc: '兼容当前最新 Mindustry 版本'
       },
       'official': {
         label: '官方 / Xenon 生态',
-        cls: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
+        color: '#0a84ff',
+        bg: 'rgba(10, 132, 255, 0.16)',
+        border: 'rgba(10, 132, 255, 0.35)',
         desc: '官方或 Xenon 核心生态模组'
       },
       'bundled-in-neon': {
         label: 'Neon 内置',
-        cls: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+        color: '#ff9f0a',
+        bg: 'rgba(255, 159, 10, 0.14)',
+        border: 'rgba(255, 159, 10, 0.32)',
         desc: '已内置在 Neon 整合包中'
       },
       'bundle': {
         label: '整合包',
-        cls: 'bg-violet-500/15 text-violet-300 border-violet-500/30',
+        color: 'rgba(255, 255, 255, 0.85)',
+        bg: 'rgba(255, 255, 255, 0.10)',
+        border: 'rgba(255, 255, 255, 0.18)',
         desc: '多模组整合包'
       }
     };
 
     const COMP_META = [
-      { key: 'popularity', name: '热度', en: 'Popularity', color: '#38bdf8', barCls: 'bg-sky-400', textCls: 'text-sky-300' },
-      { key: 'activity', name: '活跃度', en: 'Activity', color: '#fbbf24', barCls: 'bg-amber-400', textCls: 'text-amber-300' },
-      { key: 'freshness', name: '新鲜度', en: 'Freshness', color: '#34d399', barCls: 'bg-emerald-400', textCls: 'text-emerald-300' },
-      { key: 'compatibility', name: '兼容性', en: 'Compatibility', color: '#a78bfa', barCls: 'bg-violet-400', textCls: 'text-violet-300' }
+      { key: 'popularity', name: '热度', en: 'Popularity', color: '#0a84ff' },
+      { key: 'activity', name: '活跃度', en: 'Activity', color: '#ff9f0a' },
+      { key: 'freshness', name: '新鲜度', en: 'Freshness', color: '#30d158' },
+      { key: 'compatibility', name: '兼容性', en: 'Compatibility', color: 'rgba(255,255,255,0.65)' }
     ];
 
     const state = {
@@ -420,6 +697,7 @@
       pageSize: 50,
       filtered: [],
       selectedIndex: -1,
+      selectedRepo: null,
       rankedAvg: { popularity: 0, activity: 0, freshness: 0, compatibility: 0 },
       radarChart: null,
       toastTimer: null
@@ -489,19 +767,21 @@
       if (BADGE_META[key]) return BADGE_META[key];
       return {
         label: key,
-        cls: 'bg-slate-700/60 text-slate-200 border-slate-600/60',
+        color: 'rgba(255,255,255,0.78)',
+        bg: 'rgba(255,255,255,0.08)',
+        border: 'rgba(255,255,255,0.14)',
         desc: key
       };
     }
 
     function renderBadgePills(badges, showRaw) {
       if (!badges || !badges.length) {
-        return '<span class="text-[11px] px-2 py-0.5 rounded-md bg-slate-800/70 text-slate-500 border border-slate-700/60">暂无标签</span>';
+        return '<span class="text-[11px] px-2 py-0.5 rounded-full" style="background-color:rgba(255,255,255,0.05); color:rgba(255,255,255,0.40); border:1px solid rgba(255,255,255,0.08);">暂无标签</span>';
       }
       return badges.map(b => {
         const info = badgeInfo(b);
-        const text = showRaw && info.label !== b ? `${escapeHtml(info.label)} <span class="opacity-70 font-mono">(${escapeHtml(b)})</span>` : escapeHtml(info.label);
-        return `<span title="${escapeHtml(info.desc)}" class="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-md border ${info.cls}">${text}</span>`;
+        const rawPart = showRaw && info.label !== b ? ` <span class="font-mono-mac opacity-70">(${escapeHtml(b)})</span>` : '';
+        return `<span title="${escapeHtml(info.desc)}" class="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full" style="background-color:${info.bg}; color:${info.color}; border:1px solid ${info.border};">${escapeHtml(info.label)}${rawPart}</span>`;
       }).join('');
     }
 
@@ -515,12 +795,13 @@
       const top = ranked[0] || entries[0];
       const w = getWeights();
 
-      document.getElementById('gameVersionBadge').textContent = `Mindustry v${m.latestGameVersion || '--'}`;
+      document.getElementById('gameVersionBadge').textContent = `v${m.latestGameVersion || '--'}`;
+      document.getElementById('kpiGameVer').textContent = m.latestGameVersion || '--';
       document.getElementById('subtitleText').textContent = `${m.name || 'Xenon recommendation'} · ${m.axis || 'maintenance-first'}`;
 
       document.getElementById('kpiRanked').textContent = formatNumber(ranked.length);
       document.getElementById('kpiTotal').textContent = `/ ${formatNumber(entries.length)}`;
-      document.getElementById('kpiUpdated').textContent = `生成于 ${formatDate(d.generatedAt)}`;
+      document.getElementById('kpiUpdated').textContent = `更新于 ${formatDate(d.generatedAt)}`;
 
       document.getElementById('kpiTopScore').textContent = top ? (top.score * 100).toFixed(2) : '--';
       document.getElementById('kpiTopRepo').textContent = top ? top.repo : '--';
@@ -530,10 +811,10 @@
       document.getElementById('kpiCompatiblePct').textContent = `${pct}%`;
 
       document.getElementById('kpiWeights').innerHTML = `
-        <span class="text-sky-300">热度 ${Math.round(w.popularity * 100)}%</span>
-        <span class="text-amber-300">活跃 ${Math.round(w.activity * 100)}%</span>
-        <span class="text-emerald-300">时效 ${Math.round(w.freshness * 100)}%</span>
-        <span class="text-violet-300">兼容 ${Math.round(w.compatibility * 100)}%</span>
+        <div class="flex items-center justify-between"><span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-[#0a84ff]"></span>热度</span><span>${Math.round(w.popularity * 100)}%</span></div>
+        <div class="flex items-center justify-between"><span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-[#ff9f0a]"></span>活跃度</span><span>${Math.round(w.activity * 100)}%</span></div>
+        <div class="flex items-center justify-between"><span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-[#30d158]"></span>新鲜度</span><span>${Math.round(w.freshness * 100)}%</span></div>
+        <div class="flex items-center justify-between"><span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-white/55"></span>兼容性</span><span>${Math.round(w.compatibility * 100)}%</span></div>
       `;
 
       // Methodology details
@@ -552,19 +833,22 @@
       document.getElementById('mComWeeks').textContent = act.commitWindowWeeks ?? 13;
       document.getElementById('mGameVer').textContent = m.latestGameVersion || '--';
 
-      // Tab counts
+      // Counts in segmented control & sidebar
       document.getElementById('countRanked').textContent = formatNumber(ranked.length);
       document.getElementById('countAll').textContent = formatNumber(entries.length);
       document.getElementById('countUnranked').textContent = formatNumber(unranked.length);
+      document.getElementById('sideCountRanked').textContent = formatNumber(ranked.length);
+      document.getElementById('sideCountAll').textContent = formatNumber(entries.length);
+      document.getElementById('sideCountUnranked').textContent = formatNumber(unranked.length);
 
-      // Data source status
+      // Status dot
       const dot = document.getElementById('statusDot');
       const label = document.getElementById('statusLabel');
       if (state.sourceMode === 'live') {
-        dot.className = 'w-2 h-2 rounded-full bg-emerald-400';
+        dot.style.backgroundColor = '#30d158';
         label.textContent = '实时同步';
       } else {
-        dot.className = 'w-2 h-2 rounded-full bg-amber-400';
+        dot.style.backgroundColor = '#ff9f0a';
         label.textContent = '内置快照';
       }
     }
@@ -580,26 +864,31 @@
       }
       const badgeKeys = Object.keys(counts).sort((a, b) => counts[b] - counts[a]);
       const items = [
-        { key: 'all', label: `全部标签 (${entries.length})` },
-        ...badgeKeys.map(k => ({ key: k, label: `${badgeInfo(k).label} (${counts[k]})` })),
-        { key: '__none__', label: `无标签 (${noneCount})` }
+        { key: 'all', label: '全部标签', count: entries.length, dot: 'rgba(255,255,255,0.55)' },
+        ...badgeKeys.map(k => ({ key: k, label: badgeInfo(k).label, count: counts[k], dot: badgeInfo(k).color })),
+        { key: '__none__', label: '无标签', count: noneCount, dot: 'rgba(255,255,255,0.28)' }
       ];
       const container = document.getElementById('badgeFilters');
       container.innerHTML = items.map(item => {
         const active = state.badge === item.key;
-        const cls = active
-          ? 'bg-sky-500/20 text-sky-200 border-sky-400/60'
-          : 'bg-slate-900/70 text-slate-400 border-slate-800 hover:border-slate-600 hover:text-slate-200';
-        return `<button type="button" data-badge="${escapeHtml(item.key)}" class="badge-filter-btn px-2.5 py-1 rounded-lg text-xs border transition cursor-pointer ${cls}">${escapeHtml(item.label)}</button>`;
+        return `
+          <button type="button" data-badge="${escapeHtml(item.key)}" class="badge-filter-btn sidebar-item mac-transition ${active ? 'is-selected' : ''}">
+            <span class="inline-flex items-center gap-2 min-w-0">
+              <span class="w-2 h-2 rounded-full shrink-0" style="background-color:${item.dot};"></span>
+              <span class="truncate">${escapeHtml(item.label)}</span>
+            </span>
+            <span class="font-mono-mac text-[12px] text-white/50 tabular-nums shrink-0">${formatNumber(item.count)}</span>
+          </button>
+        `;
       }).join('');
     }
 
     function updateScopeButtons() {
       document.querySelectorAll('.scope-btn').forEach(btn => {
-        const active = btn.dataset.scope === state.scope;
-        btn.className = active
-          ? 'scope-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-500/20 text-sky-200 border border-sky-500/40 transition cursor-pointer'
-          : 'scope-btn px-3 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-slate-200 border border-transparent transition cursor-pointer';
+        btn.classList.toggle('is-active', btn.dataset.scope === state.scope);
+      });
+      document.querySelectorAll('.sidebar-scope-btn').forEach(btn => {
+        btn.classList.toggle('is-selected', btn.dataset.scope === state.scope);
       });
     }
 
@@ -650,12 +939,15 @@
 
     function renderRankBadge(rank) {
       if (!rank || rank <= 0) {
-        return '<span class="inline-flex items-center justify-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-800/90 text-slate-400 border border-slate-700/80">未入榜</span>';
+        return '<span class="font-mono-mac text-[11px] px-1.5 py-0.5 rounded-[6px] text-white/45" style="background-color:rgba(255,255,255,0.05);">未入榜</span>';
       }
-      if (rank === 1) return '<span class="rank-gold inline-flex items-center justify-center min-w-[40px] px-2 py-0.5 rounded-lg text-xs font-bold tabular-nums">#1</span>';
-      if (rank === 2) return '<span class="rank-silver inline-flex items-center justify-center min-w-[40px] px-2 py-0.5 rounded-lg text-xs font-bold tabular-nums">#2</span>';
-      if (rank === 3) return '<span class="rank-bronze inline-flex items-center justify-center min-w-[40px] px-2 py-0.5 rounded-lg text-xs font-bold tabular-nums">#3</span>';
-      return `<span class="inline-flex items-center justify-center min-w-[40px] px-2 py-0.5 rounded-lg text-xs font-semibold bg-slate-800/90 text-slate-200 border border-slate-700 tabular-nums">#${rank}</span>`;
+      if (rank === 1) {
+        return '<span class="font-mono-mac text-[12px] font-medium px-2 py-0.5 rounded-[6px] tabular-nums" style="background-color:rgba(255,159,10,0.18); color:#ff9f0a; border:1px solid rgba(255,159,10,0.35);">#1</span>';
+      }
+      if (rank <= 3) {
+        return `<span class="font-mono-mac text-[12px] font-medium px-2 py-0.5 rounded-[6px] tabular-nums" style="background-color:rgba(10,132,255,0.16); color:#0a84ff; border:1px solid rgba(10,132,255,0.32);">#${rank}</span>`;
+      }
+      return `<span class="font-mono-mac text-[12px] text-white/75 tabular-nums">#${rank}</span>`;
     }
 
     function renderList() {
@@ -665,8 +957,8 @@
       const slice = list.slice(start, start + state.pageSize);
       const w = getWeights();
 
-      document.getElementById('resultSummary').textContent = `共 ${formatNumber(list.length)} 个模组 · 点击任意模组查看雷达图与各自加成`;
-      document.getElementById('pageSummary').textContent = `第 ${state.page} / ${totalPages} 页`;
+      document.getElementById('resultSummary').textContent = `共 ${formatNumber(list.length)} 个模组 · 点击查看雷达图与加成`;
+      document.getElementById('pageSummary').textContent = `${state.page} / ${totalPages}`;
 
       const container = document.getElementById('modList');
       const emptyEl = document.getElementById('emptyState');
@@ -692,48 +984,51 @@
         const actPct = ((Number(c.activity) || 0) * w.activity * 100).toFixed(2);
         const freshPct = ((Number(c.freshness) || 0) * w.freshness * 100).toFixed(2);
         const compatPct = ((Number(c.compatibility) || 0) * w.compatibility * 100).toFixed(2);
+        const isSel = state.selectedRepo === item.repo;
+        const isLast = idx === slice.length - 1;
 
         return `
-          <div role="button" tabindex="0" data-index="${globalIdx}" class="mod-row row-hover px-4 py-3 grid grid-cols-1 md:grid-cols-12 gap-2.5 md:gap-3 items-center cursor-pointer focus:outline-none focus:bg-slate-800/80">
-            <div class="md:col-span-1 flex items-center justify-between md:justify-start gap-2">
-              ${renderRankBadge(item.rank)}
-              <span class="md:hidden text-sm font-bold text-sky-300 tabular-nums">${(item.score * 100).toFixed(2)} 分</span>
-            </div>
-
-            <div class="md:col-span-4 min-w-0">
-              <div class="flex items-center gap-2 min-w-0">
-                <span class="font-semibold text-sm text-white truncate">${escapeHtml(name)}</span>
-                <span class="text-[11px] text-slate-500 shrink-0 tabular-nums">热度 #${item.popularRank || '--'}</span>
+          <div class="${isLast ? '' : 'mac-divider'} py-0.5">
+            <div role="button" tabindex="0" data-index="${globalIdx}" class="mod-row mac-list-row mac-transition ${isSel ? 'is-selected' : ''} grid grid-cols-1 md:grid-cols-12 gap-2 md:gap-3 items-center">
+              <div class="md:col-span-1 flex items-center justify-between md:justify-start">
+                ${renderRankBadge(item.rank)}
+                <span class="md:hidden font-mono-mac text-[13px] font-medium text-[#0a84ff] tabular-nums">${(item.score * 100).toFixed(2)}</span>
               </div>
-              <div class="text-xs text-slate-400 font-mono truncate">${escapeHtml(owner)}/${escapeHtml(name)}</div>
-            </div>
 
-            <div class="md:col-span-2 space-y-1">
-              <div class="hidden md:flex items-baseline justify-between">
-                <span class="text-sm font-bold text-sky-300 tabular-nums">${(item.score * 100).toFixed(2)}</span>
-                <span class="text-[11px] font-mono text-slate-500">${item.score.toFixed(4)}</span>
+              <div class="md:col-span-4 min-w-0">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="text-[13px] font-medium text-white/95 truncate">${escapeHtml(name)}</span>
+                  <span class="font-mono-mac text-[11px] text-white/40 shrink-0 tabular-nums">热度 #${item.popularRank || '--'}</span>
+                </div>
+                <div class="font-mono-mac text-[11px] text-white/50 truncate">${escapeHtml(owner)}/${escapeHtml(name)}</div>
               </div>
-              <div class="h-2 w-full rounded-full bg-slate-800 overflow-hidden flex" title="热度 +${popPct} / 活跃 +${actPct} / 时效 +${freshPct} / 兼容 +${compatPct}">
-                <div class="bg-sky-400 h-full" style="width:${popPct}%"></div>
-                <div class="bg-amber-400 h-full" style="width:${actPct}%"></div>
-                <div class="bg-emerald-400 h-full" style="width:${freshPct}%"></div>
-                <div class="bg-violet-400 h-full" style="width:${compatPct}%"></div>
+
+              <div class="md:col-span-2 space-y-1">
+                <div class="hidden md:flex items-baseline justify-between">
+                  <span class="font-mono-mac text-[13px] font-medium text-white/95 tabular-nums">${(item.score * 100).toFixed(2)}</span>
+                  <span class="font-mono-mac text-[11px] text-white/40">${item.score.toFixed(4)}</span>
+                </div>
+                <div class="h-1.5 w-full rounded-full overflow-hidden flex" style="background-color:rgba(255,255,255,0.08);" title="热度 +${popPct} / 活跃 +${actPct} / 时效 +${freshPct} / 兼容 +${compatPct}">
+                  <div style="width:${popPct}%; background-color:#0a84ff;"></div>
+                  <div style="width:${actPct}%; background-color:#ff9f0a;"></div>
+                  <div style="width:${freshPct}%; background-color:#30d158;"></div>
+                  <div style="width:${compatPct}%; background-color:rgba(255,255,255,0.55);"></div>
+                </div>
               </div>
-            </div>
 
-            <div class="md:col-span-2 flex md:flex-col items-center md:items-end justify-between md:justify-center gap-1 text-xs tabular-nums">
-              <span class="text-slate-200 font-medium">${formatNumber(item.downloads)} <span class="text-slate-500 font-normal">下载</span></span>
-              <span class="text-amber-300/90">${formatNumber(item.stars)} <span class="text-slate-500">★</span></span>
-            </div>
+              <div class="md:col-span-2 flex md:flex-col items-center md:items-end justify-between md:justify-center gap-0.5 font-mono-mac text-[12px] tabular-nums">
+                <span class="text-white/85">${formatNumber(item.downloads)} <span class="text-[11px] text-white/40 font-sans">下载</span></span>
+                <span class="text-white/55">${formatNumber(item.stars)} <span class="text-[#ff9f0a]">★</span></span>
+              </div>
 
-            <div class="md:col-span-3 flex flex-wrap items-center gap-1.5">
-              ${renderBadgePills(item.badges, false)}
+              <div class="md:col-span-3 flex flex-wrap items-center gap-1">
+                ${renderBadgePills(item.badges, false)}
+              </div>
             </div>
           </div>
         `;
       }).join('');
 
-      // Pagination buttons
       document.getElementById('prevPageBtn').disabled = state.page <= 1;
       document.getElementById('nextPageBtn').disabled = state.page >= totalPages;
 
@@ -746,10 +1041,7 @@
 
       document.getElementById('pageNumbers').innerHTML = pageNums.map(p => {
         const active = p === state.page;
-        const cls = active
-          ? 'bg-sky-500 text-slate-950 font-bold border-sky-400'
-          : 'bg-slate-800/80 text-slate-300 border-slate-700 hover:bg-slate-700';
-        return `<button type="button" data-page="${p}" class="page-num-btn min-w-[30px] h-7 px-2 rounded-lg text-xs border transition tabular-nums cursor-pointer ${cls}">${p}</button>`;
+        return `<button type="button" data-page="${p}" class="page-num-btn mac-transition font-mono-mac min-w-[28px] h-7 px-2 rounded-[6px] text-[12px] tabular-nums cursor-pointer" style="${active ? 'background-color:#0a84ff; color:#ffffff; border:none;' : 'background-color:rgba(255,255,255,0.06); color:rgba(255,255,255,0.72); border:1px solid rgba(255,255,255,0.08);'}">${p}</button>`;
       }).join('');
     }
 
@@ -757,6 +1049,9 @@
       if (index < 0 || index >= state.filtered.length) return;
       state.selectedIndex = index;
       const item = state.filtered[index];
+      state.selectedRepo = item.repo;
+      renderList();
+
       const w = getWeights();
       const c = item.components || {};
       const parts = String(item.repo || '').split('/');
@@ -765,19 +1060,19 @@
       const rankEl = document.getElementById('modalRankBadge');
       if (item.rank > 0) {
         rankEl.textContent = `排名 #${item.rank}`;
-        rankEl.className = item.rank === 1 ? 'rank-gold px-2.5 py-0.5 rounded-lg text-xs font-bold tabular-nums'
-          : item.rank === 2 ? 'rank-silver px-2.5 py-0.5 rounded-lg text-xs font-bold tabular-nums'
-          : item.rank === 3 ? 'rank-bronze px-2.5 py-0.5 rounded-lg text-xs font-bold tabular-nums'
-          : 'px-2.5 py-0.5 rounded-lg text-xs font-bold bg-sky-500/20 text-sky-200 border border-sky-500/40 tabular-nums';
+        rankEl.style.backgroundColor = 'rgba(10, 132, 255, 0.18)';
+        rankEl.style.color = '#0a84ff';
+        rankEl.style.border = '1px solid rgba(10, 132, 255, 0.35)';
       } else {
         rankEl.textContent = '未入榜候选';
-        rankEl.className = 'px-2.5 py-0.5 rounded-lg text-xs font-medium bg-slate-800 text-slate-400 border border-slate-700';
+        rankEl.style.backgroundColor = 'rgba(255, 255, 255, 0.08)';
+        rankEl.style.color = 'rgba(255, 255, 255, 0.65)';
+        rankEl.style.border = '1px solid rgba(255, 255, 255, 0.10)';
       }
 
       document.getElementById('modalModName').textContent = name;
       document.getElementById('modalPopRank').textContent = `热度 #${item.popularRank || '--'}`;
-      const repoUrl = `https://github.com/${item.repo}`;
-      document.getElementById('modalRepoLink').href = repoUrl;
+      document.getElementById('modalRepoLink').href = `https://github.com/${item.repo}`;
       document.getElementById('modalRepoText').textContent = item.repo;
       document.getElementById('modalBadges').innerHTML = renderBadgePills(item.badges, true);
       document.getElementById('modalDownloads').textContent = formatNumber(item.downloads);
@@ -787,7 +1082,6 @@
       document.getElementById('modalPrevBtn').disabled = index <= 0;
       document.getElementById('modalNextBtn').disabled = index >= state.filtered.length - 1;
 
-      // Render weighted contributions
       let sumContrib = 0;
       const contribHtml = COMP_META.map(cm => {
         const raw = Number(c[cm.key]) || 0;
@@ -796,26 +1090,25 @@
         sumContrib += contrib;
         const sharePct = item.score > 0 ? ((contrib / item.score) * 100).toFixed(1) : '0.0';
         const rawPct = (raw * 100).toFixed(1);
-        const avgPct = ((state.rankedAvg[cm.key] || 0) * 100).toFixed(1);
         const diff = (raw - (state.rankedAvg[cm.key] || 0)) * 100;
         const diffStr = `${diff >= 0 ? '+' : ''}${diff.toFixed(1)}%`;
-        const diffCls = diff >= 0 ? 'text-emerald-400' : 'text-rose-400';
+        const diffColor = diff >= 0 ? '#30d158' : '#ff453a';
 
         return `
-          <div class="rounded-xl bg-slate-950/60 border border-slate-800/90 p-3 space-y-1.5">
-            <div class="flex items-center justify-between gap-2 text-xs">
+          <div class="rounded-[8px] p-2.5 space-y-1.5" style="background-color:var(--color-mid); border:1px solid var(--border-subtle);">
+            <div class="flex items-center justify-between gap-2 text-[12px]">
               <div class="flex items-center gap-1.5">
-                <span class="w-2.5 h-2.5 rounded-sm ${cm.barCls}"></span>
-                <span class="font-semibold text-slate-100">${cm.name}</span>
-                <span class="text-slate-500">${cm.en} · 权重 ${Math.round(weight * 100)}%</span>
+                <span class="w-2 h-2 rounded-full" style="background-color:${cm.color};"></span>
+                <span class="font-medium text-white/90">${cm.name}</span>
+                <span class="text-[11px] text-white/45">${cm.en} · ${Math.round(weight * 100)}%</span>
               </div>
-              <div class="font-mono font-bold ${cm.textCls} tabular-nums">+${(contrib * 100).toFixed(2)} <span class="text-slate-500 font-normal">/ ${(weight * 100).toFixed(0)}</span></div>
+              <div class="font-mono-mac font-medium tabular-nums" style="color:${cm.color};">+${(contrib * 100).toFixed(2)} <span class="text-white/40">/ ${(weight * 100).toFixed(0)}</span></div>
             </div>
-            <div class="h-2 w-full rounded-full bg-slate-800 overflow-hidden">
-              <div class="h-full rounded-full ${cm.barCls} transition-all duration-300" style="width:${Math.min(100, Math.max(0, raw * 100)).toFixed(1)}%"></div>
+            <div class="h-1.5 w-full rounded-full overflow-hidden" style="background-color:rgba(255,255,255,0.08);">
+              <div class="h-full rounded-full" style="width:${Math.min(100, Math.max(0, raw * 100)).toFixed(1)}%; background-color:${cm.color};"></div>
             </div>
-            <div class="flex items-center justify-between text-[11px] text-slate-400 tabular-nums">
-              <span>单项得分 <strong class="text-slate-200">${rawPct}%</strong> <span class="${diffCls}">(较上榜均值 ${diffStr})</span></span>
+            <div class="flex items-center justify-between font-mono-mac text-[11px] text-white/50 tabular-nums">
+              <span>单项 ${rawPct}% <span style="color:${diffColor};">(${diffStr})</span></span>
               <span>占总分 ${sharePct}%</span>
             </div>
           </div>
@@ -825,24 +1118,21 @@
       document.getElementById('modalContributions').innerHTML = contribHtml;
       document.getElementById('modalSumCheck').textContent = `加成合计 ${(sumContrib * 100).toFixed(2)} / 100`;
 
-      // Eligibility check summary
       const elig = (state.data && state.data.methodology && state.data.methodology.eligibility) || { minStars: 10, minDownloads: 1000, maxDaysSinceRelease: 365 };
       const passStars = (item.stars || 0) >= (elig.minStars || 10);
       const passDl = (item.downloads || 0) >= (elig.minDownloads || 1000);
       document.getElementById('modalEligibilityBox').innerHTML = `
-        <span>上榜门槛核对：</span>
-        <div class="flex items-center gap-3 flex-wrap">
-          <span class="${passStars ? 'text-emerald-400' : 'text-amber-400'}">${passStars ? '✓' : '✗'} Stars ≥ ${elig.minStars || 10}</span>
-          <span class="${passDl ? 'text-emerald-400' : 'text-amber-400'}">${passDl ? '✓' : '✗'} 下载量 ≥ ${formatNumber(elig.minDownloads || 1000)}</span>
-          <span class="${item.rank > 0 ? 'text-emerald-400' : 'text-slate-400'}">${item.rank > 0 ? '✓ 已入正式榜单' : '• 未满足全部上榜条件'}</span>
+        <span>上榜门槛核对</span>
+        <div class="flex items-center gap-3 flex-wrap font-mono-mac">
+          <span style="color:${passStars ? '#30d158' : '#ff9f0a'};">${passStars ? '✓' : '✗'} Stars ≥ ${elig.minStars || 10}</span>
+          <span style="color:${passDl ? '#30d158' : '#ff9f0a'};">${passDl ? '✓' : '✗'} 下载 ≥ ${formatNumber(elig.minDownloads || 1000)}</span>
+          <span style="color:${item.rank > 0 ? '#30d158' : 'rgba(255,255,255,0.45)'};">${item.rank > 0 ? '✓ 已入正式榜' : '• 未入榜'}</span>
         </div>
       `;
 
-      // Show modal first so canvas has real dimensions
       document.getElementById('modModal').classList.remove('hidden');
       document.body.style.overflow = 'hidden';
 
-      // Render Chart.js Radar
       const ctx = document.getElementById('modRadarCanvas').getContext('2d');
       if (state.radarChart) {
         state.radarChart.destroy();
@@ -861,22 +1151,22 @@
               {
                 label: name,
                 data: modValues,
-                backgroundColor: 'rgba(56, 189, 248, 0.24)',
-                borderColor: '#38bdf8',
-                borderWidth: 2.5,
-                pointBackgroundColor: '#38bdf8',
-                pointBorderColor: '#0f172a',
-                pointRadius: 4,
-                pointHoverRadius: 6
+                backgroundColor: 'rgba(10, 132, 255, 0.22)',
+                borderColor: '#0a84ff',
+                borderWidth: 2,
+                pointBackgroundColor: '#0a84ff',
+                pointBorderColor: '#1c1c1e',
+                pointRadius: 3.5,
+                pointHoverRadius: 5
               },
               {
                 label: '正式上榜均值',
                 data: avgValues,
-                backgroundColor: 'rgba(251, 191, 36, 0.08)',
-                borderColor: 'rgba(251, 191, 36, 0.7)',
+                backgroundColor: 'rgba(255, 159, 10, 0.08)',
+                borderColor: 'rgba(255, 159, 10, 0.72)',
                 borderWidth: 1.5,
-                borderDash: [5, 4],
-                pointBackgroundColor: '#fbbf24',
+                borderDash: [4, 4],
+                pointBackgroundColor: '#ff9f0a',
                 pointRadius: 2.5
               }
             ]
@@ -890,15 +1180,15 @@
                 max: 100,
                 ticks: {
                   stepSize: 20,
-                  color: '#64748b',
+                  color: 'rgba(255, 255, 255, 0.40)',
                   backdropColor: 'transparent',
-                  font: { size: 10 }
+                  font: { size: 10, family: 'SF Mono, Menlo, monospace' }
                 },
-                grid: { color: 'rgba(148, 163, 184, 0.16)' },
-                angleLines: { color: 'rgba(148, 163, 184, 0.18)' },
+                grid: { color: 'rgba(255, 255, 255, 0.10)' },
+                angleLines: { color: 'rgba(255, 255, 255, 0.10)' },
                 pointLabels: {
-                  color: '#e2e8f0',
-                  font: { size: 12, weight: '600' }
+                  color: 'rgba(255, 255, 255, 0.85)',
+                  font: { size: 11, weight: '500' }
                 }
               }
             },
@@ -906,18 +1196,18 @@
               legend: {
                 position: 'bottom',
                 labels: {
-                  color: '#cbd5e1',
-                  boxWidth: 12,
+                  color: 'rgba(255, 255, 255, 0.72)',
+                  boxWidth: 10,
                   padding: 14,
                   font: { size: 11 }
                 }
               },
               tooltip: {
-                backgroundColor: 'rgba(15, 23, 42, 0.95)',
-                borderColor: 'rgba(56, 189, 248, 0.4)',
+                backgroundColor: '#3a3a3c',
+                borderColor: 'rgba(255, 255, 255, 0.12)',
                 borderWidth: 1,
-                titleColor: '#f8fafc',
-                bodyColor: '#e2e8f0',
+                titleColor: '#ffffff',
+                bodyColor: 'rgba(255, 255, 255, 0.88)',
                 callbacks: {
                   label: (context) => `${context.dataset.label}: ${context.parsed.r}%`
                 }
@@ -933,6 +1223,20 @@
     function closeModModal() {
       document.getElementById('modModal').classList.add('hidden');
       document.body.style.overflow = '';
+    }
+
+    function toggleMobileSidebar(open) {
+      const sidebar = document.getElementById('appSidebar');
+      const backdrop = document.getElementById('sidebarBackdrop');
+      if (open) {
+        sidebar.classList.remove('hidden');
+        sidebar.classList.add('flex');
+        backdrop.classList.remove('hidden');
+      } else {
+        sidebar.classList.add('hidden');
+        sidebar.classList.remove('flex');
+        backdrop.classList.add('hidden');
+      }
     }
 
     async function fetchLiveRanking(manual) {
@@ -951,7 +1255,7 @@
         applyFiltersAndSort();
         if (manual) showToast(`已同步最新数据（共 ${json.entries.length} 个模组）`);
       } catch (err) {
-        if (manual) showToast('实时拉取失败，继续使用内置最新快照');
+        if (manual) showToast('实时拉取失败，继续使用内置快照');
       } finally {
         btn.disabled = false;
       }
@@ -979,13 +1283,26 @@
         document.execCommand('copy');
         showToast(`已复制仓库名：${text}`);
       } catch (e) {
-        showToast('复制失败，请手动选中复制');
+        showToast('复制失败，请手动复制');
       }
       document.body.removeChild(ta);
     }
 
+    function setScope(scope) {
+      state.scope = scope;
+      state.page = 1;
+      updateScopeButtons();
+      applyFiltersAndSort();
+    }
+
     function bindEvents() {
       document.getElementById('refreshBtn').addEventListener('click', () => fetchLiveRanking(true));
+
+      document.getElementById('mobileSidebarBtn').addEventListener('click', () => {
+        const isHidden = document.getElementById('appSidebar').classList.contains('hidden');
+        toggleMobileSidebar(isHidden);
+      });
+      document.getElementById('sidebarBackdrop').addEventListener('click', () => toggleMobileSidebar(false));
 
       document.getElementById('toggleMethodBtn').addEventListener('click', () => {
         document.getElementById('methodologyPanel').classList.toggle('hidden');
@@ -997,10 +1314,14 @@
       document.getElementById('scopeTabs').addEventListener('click', (e) => {
         const btn = e.target.closest('.scope-btn');
         if (!btn) return;
-        state.scope = btn.dataset.scope;
-        state.page = 1;
-        updateScopeButtons();
-        applyFiltersAndSort();
+        setScope(btn.dataset.scope);
+      });
+
+      document.getElementById('sidebarScopeList').addEventListener('click', (e) => {
+        const btn = e.target.closest('.sidebar-scope-btn');
+        if (!btn) return;
+        setScope(btn.dataset.scope);
+        if (window.innerWidth < 1024) toggleMobileSidebar(false);
       });
 
       document.getElementById('badgeFilters').addEventListener('click', (e) => {
@@ -1010,6 +1331,7 @@
         state.page = 1;
         renderBadgeFilters();
         applyFiltersAndSort();
+        if (window.innerWidth < 1024) toggleMobileSidebar(false);
       });
 
       const searchInput = document.getElementById('searchInput');
@@ -1067,7 +1389,6 @@
         if (state.page > 1) {
           state.page--;
           renderList();
-          window.scrollTo({ top: 0, behavior: 'smooth' });
         }
       });
       document.getElementById('nextPageBtn').addEventListener('click', () => {
@@ -1075,7 +1396,6 @@
         if (state.page < totalPages) {
           state.page++;
           renderList();
-          window.scrollTo({ top: 0, behavior: 'smooth' });
         }
       });
       document.getElementById('pageNumbers').addEventListener('click', (e) => {
@@ -1083,10 +1403,8 @@
         if (!btn) return;
         state.page = Number(btn.dataset.page);
         renderList();
-        window.scrollTo({ top: 0, behavior: 'smooth' });
       });
 
-      // Modal events
       document.getElementById('closeModalBtn').addEventListener('click', closeModModal);
       document.getElementById('modModal').addEventListener('click', (e) => {
         if (e.target.id === 'modModal') closeModModal();
@@ -1119,7 +1437,6 @@
       applyFiltersAndSort();
       bindEvents();
       if (typeof lucide !== 'undefined') lucide.createIcons();
-      // Attempt silent live sync from GitHub raw
       fetchLiveRanking(false);
     }
 
