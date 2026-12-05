@@ -1,30 +1,54 @@
 {
   "formatVersion": 1,
   "source": {
-    "index": "https://raw.githubusercontent.com/MDTCopper/mindustry-data-index/main/index-full.json",
-    "repoCreated": "https://raw.githubusercontent.com/MDTCopper/mindustry-data-index/main/state/repo-created.json",
-    "commitStats": "https://raw.githubusercontent.com/MDTCopper/mindustry-data-index/main/state/heat-commit-stats.json",
-    "versions": "https://raw.githubusercontent.com/MDTCopper/mindustry-data-index/main/mindustry/versions.json"
+    "index": "https://raw.githubusercontent.com/DeterMination-Wind/mindustry-mod-index/main/data/index-full.json",
+    "repoCreated": "https://raw.githubusercontent.com/DeterMination-Wind/mindustry-mod-index/main/state/repo-created.json",
+    "commitStats": "https://raw.githubusercontent.com/DeterMination-Wind/mindustry-mod-index/main/state/heat-commit-stats.json",
+    "versions": "https://raw.githubusercontent.com/DeterMination-Wind/mindustry-mod-index/main/data/versions.json"
   },
   "weights": {
-    "popularity": 0.35,
-    "activity": 0.35,
-    "freshness": 0.2,
-    "compatibility": 0.1
+    "popularity": 0.25,
+    "activity": 0.3,
+    "freshness": 0.25,
+    "compatibility": 0.2
   },
   "activity": {
-    "releaseRateWeight": 0.6,
-    "commitWeight": 0.4,
-    "releaseRateCapPerMonth": 20,
-    "commitWindowWeeks": 13
+    "releaseFreshnessWeight": 0.45,
+    "commitConsistencyWeight": 0.35,
+    "releaseCadenceWeight": 0.2,
+    "releaseHalfLifeDays": 60,
+    "commitWindowWeeks": 13,
+    "commitWeeklyCap": 25,
+    "commitDecay": 0.9,
+    "releaseDays90Cap": 6
+  },
+  "momentum": {
+    "downloadWeight": 0.7,
+    "starWeight": 0.3,
+    "releaseDampingAlpha": 0.5,
+    "dailyDownloadsScale": 150,
+    "monthlyStarsScale": 8
+  },
+  "popularity": {
+    "starsWeight": 0.45,
+    "downloadsWeight": 0.3,
+    "affinityWeight": 0.25,
+    "starsScale": 150,
+    "downloadsScale": 120000,
+    "affinityPriorWeight": 2000,
+    "affinityPriorRate": 0.0015,
+    "affinityScalePer1k": 5
   },
   "eligibility": {
     "minStars": 10,
     "minDownloads": 1000,
-    "maxDaysSinceRelease": 365
+    "minStarsOverride": 20,
+    "maxDaysSinceRelease": 270,
+    "minCompatibility": 0.45,
+    "requireValidAsset": true
   },
   "compatibility": {
-    "unsupportedScore": 0.6
+    "unsupportedScore": 0.45
   },
   "officialOwners": [
     "determination-wind"

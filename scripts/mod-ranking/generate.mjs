@@ -1,9 +1,12 @@
 #!/usr/bin/env node
-// Generates remote/mod-ranking.json from MDTCopper/mindustry-data-index.
+// Generates remote/mod-ranking.json from DeterMination-Wind/mindustry-mod-index.
 //
-// The launcher fetches the generated file; weights live in config.json so a
-// ranking tweak does not require a launcher release. The output is intentionally
-// deterministic: the same input data and config always produce the same order.
+// Hybrid v2 algorithm ("maintenance-first + recent-momentum"):
+//   - Zero-anchored log normalization (dead zeros always map to 0.0)
+//   - Active maintenance: 60d half-life release freshness + burst-smoothed 13w commits + 90d release cadence
+//   - Recent momentum (freshness): release-frequency-normalized 28d download delta + 28d star velocity
+//   - Community adoption (popularity): log stars + log downloads + Empirical-Bayes star/download affinity
+//   - Real compatibility: verified from latest release (incl. pre-release) mod.(h)json minGameVersion
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
@@ -15,8 +18,6 @@ const CONFIG_PATH = resolve(HERE, 'config.json');
 const FETCH_TIMEOUT_MS = 60_000;
 const DAY_MS = 86_400_000;
 
-// CI reaches raw.githubusercontent.com directly; local Windows networks often
-// do not. Try direct first, then the same mirrors the launcher uses.
 const FETCH_MIRRORS = [
   (url) => url,
   (url) => `https://gh-proxy.net/${url}`,
@@ -24,7 +25,67 @@ const FETCH_MIRRORS = [
   (url) => `https://gh.llkk.cc/${url}`,
 ];
 
-/** Reads and validates the generator config. */
+function numberOr(value, fallback) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : fallback;
+}
+
+function repoKey(repo) {
+  return String(repo ?? '').trim().toLowerCase();
+}
+
+function clamp01(value) {
+  return Math.max(0, Math.min(1, value));
+}
+
+/** Zero-anchored log-Winsorized normalization: 0 -> 0, >= scale -> 1. */
+function normLog(value, scale) {
+  const x = numberOr(value, 0);
+  const s = Math.max(1e-9, numberOr(scale, 1));
+  if (x <= 0) return 0;
+  return clamp01(Math.log1p(x) / Math.log1p(s));
+}
+
+function parseVersion(value) {
+  const match = /^v?(\d+)(?:\.(\d+))?/i.exec(String(value ?? '').trim());
+  if (!match) return null;
+  return [Number(match[1]), Number(match[2] ?? 0)];
+}
+
+function compareVersions(left, right) {
+  if (left[0] !== right[0]) return left[0] - right[0];
+  return left[1] - right[1];
+}
+
+function latestStableVersion(versions) {
+  for (const release of Array.isArray(versions?.releases) ? versions.releases : []) {
+    const parsed = parseVersion(release?.tag_name);
+    if (parsed) return parsed;
+  }
+  return null;
+}
+
+function supportsVersion(ranges, latest) {
+  if (!Array.isArray(ranges) || latest == null) return false;
+  return ranges.some((range) => {
+    const from = parseVersion(range?.from);
+    const to = parseVersion(range?.to);
+    return from != null && to != null
+      && compareVersions(from, latest) <= 0
+      && compareVersions(latest, to) <= 0;
+  });
+}
+
+function daysSince(iso, now) {
+  if (!iso) return null;
+  const time = Date.parse(iso);
+  return Number.isFinite(time) ? Math.max(0, (now - time) / DAY_MS) : null;
+}
+
+function round(value) {
+  return Math.round(value * 10_000) / 10_000;
+}
+
 async function loadConfig() {
   const config = JSON.parse(await readFile(CONFIG_PATH, 'utf8'));
   const weights = config.weights ?? {};
@@ -36,14 +97,13 @@ async function loadConfig() {
   return config;
 }
 
-/** Fetches one JSON document with a bounded timeout and mirror fallback. */
 async function fetchJson(url, label) {
   let lastError = null;
   for (const mirror of FETCH_MIRRORS) {
     const candidate = mirror(url);
     try {
       const response = await fetch(candidate, {
-        headers: { 'User-Agent': 'Xenon-mod-ranking/1' },
+        headers: { 'User-Agent': 'Xenon-mod-ranking/2' },
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       });
       if (!response.ok) {
@@ -60,12 +120,10 @@ async function fetchJson(url, label) {
   throw new Error(`${label}: ${lastError instanceof Error ? lastError.message : lastError}`);
 }
 
-/** Reads one JSON document from an explicit input directory. */
 async function readJson(path) {
   return JSON.parse(await readFile(path, 'utf8'));
 }
 
-/** Loads the four source documents, optionally from a local input directory. */
 async function loadInputs(config) {
   const inputDir = process.env.MOD_RANKING_INPUT_DIR;
   if (inputDir) {
@@ -85,104 +143,6 @@ async function loadInputs(config) {
   ]);
 }
 
-/** Coerces a JSON value to a finite number. */
-function numberOr(value, fallback) {
-  const number = Number(value);
-  return Number.isFinite(number) ? number : fallback;
-}
-
-/** Lower-cases a repo slug for cross-source joins. */
-function repoKey(repo) {
-  return String(repo ?? '').trim().toLowerCase();
-}
-
-/** Parses `v160.7` / `160` / `160.10` into a comparable tuple. */
-function parseVersion(value) {
-  const match = /^v?(\d+)(?:\.(\d+))?/i.exec(String(value ?? '').trim());
-  if (!match) return null;
-  return [Number(match[1]), Number(match[2] ?? 0)];
-}
-
-/** Compares two version tuples. */
-function compareVersions(left, right) {
-  if (left[0] !== right[0]) return left[0] - right[0];
-  return left[1] - right[1];
-}
-
-/** Returns the newest stable version advertised by the version dataset. */
-function latestStableVersion(versions) {
-  for (const release of Array.isArray(versions?.releases) ? versions.releases : []) {
-    const parsed = parseVersion(release?.tag_name);
-    if (parsed) return parsed;
-  }
-  return null;
-}
-
-/** Returns whether one mod's ranges cover the latest stable version. */
-function supportsVersion(ranges, latest) {
-  if (!Array.isArray(ranges) || latest == null) return false;
-  return ranges.some((range) => {
-    const from = parseVersion(range?.from);
-    const to = parseVersion(range?.to);
-    return from != null && to != null
-      && compareVersions(from, latest) <= 0
-      && compareVersions(latest, to) <= 0;
-  });
-}
-
-/** Builds a value -> percentile map; ties share their average rank. */
-function percentileMap(values) {
-  const count = values.length;
-  const sorted = values
-    .map((value, index) => ({ value, index }))
-    .sort((left, right) => left.value - right.value || left.index - right.index);
-  const result = new Map();
-  let position = 0;
-  while (position < count) {
-    let end = position;
-    while (end + 1 < count && sorted[end + 1].value === sorted[position].value) {
-      end += 1;
-    }
-    const percentile = count > 1 ? ((position + end) / 2) / (count - 1) : 0.5;
-    result.set(sorted[position].value, percentile);
-    position = end + 1;
-  }
-  return result;
-}
-
-/** Sums the newest N weekly commit counts, accepting sparse arrays. */
-function commitsInWindow(weeks, windowWeeks) {
-  if (!Array.isArray(weeks)) return 0;
-  let total = 0;
-  const from = Math.max(0, weeks.length - windowWeeks);
-  for (let index = from; index < weeks.length; index += 1) {
-    total += numberOr(weeks[index], 0);
-  }
-  return total;
-}
-
-/** Returns days since an ISO timestamp, or `null` when it cannot be parsed. */
-function daysSince(iso, now) {
-  if (!iso) return null;
-  const time = Date.parse(iso);
-  return Number.isFinite(time) ? Math.max(0, (now - time) / DAY_MS) : null;
-}
-
-/** Rounds to four decimals for stable JSON output. */
-function round(value) {
-  return Math.round(value * 10_000) / 10_000;
-}
-
-/** Creates a case-insensitive lookup for the repo-created cache. */
-function repoCreatedMap(repoCreated) {
-  const map = new Map();
-  for (const [repo, createdAt] of Object.entries(repoCreated?.repos ?? {})) {
-    map.set(repoKey(repo), createdAt);
-  }
-  return map;
-}
-
-/** Creates a case-insensitive lookup for the weekly commit cache. */
 function commitStatsMap(commitStats) {
   const map = new Map();
   for (const [repo, weeks] of Object.entries(commitStats?.stats ?? {})) {
@@ -192,12 +152,28 @@ function commitStatsMap(commitStats) {
   return map;
 }
 
-/** Adds one badge once, preserving order. */
+/** Burst-smoothed commit consistency over the last N weeks. */
+function computeCommitConsistency(weeks, windowWeeks, weeklyCap, decay) {
+  if (!Array.isArray(weeks) || weeks.length === 0) return 0;
+  const slice = weeks.slice(Math.max(0, weeks.length - windowWeeks));
+  const len = slice.length;
+  if (len === 0) return 0;
+  let activeWeeks = 0;
+  let weightedSum = 0;
+  for (let i = 0; i < len; i += 1) {
+    const c = Math.max(0, numberOr(slice[i], 0));
+    if (c > 0) activeWeeks += 1;
+    const ageWeeks = (len - 1) - i;
+    weightedSum += Math.pow(decay, ageWeeks) * Math.min(c, weeklyCap);
+  }
+  const activeRatio = activeWeeks / windowWeeks;
+  return 0.5 * activeRatio + 0.5 * normLog(weightedSum, 120);
+}
+
 function addBadge(badges, badge) {
   if (badge && !badges.includes(badge)) badges.push(badge);
 }
 
-/** Compares two documents while ignoring their `generatedAt` timestamps. */
 function sameContent(next, previous) {
   if (previous == null || typeof previous !== 'object') return false;
   const strip = (value) => {
@@ -207,32 +183,94 @@ function sameContent(next, previous) {
   return strip(next) === strip(previous);
 }
 
-/** Computes one score row before percentiles are known. */
-function buildRow(mod, config, createdByRepo, commitsByRepo, latestVersion, now) {
+function buildRow(mod, config, commitsByRepo, latestVersion, now) {
   const key = repoKey(mod?.repo);
   const stars = Math.max(0, numberOr(mod?.stars, 0));
   const downloads = Math.max(0, numberOr(mod?.totalDownloads, 0));
   const releaseCount = Math.max(0, numberOr(mod?.releaseCount, 0));
 
-  const createdAt = createdByRepo.get(key);
-  const ageMonths = createdAt
-    ? Math.max(0.5, (now - Date.parse(createdAt)) / DAY_MS / 30)
-    : 24;
-  const releaseRate = Math.min(
-    numberOr(config.activity?.releaseRateCapPerMonth, 20),
-    releaseCount / ageMonths,
-  );
-  const commits = commitsInWindow(
+  // Real release timestamp only (never fall back to commitUpdatedAt)
+  const releaseUpdatedAt = mod?.releaseUpdatedAt ?? null;
+  const releaseDays = daysSince(releaseUpdatedAt, now);
+
+  // 1. Active Maintenance (stored in components.activity)
+  const actCfg = config.activity ?? {};
+  const halfLife = Math.max(1, numberOr(actCfg.releaseHalfLifeDays, 60));
+  const releaseFreshness = releaseDays == null ? 0 : Math.pow(2, -releaseDays / halfLife);
+  const commitConsistency = computeCommitConsistency(
     commitsByRepo.get(key),
-    numberOr(config.activity?.commitWindowWeeks, 13),
+    Math.max(1, numberOr(actCfg.commitWindowWeeks, 13)),
+    Math.max(1, numberOr(actCfg.commitWeeklyCap, 25)),
+    clamp01(numberOr(actCfg.commitDecay, 0.9)),
+  );
+  const releaseDays90 = Math.max(0, numberOr(mod?.releaseDays90d, 0));
+  const releaseCadence = normLog(releaseDays90, Math.max(1, numberOr(actCfg.releaseDays90Cap, 6)));
+
+  const activity = clamp01(
+    numberOr(actCfg.releaseFreshnessWeight, 0.45) * releaseFreshness
+      + numberOr(actCfg.commitConsistencyWeight, 0.35) * commitConsistency
+      + numberOr(actCfg.releaseCadenceWeight, 0.2) * releaseCadence,
   );
 
-  const releaseUpdatedAt = mod?.releaseUpdatedAt ?? mod?.commitUpdatedAt ?? null;
-  const releaseDays = daysSince(releaseUpdatedAt, now);
-  const freshness = releaseDays == null ? 0 : Math.exp(-releaseDays / 90);
-  const compatibility = supportsVersion(mod?.gameVersionRanges, latestVersion)
-    ? 1
-    : numberOr(config.compatibility?.unsupportedScore, 0.6);
+  // 2. Recent Momentum / Freshness (stored in components.freshness)
+  const momCfg = config.momentum ?? {};
+  const spanDays = Math.max(0, numberOr(mod?.historySpanDays28d, 0));
+  const releaseDays28 = Math.max(0, numberOr(mod?.releaseDays28d, 0));
+  let freshness;
+  if (spanDays >= 1 && mod?.downloads28d != null) {
+    const alpha = Math.max(0, numberOr(momCfg.releaseDampingAlpha, 0.5));
+    const damping = 1 + alpha * Math.log1p(Math.max(0, releaseDays28 - 1));
+    const normDailyDownloads = (Math.max(0, numberOr(mod.downloads28d, 0)) / damping) / spanDays;
+    const monthlyStars = (28 * Math.max(0, numberOr(mod?.stars28d, 0))) / spanDays;
+    freshness = clamp01(
+      numberOr(momCfg.downloadWeight, 0.7) * normLog(normDailyDownloads, numberOr(momCfg.dailyDownloadsScale, 150))
+        + numberOr(momCfg.starWeight, 0.3) * normLog(monthlyStars, numberOr(momCfg.monthlyStarsScale, 8)),
+    );
+  } else {
+    // Day-1 cold-start fallback before rolling history spans >= 1 day:
+    // combine true release freshness + release-damped recent activity proxy
+    const damping = 1 + 0.5 * Math.log1p(Math.max(0, releaseDays28 - 1));
+    const organicProxy = releaseDays == null ? 0 : normLog(downloads / Math.max(1, releaseCount) / damping, 15000);
+    freshness = clamp01(0.6 * releaseFreshness + 0.4 * organicProxy);
+  }
+
+  // 3. Quality-Adjusted Community Adoption (stored in components.popularity)
+  const popCfg = config.popularity ?? {};
+  const priorWeight = Math.max(1, numberOr(popCfg.affinityPriorWeight, 2000));
+  const priorRate = Math.max(0, numberOr(popCfg.affinityPriorRate, 0.0015));
+  const ebAffinityPer1k = 1000 * ((stars + priorWeight * priorRate) / (downloads + priorWeight));
+  const popularity = clamp01(
+    numberOr(popCfg.starsWeight, 0.45) * normLog(stars, numberOr(popCfg.starsScale, 150))
+      + numberOr(popCfg.downloadsWeight, 0.3) * normLog(downloads, numberOr(popCfg.downloadsScale, 120000))
+      + numberOr(popCfg.affinityWeight, 0.25) * normLog(ebAffinityPer1k, numberOr(popCfg.affinityScalePer1k, 5)),
+  );
+
+  // 4. Real Compatibility (stored in components.compatibility)
+  let compatibility;
+  if (typeof mod?.compatibilityScore === 'number' && Number.isFinite(mod.compatibilityScore)) {
+    compatibility = clamp01(mod.compatibilityScore);
+  } else {
+    compatibility = supportsVersion(mod?.gameVersionRanges, latestVersion)
+      ? 1
+      : numberOr(config.compatibility?.unsupportedScore, 0.45);
+  }
+
+  const latestCompatible = typeof mod?.latestCompatible === 'boolean'
+    ? mod.latestCompatible
+    : (compatibility >= 1 && latestVersion != null);
+  const prereleaseCompatible = Boolean(mod?.prereleaseCompatible) && !latestCompatible;
+  const hasValidAsset = mod?.latestRelease
+    ? numberOr(mod.latestRelease.assetSize, 0) > 0
+    : releaseUpdatedAt != null;
+
+  const weights = config.weights;
+  const score = clamp01(
+    numberOr(weights.popularity, 0.25) * popularity
+      + numberOr(weights.activity, 0.3) * activity
+      + numberOr(weights.freshness, 0.25) * freshness
+      + numberOr(weights.compatibility, 0.2) * compatibility,
+  );
+
   const heatRank = Math.max(1, numberOr(mod?.ranks?.heat, Number.MAX_SAFE_INTEGER));
 
   return {
@@ -240,21 +278,24 @@ function buildRow(mod, config, createdByRepo, commitsByRepo, latestVersion, now)
     key,
     stars,
     downloads,
-    releaseCount,
-    releaseRate,
-    commits,
     releaseDays,
-    freshness,
-    compatibility,
+    hasValidAsset,
+    latestCompatible,
+    prereleaseCompatible,
     heatRank,
-    score: 0,
+    components: {
+      popularity,
+      activity,
+      freshness,
+      compatibility,
+    },
+    score,
     rank: 0,
     popularRank: 0,
   };
 }
 
-/** Adds a badge set to one row using the configured owner/bundle rules. */
-function badgesFor(row, config, latestVersion) {
+function badgesFor(row, config) {
   const badges = [];
   const owner = row.key.includes('/') ? row.key.slice(0, row.key.indexOf('/')) : '';
   const officialOwners = Array.isArray(config.officialOwners)
@@ -266,71 +307,42 @@ function badgesFor(row, config, latestVersion) {
   for (const [repo, badge] of Object.entries(bundles)) {
     if (repoKey(repo) === row.key) addBadge(badges, String(badge));
   }
-  if (row.compatibility >= 1 && latestVersion != null) addBadge(badges, 'latest-compatible');
+  if (row.latestCompatible) addBadge(badges, 'latest-compatible');
+  else if (row.prereleaseCompatible) addBadge(badges, 'prerelease-compatible');
   return badges;
 }
 
-/** Runs the generator and writes the ranking file. */
 async function main() {
   const config = await loadConfig();
-  const [index, repoCreated, commitStats, versions] = await loadInputs(config);
+  const [index, _repoCreated, commitStats, versions] = await loadInputs(config);
 
   const mods = Array.isArray(index?.mods) ? index.mods : [];
   if (mods.length === 0) throw new Error('mod index returned no mods');
 
   const latestVersion = latestStableVersion(versions);
   const latestVersionText = latestVersion == null
-    ? null
+    ? (index?.latestGameVersion ?? null)
     : `${latestVersion[0]}.${latestVersion[1]}`;
-  const createdByRepo = repoCreatedMap(repoCreated);
   const commitsByRepo = commitStatsMap(commitStats);
   const now = Date.now();
 
-  const rows = mods.map((mod) => buildRow(
-    mod, config, createdByRepo, commitsByRepo, latestVersion, now,
-  ));
+  const rows = mods.map((mod) => buildRow(mod, config, commitsByRepo, latestVersion, now));
 
-  const downloadPercentile = percentileMap(rows.map((row) => row.downloads));
-  const starPercentile = percentileMap(rows.map((row) => row.stars));
-  // log1p keeps a single hyperactive repo from flattening everyone else's
-  // release-rate percentile; the cap already bounds the raw input.
-  const releaseRatePercentile = percentileMap(rows.map((row) => Math.log1p(row.releaseRate)));
-  const commitPercentile = percentileMap(rows.map((row) => row.commits));
-  const freshnessPercentile = percentileMap(rows.map((row) => row.freshness));
-
-  const weights = config.weights;
-  const releaseRateWeight = numberOr(config.activity?.releaseRateWeight, 0.6);
-  const commitWeight = numberOr(config.activity?.commitWeight, 0.4);
-  const activityWeightSum = releaseRateWeight + commitWeight;
-  if (Math.abs(activityWeightSum - 1) > 0.0001) {
-    throw new Error(`activity weights must sum to 1.0, got ${activityWeightSum}`);
-  }
+  const elig = config.eligibility ?? {};
+  const minStars = numberOr(elig.minStars, 10);
+  const minDownloads = numberOr(elig.minDownloads, 1000);
+  const minStarsOverride = numberOr(elig.minStarsOverride, 20);
+  const maxDaysSinceRelease = numberOr(elig.maxDaysSinceRelease, 270);
+  const minCompatibility = numberOr(elig.minCompatibility, 0.45);
+  const requireValidAsset = elig.requireValidAsset !== false;
 
   for (const row of rows) {
-    const popularity = 0.6 * downloadPercentile.get(row.downloads)
-      + 0.4 * starPercentile.get(row.stars);
-    const activity = releaseRateWeight * releaseRatePercentile.get(Math.log1p(row.releaseRate))
-      + commitWeight * commitPercentile.get(row.commits);
-    row.components = {
-      popularity,
-      activity,
-      freshness: freshnessPercentile.get(row.freshness),
-      compatibility: row.compatibility,
-    };
-    row.score = numberOr(weights.popularity, 0) * popularity
-      + numberOr(weights.activity, 0) * activity
-      + numberOr(weights.freshness, 0) * freshnessPercentile.get(row.freshness)
-      + numberOr(weights.compatibility, 0) * row.compatibility;
-  }
-
-  const eligibility = config.eligibility ?? {};
-  const minStars = numberOr(eligibility.minStars, 10);
-  const minDownloads = numberOr(eligibility.minDownloads, 1000);
-  const maxDaysSinceRelease = numberOr(eligibility.maxDaysSinceRelease, 365);
-  for (const row of rows) {
-    row.eligible = (row.stars >= minStars || row.downloads >= minDownloads)
+    row.eligible = row.stars >= minStars
+      && (row.downloads >= minDownloads || row.stars >= minStarsOverride)
       && row.releaseDays != null
-      && row.releaseDays <= maxDaysSinceRelease;
+      && row.releaseDays <= maxDaysSinceRelease
+      && (!requireValidAsset || row.hasValidAsset)
+      && row.components.compatibility >= minCompatibility;
   }
 
   const ranked = rows
@@ -338,20 +350,19 @@ async function main() {
     .sort((left, right) => right.score - left.score
       || right.components.activity - left.components.activity
       || left.key.localeCompare(right.key));
-  ranked.forEach((row, indexValue) => {
-    row.rank = indexValue + 1;
-  });
+  ranked.forEach((row, idx) => { row.rank = idx + 1; });
 
   const popular = [...rows].sort((left, right) => left.heatRank - right.heatRank
     || right.score - left.score
     || left.key.localeCompare(right.key));
-  popular.forEach((row, indexValue) => {
-    row.popularRank = indexValue + 1;
-  });
+  popular.forEach((row, idx) => { row.popularRank = idx + 1; });
 
-  const ordered = [...ranked, ...rows
-    .filter((row) => !row.eligible)
-    .sort((left, right) => right.score - left.score || left.key.localeCompare(right.key))];
+  const ordered = [
+    ...ranked,
+    ...rows
+      .filter((row) => !row.eligible)
+      .sort((left, right) => right.score - left.score || left.key.localeCompare(right.key)),
+  ];
 
   const entries = ordered.map((row) => ({
     repo: row.repo,
@@ -366,36 +377,37 @@ async function main() {
       freshness: round(row.components.freshness),
       compatibility: round(row.components.compatibility),
     },
-    badges: badgesFor(row, config, latestVersion),
+    badges: badgesFor(row, config),
   }));
 
+  const weights = config.weights;
   const output = {
     formatVersion: numberOr(config.formatVersion, 1),
     methodology: {
-      name: 'Xenon recommendation',
-      axis: 'maintenance-first',
+      name: 'Xenon daily recommendation v2',
+      axis: 'maintenance-first + recent-momentum',
       latestGameVersion: latestVersionText,
       weights: {
-        popularity: numberOr(weights.popularity, 0),
-        activity: numberOr(weights.activity, 0),
-        freshness: numberOr(weights.freshness, 0),
-        compatibility: numberOr(weights.compatibility, 0),
+        popularity: numberOr(weights.popularity, 0.25),
+        activity: numberOr(weights.activity, 0.3),
+        freshness: numberOr(weights.freshness, 0.25),
+        compatibility: numberOr(weights.compatibility, 0.2),
       },
-      activity: {
-        releaseRateWeight,
-        commitWeight,
-        releaseRateCapPerMonth: numberOr(config.activity?.releaseRateCapPerMonth, 20),
-        commitWindowWeeks: numberOr(config.activity?.commitWindowWeeks, 13),
+      activity: config.activity,
+      momentum: config.momentum,
+      eligibility: {
+        minStars,
+        minDownloads,
+        minStarsOverride,
+        maxDaysSinceRelease,
+        minCompatibility,
       },
-      eligibility: { minStars, minDownloads, maxDaysSinceRelease },
       source: config.source,
     },
     entries,
   };
 
   const outputPath = resolve(ROOT, config.output ?? 'remote/mod-ranking.json');
-  // Keep the previous timestamp when only the clock changed, so the daily
-  // workflow does not create empty commits.
   let generatedAt = new Date().toISOString();
   try {
     const previous = JSON.parse(await readFile(outputPath, 'utf8'));
@@ -403,8 +415,9 @@ async function main() {
       generatedAt = String(previous.generatedAt ?? generatedAt);
     }
   } catch {
-    // First run or an unreadable previous file: use the fresh timestamp.
+    // First run or unreadable previous file.
   }
+
   const document = {
     formatVersion: output.formatVersion,
     generatedAt,
@@ -415,10 +428,10 @@ async function main() {
   await writeFile(outputPath, `${JSON.stringify(document, null, 2)}\n`, 'utf8');
 
   const top = entries.filter((entry) => entry.rank > 0).slice(0, 10);
-  console.log(`Wrote ${entries.length} entries to ${outputPath}`);
+  console.log(`Wrote ${entries.length} entries (${ranked.length} eligible) to ${outputPath}`);
   console.log(`Latest game version: ${latestVersionText ?? 'unknown'}`);
   for (const entry of top) {
-    console.log(`  #${entry.rank} ${entry.repo} score=${entry.score}`);
+    console.log(`  #${entry.rank} ${entry.repo} score=${entry.score} badges=[${entry.badges.join(',')}]`);
   }
 }
 
