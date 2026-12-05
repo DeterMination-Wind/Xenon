@@ -49,7 +49,7 @@ Xenon 源自 [HMCL](https://github.com/HMCL-dev/HMCL)，但工作流完全围绕
 ## 与竞品的比较
 
 <!-- LAST_UPDATED:START -->
-最后更新：**v2.2.2**（2026-12-04）
+最后更新：**v2.2.2**（2026-12-05）
 <!-- LAST_UPDATED:END -->
 
 > 按各项目公开文档、源码与 GitHub REST API 整理，2026-11-27 复核。竞品能力可能随版本变化，请以各自项目为准。
