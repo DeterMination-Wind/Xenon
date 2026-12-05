@@ -160,4 +160,39 @@ public final class MindustryModsIndexRepositoryTest {
         assertEquals("v2.0", fromRelease.tag());
         assertEquals("java", fromRelease.modType());
     }
+
+    /// Parses the wrapped `{"mods":[...]}` payload emitted by `mindustry-mod-index`.
+    @Test
+    public void parsesSelfMaintainedModIndexFormat() {
+        String json = """
+                {
+                  "formatVersion": 1,
+                  "mods": [
+                    {
+                      "repo": "Twcash/Aquarion",
+                      "name": "aquarion",
+                      "displayName": "Aquarion",
+                      "author": "Twcash",
+                      "description": "Ocean planet mod",
+                      "modType": "java",
+                      "stars": 136,
+                      "releaseUpdatedAt": "2026-12-01T10:00:00Z",
+                      "latestRelease": {
+                        "tag": "4.5.1",
+                        "downloadUrl": "https://example.invalid/aquarion.jar"
+                      }
+                    }
+                  ]
+                }
+                """;
+
+        List<MindustryRemoteMod> mods = MindustryModsIndexRepository.parse(json);
+        assertEquals(1, mods.size());
+        MindustryRemoteMod mod = mods.get(0);
+        assertEquals("Twcash/Aquarion", mod.getRepo());
+        assertEquals("4.5.1", mod.getLatestTag());
+        assertEquals("https://example.invalid/aquarion.jar", mod.getDownloadUrl());
+        assertEquals("java", mod.getModType());
+        assertEquals(Instant.parse("2026-12-01T10:00:00Z"), mod.getLastUpdated());
+    }
 }

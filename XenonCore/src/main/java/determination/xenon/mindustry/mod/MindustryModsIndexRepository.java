@@ -62,12 +62,20 @@ import java.util.Set;
 @NotNullByDefault
 public final class MindustryModsIndexRepository {
 
-    /// Upstream URL of the community index (`Anuken/MindustryMods`, master branch).
+    /// Upstream URL of the self-maintained Xenon mod index (`DeterMination-Wind/mindustry-mod-index`).
     public static final String INDEX_URL =
+            "https://raw.githubusercontent.com/DeterMination-Wind/mindustry-mod-index/main/data/index-full.json";
+
+    /// Pre-cached copy of the index on the project mirror.
+    public static final String MIRROR_INDEX_URL =
+            "http://play.mindustry.men/github/raw/DeterMination-Wind/mindustry-mod-index/main/data/index-full.json";
+
+    /// Legacy fallback index (`Anuken/MindustryMods`) used if the primary index is unreachable.
+    public static final String FALLBACK_INDEX_URL =
             "https://raw.githubusercontent.com/Anuken/MindustryMods/master/mods.json";
 
-    /// Pre-cached copy of the same index on the project mirror.
-    public static final String MIRROR_INDEX_URL =
+    /// Pre-cached copy of the legacy index on the project mirror.
+    public static final String LEGACY_MIRROR_INDEX_URL =
             "http://play.mindustry.men/github/repos/Anuken/mindustry-mods/mods.json";
 
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
@@ -198,6 +206,9 @@ public final class MindustryModsIndexRepository {
         uris.add(NetworkUtils.resolvePlayMirrorIp(URI.create(MIRROR_INDEX_URL)));
         uris.add(URI.create(mirror.wrap(INDEX_URL)));
         uris.add(URI.create(INDEX_URL));
+        uris.add(NetworkUtils.resolvePlayMirrorIp(URI.create(LEGACY_MIRROR_INDEX_URL)));
+        uris.add(URI.create(mirror.wrap(FALLBACK_INDEX_URL)));
+        uris.add(URI.create(FALLBACK_INDEX_URL));
         return List.copyOf(uris);
     }
 
@@ -298,12 +309,21 @@ public final class MindustryModsIndexRepository {
         @Nullable String displayName = string(obj, "displayName");
         @Nullable String author = string(obj, "author");
         @Nullable String description = string(obj, "description");
-        @Nullable String latestTag = firstNonBlank(string(obj, "latestTag"), string(obj, "version"));
-        @Nullable String downloadUrl = firstNonBlank(string(obj, "downloadUrl"), string(obj, "download"));
+        @Nullable JsonObject latestRelease = obj.has("latestRelease") && obj.get("latestRelease").isJsonObject()
+                ? obj.getAsJsonObject("latestRelease")
+                : null;
+        @Nullable String latestTag = firstNonBlank(
+                firstNonBlank(string(obj, "latestTag"), latestRelease == null ? null : string(latestRelease, "tag")),
+                string(obj, "version"));
+        @Nullable String downloadUrl = firstNonBlank(
+                firstNonBlank(string(obj, "downloadUrl"), string(obj, "download")),
+                latestRelease == null ? null : string(latestRelease, "downloadUrl"));
         int stars = intValue(obj, "stars", 0);
         int issues = intValue(obj, "issues", 0);
         @Nullable String iconUrl = firstNonBlank(string(obj, "icon"), string(obj, "iconUrl"));
-        @Nullable Instant lastUpdated = instant(obj, "lastUpdated");
+        @Nullable Instant lastUpdated = firstNonNull(
+                instant(obj, "lastUpdated"),
+                firstNonNull(instant(obj, "releaseUpdatedAt"), instant(obj, "commitUpdatedAt")));
         List<String> dependencies = stringArray(obj, "dependencies");
         @Nullable String modType = parseModType(obj);
         List<MindustryModVersion.RemoteVersion> versions = parseVersions(obj);

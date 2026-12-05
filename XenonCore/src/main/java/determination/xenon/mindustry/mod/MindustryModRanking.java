@@ -37,7 +37,7 @@ import java.util.Optional;
 
 /// Parsed snapshot of the Xenon recommendation ranking.
 ///
-/// The ranking is generated from `MDTCopper/mindustry-data-index` by
+/// The ranking is generated from `DeterMination-Wind/mindustry-mod-index` by
 /// `scripts/mod-ranking/generate.mjs` and served as a small JSON document.
 /// Every field is parsed defensively: a malformed entry is skipped instead of
 /// failing the whole snapshot.
