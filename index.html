@@ -1085,14 +1085,7 @@
       const useDelta = state.chartMetric === 'delta' && multiPoint;
 
       const subtitleEl = document.getElementById('lineChartSubtitle');
-      const srcNote = state.history && state.history.source === 'mdtcopper-temp'
-        ? ' · 临时使用 MDTCopper 历史快照，自建索引满 2 天后自动切换'
-        : '';
-      if (multiPoint) {
-        subtitleEl.textContent = `每条折线代表 1 个模组（近期下载量第 ${from}–${to} 名），横轴为时间（采样间隔 ${state.sampleIntervalDays} 天，共 ${sampledIdx.length} 个采样点${srcNote}）`;
-      } else {
-        subtitleEl.textContent = `每条折线代表 1 个模组（第 ${from}–${to} 名），横轴为时间（采样间隔 ${state.sampleIntervalDays} 天；当前已采集 1 个时间点 ${rawDates[0]}，每日 CI 追加采样后自动连线）`;
-      }
+      subtitleEl.textContent = `每条折线代表 1 个模组（近期下载量第 ${from}–${to} 名），横轴为时间`;
 
       document.querySelectorAll('.chart-metric-btn').forEach(btn => {
         btn.classList.toggle('is-active', btn.dataset.metric === state.chartMetric);
