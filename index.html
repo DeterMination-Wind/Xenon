@@ -356,7 +356,7 @@
         </span>
         <button id="refreshBtn" type="button" class="sys-btn-primary mac-transition inline-flex items-center gap-1.5">
           <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
-          <span class="hidden sm:inline">刷新数据</span>
+          <span id="refreshBtnText" class="hidden sm:inline">刷新数据</span>
         </button>
         <a href="https://github.com/DeterMination-Wind/Xenon/blob/main/remote/mod-ranking.json" target="_blank" rel="noopener noreferrer" title="查看数据源 JSON" class="sys-btn-secondary mac-transition inline-flex items-center gap-1">
           <i data-lucide="github" class="w-3.5 h-3.5"></i>
@@ -728,7 +728,7 @@
   </div>
 
   <!-- macOS Popover Toast -->
-  <div id="toast" class="hidden fixed bottom-5 right-5 z-50 mac-popover px-3.5 py-2 text-[12px] text-white/95"></div>
+  <div id="toast" class="hidden fixed top-16 right-5 z-50 mac-popover px-3.5 py-2 text-[12px] text-white/95"></div>
 
   <script>
     const LIVE_JSON_URL = 'https://raw.githubusercontent.com/DeterMination-Wind/Xenon/main/remote/mod-ranking.json';
@@ -1256,9 +1256,10 @@
       });
     }
 
-    async function fetchDownloadHistory() {
+    async function fetchDownloadHistory(manual) {
       try {
-        const res = await fetch(HISTORY_JSON_URL, { cache: 'no-store' });
+        const url = manual ? `${HISTORY_JSON_URL}?t=${Date.now()}` : HISTORY_JSON_URL;
+        const res = await fetch(url, { cache: 'no-store' });
         if (!res.ok) return;
         const json = await res.json();
         if (json && Array.isArray(json.dates) && json.dates.length >= 2 && json.repos) {
@@ -1623,9 +1624,12 @@
 
     async function fetchLiveRanking(manual) {
       const btn = document.getElementById('refreshBtn');
+      const btnText = document.getElementById('refreshBtnText');
       btn.disabled = true;
+      if (btnText && manual) btnText.textContent = '刷新中...';
       try {
-        const res = await fetch(LIVE_JSON_URL, { cache: 'no-store' });
+        const url = manual ? `${LIVE_JSON_URL}?t=${Date.now()}` : LIVE_JSON_URL;
+        const res = await fetch(url, { cache: 'no-store' });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const json = await res.json();
         if (!json || !Array.isArray(json.entries)) throw new Error('Invalid JSON structure');
@@ -1635,11 +1639,12 @@
         updateHeaderAndKpis();
         renderBadgeFilters();
         applyFiltersAndSort();
-        if (manual) showToast(`已同步最新数据（共 ${json.entries.length} 个模组）`);
+        if (manual) showToast(`已是最新数据 · 生成于 ${formatDate(json.generatedAt)}`);
       } catch (err) {
         if (manual) showToast('实时拉取失败，继续使用内置快照');
       } finally {
         btn.disabled = false;
+        if (btnText) btnText.textContent = '刷新数据';
       }
     }
 
@@ -1678,7 +1683,7 @@
     }
 
     function bindEvents() {
-      document.getElementById('refreshBtn').addEventListener('click', () => { fetchLiveRanking(true); fetchDownloadHistory(); });
+      document.getElementById('refreshBtn').addEventListener('click', () => { fetchLiveRanking(true); fetchDownloadHistory(true); });
 
       document.getElementById('mobileSidebarBtn').addEventListener('click', () => {
         const isHidden = document.getElementById('appSidebar').classList.contains('hidden');
