@@ -49,7 +49,7 @@ Captured from a real Xenon 2.1.0 session on Windows (light theme, local instance
 ## Comparison with other launchers
 
 <!-- LAST_UPDATED:START -->
-Last updated: **v2.2.2** (2026-12-05)
+Last updated: **v2.2.2** (2026-12-06)
 <!-- LAST_UPDATED:END -->
 
 > Compiled from public project documentation, sources and the GitHub REST API; re-checked 2026-11-27. Competitor capabilities change over time; treat each project as the source of truth.
