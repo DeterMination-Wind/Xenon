@@ -3,9 +3,11 @@
 //
 // Hybrid v2 algorithm ("maintenance-first + recent-momentum"):
 //   - Zero-anchored log normalization (dead zeros always map to 0.0)
-//   - Active maintenance: 60d half-life release freshness + burst-smoothed 13w commits + 90d release cadence
-//   - Recent momentum (freshness): release-frequency-normalized 28d download delta + 28d star velocity
-//   - Community adoption (popularity): log stars + log downloads + Empirical-Bayes star/download affinity
+//   - Active maintenance: 60d release freshness + burst-smoothed 13w commits (active truncation fix)
+//     + 90d release cadence + mature v160 stable protection for proven high-star mods
+//   - Recent momentum (freshness): relative growth rate + absolute delta (with release & churn damping)
+//     + 28d star velocity without short-window inflation
+//   - Community adoption (popularity): stars + churn-adjusted downloads + Empirical-Bayes star affinity
 //   - Real compatibility: verified from latest release (incl. pre-release) mod.(h)json minGameVersion
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -38,7 +40,6 @@ function clamp01(value) {
   return Math.max(0, Math.min(1, value));
 }
 
-/** Zero-anchored log-Winsorized normalization: 0 -> 0, >= scale -> 1. */
 function normLog(value, scale) {
   const x = numberOr(value, 0);
   const s = Math.max(1e-9, numberOr(scale, 1));
@@ -152,22 +153,31 @@ function commitStatsMap(commitStats) {
   return map;
 }
 
-/** Burst-smoothed commit consistency over the last N weeks. */
+/** Burst-smoothed commit consistency over the last N weeks with active-truncation compensation. */
 function computeCommitConsistency(weeks, windowWeeks, weeklyCap, decay) {
   if (!Array.isArray(weeks) || weeks.length === 0) return 0;
   const slice = weeks.slice(Math.max(0, weeks.length - windowWeeks));
   const len = slice.length;
   if (len === 0) return 0;
   let activeWeeks = 0;
+  let totalCommits = 0;
   let weightedSum = 0;
   for (let i = 0; i < len; i += 1) {
     const c = Math.max(0, numberOr(slice[i], 0));
     if (c > 0) activeWeeks += 1;
+    totalCommits += c;
     const ageWeeks = (len - 1) - i;
     weightedSum += Math.pow(decay, ageWeeks) * Math.min(c, weeklyCap);
   }
+  const recent2w = (len >= 2 ? Math.max(0, numberOr(slice[len - 2], 0)) : 0)
+    + Math.max(0, numberOr(slice[len - 1], 0));
   const activeRatio = activeWeeks / windowWeeks;
-  return 0.5 * activeRatio + 0.5 * normLog(weightedSum, 120);
+  let consistency = 0.5 * activeRatio + 0.5 * normLog(weightedSum, 120);
+  // Compensate GraphQL history(first: 100) truncation only when actively committing in last 2 weeks
+  if (totalCommits >= 95 && activeWeeks < 8 && recent2w > 0) {
+    consistency = Math.max(consistency, 0.88);
+  }
+  return clamp01(consistency);
 }
 
 function addBadge(badges, badge) {
@@ -189,11 +199,35 @@ function buildRow(mod, config, commitsByRepo, latestVersion, now) {
   const downloads = Math.max(0, numberOr(mod?.totalDownloads, 0));
   const releaseCount = Math.max(0, numberOr(mod?.releaseCount, 0));
 
-  // Real release timestamp only (never fall back to commitUpdatedAt)
   const releaseUpdatedAt = mod?.releaseUpdatedAt ?? null;
   const releaseDays = daysSince(releaseUpdatedAt, now);
 
-  // 1. Active Maintenance (stored in components.activity)
+  // Compatibility first so mature v160 stable protection can use verified latestCompatible
+  let compatibility;
+  if (typeof mod?.compatibilityScore === 'number' && Number.isFinite(mod.compatibilityScore)) {
+    compatibility = clamp01(mod.compatibilityScore);
+  } else {
+    compatibility = supportsVersion(mod?.gameVersionRanges, latestVersion)
+      ? 1
+      : numberOr(config.compatibility?.unsupportedScore, 0.45);
+  }
+  const latestCompatible = typeof mod?.latestCompatible === 'boolean'
+    ? mod.latestCompatible
+    : (compatibility >= 1 && latestVersion != null);
+  const prereleaseCompatible = Boolean(mod?.prereleaseCompatible) && !latestCompatible;
+  const hasValidAsset = mod?.latestRelease
+    ? numberOr(mod.latestRelease.assetSize, 0) > 0
+    : releaseUpdatedAt != null;
+
+  // Discount auto-updater / ultra-high-churn release inflation
+  const momCfg = config.momentum ?? {};
+  const churnThreshold = numberOr(momCfg.churnThresholdReleases, 150);
+  const churnAlpha = Math.max(0, numberOr(momCfg.churnDampingAlpha, 0.45));
+  const churnFactor = releaseCount > churnThreshold
+    ? 1 / (1 + churnAlpha * Math.log1p((releaseCount - churnThreshold) / 80))
+    : 1;
+
+  // 1. Active Maintenance (components.activity)
   const actCfg = config.activity ?? {};
   const halfLife = Math.max(1, numberOr(actCfg.releaseHalfLifeDays, 60));
   const releaseFreshness = releaseDays == null ? 0 : Math.pow(2, -releaseDays / halfLife);
@@ -206,14 +240,22 @@ function buildRow(mod, config, commitsByRepo, latestVersion, now) {
   const releaseDays90 = Math.max(0, numberOr(mod?.releaseDays90d, 0));
   const releaseCadence = normLog(releaseDays90, Math.max(1, numberOr(actCfg.releaseDays90Cap, 6)));
 
-  const activity = clamp01(
+  let activity = clamp01(
     numberOr(actCfg.releaseFreshnessWeight, 0.45) * releaseFreshness
       + numberOr(actCfg.commitConsistencyWeight, 0.35) * commitConsistency
       + numberOr(actCfg.releaseCadenceWeight, 0.2) * releaseCadence,
   );
 
-  // 2. Recent Momentum / Freshness (stored in components.freshness)
-  const momCfg = config.momentum ?? {};
+  // Mature v160 stable protection for proven high-star mods that don't need frequent hotfixes
+  const matureMinStars = numberOr(actCfg.matureStableMinStars, 50);
+  const matureMinDays = numberOr(actCfg.matureStableMinDays, 45);
+  const matureHalfLife = Math.max(1, numberOr(actCfg.matureStableHalfLifeDays, 150));
+  if (latestCompatible && stars >= matureMinStars && releaseDays != null && releaseDays >= matureMinDays) {
+    const matureFreshness = Math.pow(2, -releaseDays / matureHalfLife);
+    activity = clamp01(Math.max(activity, 0.72 * matureFreshness + 0.15 * commitConsistency));
+  }
+
+  // 2. Recent Momentum (components.freshness): relative growth rate + absolute delta + 28d star velocity
   const spanDays = Math.max(0, numberOr(mod?.historySpanDays28d, 0));
   const releaseDays28 = Math.max(0, numberOr(mod?.releaseDays28d, 0));
   let freshness;
@@ -221,54 +263,44 @@ function buildRow(mod, config, commitsByRepo, latestVersion, now) {
     const alpha = Math.max(0, numberOr(momCfg.releaseDampingAlpha, 0.5));
     const damping = 1 + alpha * Math.log1p(Math.max(0, releaseDays28 - 1));
     const effectiveDlSpan = Math.max(spanDays, numberOr(momCfg.minDownloadSpanDays, 3));
-    const effectiveStarSpan = Math.max(spanDays, numberOr(momCfg.minStarSpanDays, 14));
-    const normDailyDownloads = (Math.max(0, numberOr(mod.downloads28d, 0)) / damping) / effectiveDlSpan;
+    const effectiveStarSpan = Math.max(spanDays, numberOr(momCfg.minStarSpanDays, 28));
+
+    const effectiveDownloads = Math.max(0, numberOr(mod.downloads28d, 0)) * churnFactor;
+    const normDailyDownloads = (effectiveDownloads / damping) / effectiveDlSpan;
+    const absMom = normLog(normDailyDownloads, numberOr(momCfg.dailyDownloadsScale, 150));
+    const relPer1kPerDay = (normDailyDownloads / (downloads + 1000)) * 1000;
+    const relMom = normLog(relPer1kPerDay, numberOr(momCfg.relativeDownloadsPer1kScale, 10));
+    const dlMom = numberOr(momCfg.absoluteDownloadShare, 0.45) * absMom
+      + numberOr(momCfg.relativeDownloadShare, 0.55) * relMom;
+
     const monthlyStars = (28 * Math.max(0, numberOr(mod?.stars28d, 0))) / effectiveStarSpan;
+    const starMom = normLog(monthlyStars, numberOr(momCfg.monthlyStarsScale, 8));
+
     freshness = clamp01(
-      numberOr(momCfg.downloadWeight, 0.7) * normLog(normDailyDownloads, numberOr(momCfg.dailyDownloadsScale, 150))
-        + numberOr(momCfg.starWeight, 0.3) * normLog(monthlyStars, numberOr(momCfg.monthlyStarsScale, 8)),
+      numberOr(momCfg.downloadWeight, 0.8) * dlMom
+        + numberOr(momCfg.starWeight, 0.2) * starMom,
     );
   } else {
-    // Day-1 cold-start fallback before rolling history spans >= 1 day:
-    // combine true release freshness + release-damped recent activity proxy
     const damping = 1 + 0.5 * Math.log1p(Math.max(0, releaseDays28 - 1));
-    const organicProxy = releaseDays == null ? 0 : normLog(downloads / Math.max(1, releaseCount) / damping, 15000);
+    const organicProxy = releaseDays == null ? 0 : normLog((downloads * churnFactor) / Math.max(1, releaseCount) / damping, 15000);
     freshness = clamp01(0.6 * releaseFreshness + 0.4 * organicProxy);
   }
 
-  // 3. Quality-Adjusted Community Adoption (stored in components.popularity)
+  // 3. Community Adoption & Quality Affinity (components.popularity)
   const popCfg = config.popularity ?? {};
   const priorWeight = Math.max(1, numberOr(popCfg.affinityPriorWeight, 2000));
   const priorRate = Math.max(0, numberOr(popCfg.affinityPriorRate, 0.0015));
   const ebAffinityPer1k = 1000 * ((stars + priorWeight * priorRate) / (downloads + priorWeight));
   const popularity = clamp01(
-    numberOr(popCfg.starsWeight, 0.45) * normLog(stars, numberOr(popCfg.starsScale, 150))
-      + numberOr(popCfg.downloadsWeight, 0.3) * normLog(downloads, numberOr(popCfg.downloadsScale, 120000))
-      + numberOr(popCfg.affinityWeight, 0.25) * normLog(ebAffinityPer1k, numberOr(popCfg.affinityScalePer1k, 5)),
+    numberOr(popCfg.starsWeight, 0.4) * normLog(stars, numberOr(popCfg.starsScale, 150))
+      + numberOr(popCfg.downloadsWeight, 0.2) * normLog(downloads * churnFactor, numberOr(popCfg.downloadsScale, 120000))
+      + numberOr(popCfg.affinityWeight, 0.4) * normLog(ebAffinityPer1k, numberOr(popCfg.affinityScalePer1k, 5)),
   );
-
-  // 4. Real Compatibility (stored in components.compatibility)
-  let compatibility;
-  if (typeof mod?.compatibilityScore === 'number' && Number.isFinite(mod.compatibilityScore)) {
-    compatibility = clamp01(mod.compatibilityScore);
-  } else {
-    compatibility = supportsVersion(mod?.gameVersionRanges, latestVersion)
-      ? 1
-      : numberOr(config.compatibility?.unsupportedScore, 0.45);
-  }
-
-  const latestCompatible = typeof mod?.latestCompatible === 'boolean'
-    ? mod.latestCompatible
-    : (compatibility >= 1 && latestVersion != null);
-  const prereleaseCompatible = Boolean(mod?.prereleaseCompatible) && !latestCompatible;
-  const hasValidAsset = mod?.latestRelease
-    ? numberOr(mod.latestRelease.assetSize, 0) > 0
-    : releaseUpdatedAt != null;
 
   const weights = config.weights;
   const score = clamp01(
-    numberOr(weights.popularity, 0.25) * popularity
-      + numberOr(weights.activity, 0.3) * activity
+    numberOr(weights.popularity, 0.15) * popularity
+      + numberOr(weights.activity, 0.4) * activity
       + numberOr(weights.freshness, 0.25) * freshness
       + numberOr(weights.compatibility, 0.2) * compatibility,
   );
@@ -390,8 +422,8 @@ async function main() {
       axis: 'maintenance-first + recent-momentum',
       latestGameVersion: latestVersionText,
       weights: {
-        popularity: numberOr(weights.popularity, 0.25),
-        activity: numberOr(weights.activity, 0.3),
+        popularity: numberOr(weights.popularity, 0.15),
+        activity: numberOr(weights.activity, 0.4),
         freshness: numberOr(weights.freshness, 0.25),
         compatibility: numberOr(weights.compatibility, 0.2),
       },
