@@ -7,8 +7,8 @@
     "versions": "https://raw.githubusercontent.com/DeterMination-Wind/mindustry-mod-index/main/data/versions.json"
   },
   "weights": {
-    "popularity": 0.25,
-    "activity": 0.3,
+    "popularity": 0.15,
+    "activity": 0.4,
     "freshness": 0.25,
     "compatibility": 0.2
   },
@@ -27,7 +27,9 @@
     "starWeight": 0.3,
     "releaseDampingAlpha": 0.5,
     "dailyDownloadsScale": 150,
-    "monthlyStarsScale": 8
+    "monthlyStarsScale": 8,
+    "minStarSpanDays": 14,
+    "minDownloadSpanDays": 3
   },
   "popularity": {
     "starsWeight": 0.45,

@@ -220,8 +220,10 @@ function buildRow(mod, config, commitsByRepo, latestVersion, now) {
   if (spanDays >= 1 && mod?.downloads28d != null) {
     const alpha = Math.max(0, numberOr(momCfg.releaseDampingAlpha, 0.5));
     const damping = 1 + alpha * Math.log1p(Math.max(0, releaseDays28 - 1));
-    const normDailyDownloads = (Math.max(0, numberOr(mod.downloads28d, 0)) / damping) / spanDays;
-    const monthlyStars = (28 * Math.max(0, numberOr(mod?.stars28d, 0))) / spanDays;
+    const effectiveDlSpan = Math.max(spanDays, numberOr(momCfg.minDownloadSpanDays, 3));
+    const effectiveStarSpan = Math.max(spanDays, numberOr(momCfg.minStarSpanDays, 14));
+    const normDailyDownloads = (Math.max(0, numberOr(mod.downloads28d, 0)) / damping) / effectiveDlSpan;
+    const monthlyStars = (28 * Math.max(0, numberOr(mod?.stars28d, 0))) / effectiveStarSpan;
     freshness = clamp01(
       numberOr(momCfg.downloadWeight, 0.7) * normLog(normDailyDownloads, numberOr(momCfg.dailyDownloadsScale, 150))
         + numberOr(momCfg.starWeight, 0.3) * normLog(monthlyStars, numberOr(momCfg.monthlyStarsScale, 8)),
