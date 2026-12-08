@@ -207,9 +207,11 @@ public final class MindustryCloudArchiveInstaller {
             return;
         }
         int slash = name.indexOf('/');
-        String top = slash < 0 ? name : name.substring(0, slash);
-        if (ALLOWED_DIRECTORIES.contains(top)) {
-            return;
+        if (slash > 0) {
+            String top = name.substring(0, slash);
+            if (ALLOWED_DIRECTORIES.contains(top)) {
+                return;
+            }
         }
         if ("settings.bin".equals(name)) {
             return;
@@ -217,20 +219,25 @@ public final class MindustryCloudArchiveInstaller {
         throw new IOException("cloud archive entry is not restorable: " + name);
     }
 
-    /// Rejects Windows-reserved device names, parent segments and trailing dots/spaces.
+    /// Rejects Windows-reserved device names, empty/parent segments and trailing dots/spaces.
     private static void validateSegments(String name) throws IOException {
+        int limit = name.endsWith("/") ? name.length() - 1 : name.length();
+        if (limit == 0 || name.charAt(limit - 1) == '/') {
+            throw new IOException("cloud archive entry is unsafe: " + name);
+        }
         int start = 0;
-        while (start < name.length()) {
+        while (start < limit) {
             int slash = name.indexOf('/', start);
-            int end = slash < 0 ? name.length() : slash;
-            if (end > start) {
-                String segment = name.substring(start, end);
-                if ("..".equals(segment)) {
-                    throw new IOException("cloud archive entry is unsafe: " + name);
-                }
-                validateSegment(segment, name);
+            int end = (slash < 0 || slash >= limit) ? limit : slash;
+            if (end == start) {
+                throw new IOException("cloud archive entry is unsafe: " + name);
             }
-            if (slash < 0) {
+            String segment = name.substring(start, end);
+            if ("..".equals(segment)) {
+                throw new IOException("cloud archive entry is unsafe: " + name);
+            }
+            validateSegment(segment, name);
+            if (slash < 0 || slash >= limit) {
                 return;
             }
             start = slash + 1;
@@ -261,8 +268,8 @@ public final class MindustryCloudArchiveInstaller {
 
     /// Verifies one staged file against its manifest entry.
     ///
-    /// The file must exist inside `staging`; a positive expected size and a
-    /// non-blank expected hash are enforced, while zero/blank values mean
+    /// The file must exist inside `staging`; a non-negative expected size and a
+    /// non-blank expected hash are enforced, while negative/blank values mean
     /// "not recorded".
     ///
     /// @param staging  directory holding the extracted files
@@ -281,7 +288,7 @@ public final class MindustryCloudArchiveInstaller {
             throw new IOException("cloud archive is missing " + expected.path());
         }
         long size = Files.size(file);
-        if (expected.size() > 0 && size != expected.size()) {
+        if (expected.size() >= 0 && size != expected.size()) {
             throw new IOException("cloud archive size mismatch for " + expected.path());
         }
         if (!expected.sha256().isBlank()

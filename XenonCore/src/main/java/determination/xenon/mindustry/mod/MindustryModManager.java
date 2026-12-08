@@ -29,15 +29,20 @@ import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipException;
 import java.util.zip.ZipFile;
@@ -55,6 +60,20 @@ public final class MindustryModManager {
 
     /// Maximum number of wrapper archives {@link #install(Path, String)} unwraps.
     private static final int UNWRAP_DEPTH_LIMIT = 3;
+
+    /// Upper bound on cached archive metadata entries across instances.
+    private static final int PARSE_CACHE_LIMIT = 4096;
+
+    /// Thread-safe archive metadata cache keyed by normalized archive path and
+    /// validated against `(size, lastModifiedTime)`.
+    private static final ConcurrentHashMap<Path, CachedMod> PARSE_CACHE = new ConcurrentHashMap<>();
+
+    /// Cached parse outcome (success or unparsable error) for one file snapshot.
+    private record CachedMod(long size,
+                             FileTime lastModifiedTime,
+                             @Nullable MindustryLocalMod parsed,
+                             @Nullable String errorMessage) {
+    }
 
     private final Path modsDir;
     private final Path dataDir;
@@ -154,22 +173,32 @@ public final class MindustryModManager {
 
     private List<MindustryLocalMod> scan(boolean includeUnparsable) {
         List<MindustryLocalMod> result = new ArrayList<>();
-        if (!Files.isDirectory(modsDir)) return result;
+        if (!Files.isDirectory(modsDir)) {
+            PARSE_CACHE.keySet().removeIf(path -> modsDir.equals(path.getParent()));
+            return result;
+        }
         Map<String, Object> settings = MindustrySettingsBin.readValues(dataDir);
+        Set<Path> seen = new HashSet<>();
         try (DirectoryStream<Path> stream = Files.newDirectoryStream(modsDir)) {
             for (Path p : stream) {
-                if (!Files.isRegularFile(p)) continue;
-                if (!isModArchive(p)) continue;
+                BasicFileAttributes attrs;
                 try {
-                    result.add(applyGameEnabledSetting(MindustryModParser.parse(p), settings));
+                    attrs = Files.readAttributes(p, BasicFileAttributes.class);
                 } catch (IOException ex) {
-                    Logger.LOG.log(System.Logger.Level.WARNING,
-                            "Failed to parse Mindustry mod " + p + ": " + ex.getMessage());
-                    if (includeUnparsable) {
-                        result.add(MindustryLocalMod.unparsable(p, ex.getMessage()));
-                    }
+                    continue;
+                }
+                if (!attrs.isRegularFile()) continue;
+                if (!isModArchive(p)) continue;
+                Path normalized = p.toAbsolutePath().normalize();
+                seen.add(normalized);
+                CachedMod cached = getOrParseCached(normalized, attrs.size(), attrs.lastModifiedTime());
+                if (cached.parsed() != null) {
+                    result.add(applyGameEnabledSetting(cached.parsed(), settings));
+                } else if (includeUnparsable) {
+                    result.add(MindustryLocalMod.unparsable(p, cached.errorMessage()));
                 }
             }
+            PARSE_CACHE.keySet().removeIf(path -> modsDir.equals(path.getParent()) && !seen.contains(path));
         } catch (IOException ex) {
             Logger.LOG.log(System.Logger.Level.WARNING,
                     "Failed to list Mindustry mods dir " + modsDir, ex);
@@ -177,6 +206,27 @@ public final class MindustryModManager {
         result = markDuplicateWinners(result);
         result.sort(MindustryModManager::compareDisplayOrder);
         return result;
+    }
+
+    private static CachedMod getOrParseCached(Path normalized, long size, FileTime lastModifiedTime) {
+        CachedMod cached = PARSE_CACHE.get(normalized);
+        if (cached != null && cached.size() == size
+                && cached.lastModifiedTime().equals(lastModifiedTime)) {
+            return cached;
+        }
+        CachedMod fresh;
+        try {
+            fresh = new CachedMod(size, lastModifiedTime, MindustryModParser.parse(normalized), null);
+        } catch (IOException ex) {
+            Logger.LOG.log(System.Logger.Level.WARNING,
+                    "Failed to parse Mindustry mod " + normalized + ": " + ex.getMessage());
+            fresh = new CachedMod(size, lastModifiedTime, null, ex.getMessage());
+        }
+        if (PARSE_CACHE.size() >= PARSE_CACHE_LIMIT && !PARSE_CACHE.containsKey(normalized)) {
+            PARSE_CACHE.clear();
+        }
+        PARSE_CACHE.put(normalized, fresh);
+        return fresh;
     }
 
     private static Path inferDataDir(Path modsDir) {
@@ -460,6 +510,7 @@ public final class MindustryModManager {
     /** Remove the underlying archive, preferring the platform trash. */
     public synchronized void delete(MindustryLocalMod mod) throws IOException {
         FileUtils.deleteSafely(mod.getFile());
+        PARSE_CACHE.remove(mod.getFile().toAbsolutePath().normalize());
     }
 
     /**
@@ -550,6 +601,7 @@ public final class MindustryModManager {
                 // The destination itself is overwritten in place below.
                 if (file.getFileName().toString().equalsIgnoreCase(desiredName)) continue;
                 if (FileUtils.deleteSafely(file)) {
+                    PARSE_CACHE.remove(file.toAbsolutePath().normalize());
                     replaced.add(file);
                 }
             }
@@ -562,6 +614,7 @@ public final class MindustryModManager {
             dst = numberedSibling(dst);
         }
         Files.copy(archive, dst, StandardCopyOption.REPLACE_EXISTING);
+        PARSE_CACHE.remove(dst.toAbsolutePath().normalize());
         return new InstallResult(dst, List.copyOf(replaced));
     }
 
@@ -758,6 +811,8 @@ public final class MindustryModManager {
                 ? src.resolveSibling(name.substring(0, name.length() - ".disabled".length()))
                 : src.resolveSibling(name + ".disabled");
         Files.move(src, dst, StandardCopyOption.REPLACE_EXISTING);
+        PARSE_CACHE.remove(src.toAbsolutePath().normalize());
+        PARSE_CACHE.remove(dst.toAbsolutePath().normalize());
     }
 
     /// Returns a displayable failure text for a batch result.

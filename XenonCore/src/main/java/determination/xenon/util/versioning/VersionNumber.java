@@ -94,6 +94,33 @@ public final class VersionNumber implements Comparable<VersionNumber> {
         return VersionRange.atMost(asVersion(maximum));
     }
 
+    private static int typeRank(int type) {
+        switch (type) {
+            case Item.STRING_ITEM:
+                return 0;
+            case Item.LIST_ITEM:
+                return 1;
+            case Item.LONG_ITEM:
+                return 2;
+            case Item.BIGINTEGER_ITEM:
+                return 3;
+            default:
+                throw new AssertionError("invalid item type: " + type);
+        }
+    }
+
+    private static int compareCrossType(Item left, Item right) {
+        int leftSign = Integer.signum(left.compareTo(null));
+        int rightSign = Integer.signum(right.compareTo(null));
+        if (leftSign != rightSign) {
+            return Integer.compare(leftSign, rightSign);
+        }
+        if (leftSign == 0) {
+            return 0;
+        }
+        return Integer.compare(typeRank(left.getType()), typeRank(right.getType()));
+    }
+
     private interface Item {
         int LONG_ITEM = 0;
         int BIGINTEGER_ITEM = 1;
@@ -131,22 +158,10 @@ public final class VersionNumber implements Comparable<VersionNumber> {
                 return value == 0L ? 0 : 1; // 1.0 == 1, 1.1 > 1
             }
 
-            switch (item.getType()) {
-                case LONG_ITEM:
-                    long itemValue = ((LongItem) item).value;
-                    return Long.compare(value, itemValue);
-                case BIGINTEGER_ITEM:
-                    return -1;
-
-                case STRING_ITEM:
-                    return 1; // 1.1 > 1-sp
-
-                case LIST_ITEM:
-                    return 1; // 1.1 > 1-1
-
-                default:
-                    throw new AssertionError("invalid item: " + item.getClass());
+            if (item.getType() == LONG_ITEM) {
+                return Long.compare(value, ((LongItem) item).value);
             }
+            return compareCrossType(this, item);
         }
 
         @Override
@@ -185,21 +200,10 @@ public final class VersionNumber implements Comparable<VersionNumber> {
                 return 1;
             }
 
-            switch (item.getType()) {
-                case LONG_ITEM:
-                    return 1;
-                case BIGINTEGER_ITEM:
-                    return value.compareTo(((BigIntegerItem) item).value);
-
-                case STRING_ITEM:
-                    return 1; // 1.1 > 1-sp
-
-                case LIST_ITEM:
-                    return 1; // 1.1 > 1-1
-
-                default:
-                    throw new AssertionError("invalid item: " + item.getClass());
+            if (item.getType() == BIGINTEGER_ITEM) {
+                return value.compareTo(((BigIntegerItem) item).value);
             }
+            return compareCrossType(this, item);
         }
 
         @Override
@@ -243,20 +247,14 @@ public final class VersionNumber implements Comparable<VersionNumber> {
                 // 1-beta < 1 < 1-string
                 return pre ? -1 : 1;
             }
-            switch (item.getType()) {
-                case LONG_ITEM:
-                case BIGINTEGER_ITEM:
-                    return -1; // 1.any < 1.1 ?
-
-                case STRING_ITEM:
-                    return value.compareTo(((StringItem) item).value);
-
-                case LIST_ITEM:
-                    return -1; // 1.any < 1-1
-
-                default:
-                    throw new AssertionError("invalid item: " + item.getClass());
+            if (item.getType() == STRING_ITEM) {
+                StringItem other = (StringItem) item;
+                if (this.pre != other.pre) {
+                    return this.pre ? -1 : 1;
+                }
+                return value.compareTo(other.value);
             }
+            return compareCrossType(this, item);
         }
 
         @Override
@@ -299,7 +297,7 @@ public final class VersionNumber implements Comparable<VersionNumber> {
                 if (lastItem.isNull()) {
                     // remove null trailing items: 0, "", empty list
                     remove(i);
-                } else if (!(lastItem instanceof ListItem)) {
+                } else {
                     break;
                 }
             }
@@ -307,41 +305,33 @@ public final class VersionNumber implements Comparable<VersionNumber> {
 
         public int compareTo(Item item) {
             if (item == null) {
-                if (size() == 0) {
-                    return 0; // 1-0 = 1- (normalize) = 1
-                }
-                Item first = get(0);
-                return first.compareTo(null);
-            }
-            switch (item.getType()) {
-                case LONG_ITEM:
-                case BIGINTEGER_ITEM:
-                    return -1; // 1-1 < 1.0.x
-
-                case STRING_ITEM:
-                    return 1; // 1-1 > 1-sp
-
-                case LIST_ITEM:
-                    Iterator<Item> left = iterator();
-                    Iterator<Item> right = ((ListItem) item).iterator();
-
-                    while (left.hasNext() || right.hasNext()) {
-                        Item l = left.hasNext() ? left.next() : null;
-                        Item r = right.hasNext() ? right.next() : null;
-
-                        // if this is shorter, then invert the compare and mul with -1
-                        int result = l == null ? (r == null ? 0 : -1 * r.compareTo(l)) : l.compareTo(r);
-
-                        if (result != 0) {
-                            return result;
-                        }
+                for (Item element : this) {
+                    int c = element.compareTo(null);
+                    if (c != 0) {
+                        return c;
                     }
-
-                    return 0;
-
-                default:
-                    throw new AssertionError("invalid item: " + item.getClass());
+                }
+                return 0;
             }
+            if (item.getType() == LIST_ITEM) {
+                Iterator<Item> left = iterator();
+                Iterator<Item> right = ((ListItem) item).iterator();
+
+                while (left.hasNext() || right.hasNext()) {
+                    Item l = left.hasNext() ? left.next() : null;
+                    Item r = right.hasNext() ? right.next() : null;
+
+                    // if this is shorter, then invert the compare and mul with -1
+                    int result = l == null ? (r == null ? 0 : -1 * r.compareTo(l)) : l.compareTo(r);
+
+                    if (result != 0) {
+                        return result;
+                    }
+                }
+
+                return 0;
+            }
+            return compareCrossType(this, item);
         }
 
         @Override

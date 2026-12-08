@@ -344,7 +344,7 @@ public final class MindustrySettingsBin {
         if (!Files.isRegularFile(file)) return out;
         try (DataInputStream in = new DataInputStream(openSettingsInput(file))) {
             int count = in.readInt();
-            if (count <= 0 || count > 100_000) {
+            if (count < 0 || count > 100_000) {
                 throw new IOException("Invalid settings entry count: " + count);
             }
             for (int i = 0; i < count; i++) {
@@ -590,11 +590,6 @@ public final class MindustrySettingsBin {
     /// @param entries expected entry set
     /// @throws IOException when the file is unreadable or differs
     private static void verifyWritten(Path file, Map<String, Object> entries) throws IOException {
-        if (entries.isEmpty()) {
-            // An empty settings file is not valid for Mindustry; leave the
-            // historical behavior alone instead of failing the write.
-            return;
-        }
         LinkedHashMap<String, Object> written = readFileOrThrow(file);
         if (!sameEntries(entries, written)) {
             throw new IOException("settings.bin read-back mismatch after write: expected "

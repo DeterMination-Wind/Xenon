@@ -82,6 +82,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.regex.Pattern;
 
 import static determination.xenon.ui.FXUtils.newToggleButton4;
 import static determination.xenon.util.i18n.I18n.i18n;
@@ -91,8 +92,8 @@ import static determination.xenon.util.logging.Logger.LOG;
  * HMCL-style browser for the {@code Anuken/MindustryMods} community
  * index.
  *
- * <p>Cache-first: on construction, we synchronously load the on-disk
- * cache (if any) so the user sees a populated list immediately, then
+ * <p>Cache-first: on construction, we asynchronously load the on-disk
+ * cache (if any) on the IO scheduler so the FX thread stays responsive, then
  * fire an async refresh in the background. A successful refresh swaps
  * the list contents in-place; a failed refresh leaves the cached list
  * visible and surfaces the error in the status label.</p>
@@ -105,6 +106,8 @@ public final class MindustryModBrowserPane extends BorderPane implements PageAwa
     private static final DateTimeFormatter DATE = DateTimeFormatter
             .ofPattern("yyyy-MM-dd")
             .withZone(ZoneId.systemDefault());
+
+    private static final Pattern WHITESPACE = Pattern.compile("\\s+");
 
     private final MindustryModsIndexRepository repo =
             new MindustryModsIndexRepository(MindustryImportFlow.cachesDirectory());
@@ -125,6 +128,9 @@ public final class MindustryModBrowserPane extends BorderPane implements PageAwa
     /// Most recent recommendation snapshot; empty until the cache or network
     /// provides one. Replaced only on the FX thread.
     private MindustryModRanking ranking = MindustryModRanking.empty();
+    /// Guards against a slower initial cache read overwriting fresher network data.
+    private boolean modsLoadedFromNetwork;
+    private boolean rankingLoadedFromNetwork;
 
     /// The three ways the browser can order the same remote index.
     private enum BrowseMode {
@@ -279,19 +285,36 @@ public final class MindustryModBrowserPane extends BorderPane implements PageAwa
 
         refreshTargetVersions();
 
-        // Cache-first: synchronous load so the list isn't empty during
-        // the async refresh; falls back to "loading..." if cache miss.
-        ranking = rankingRepo.loadCache();
-        updateRankingHint();
-        List<MindustryRemoteMod> cached = repo.loadCache();
-        if (!cached.isEmpty()) {
-            setMods(cached);
-            status.setText(i18n("xenon.mindustry.mod.browser.cache.loaded", cached.size()));
-        } else {
-            status.setText(i18n("xenon.mindustry.mod.browser.loading"));
-        }
-        // Fire-and-forget refresh — never blocks the FX thread.
-        reloadAsync();
+        // Cache-first: load on-disk cache asynchronously off the FX thread so
+        // the UI renders immediately, then trigger the background network refresh.
+        status.setText(i18n("xenon.mindustry.mod.browser.loading"));
+        Schedulers.io().execute(() -> {
+            MindustryModRanking cachedRanking = MindustryModRanking.empty();
+            try {
+                cachedRanking = rankingRepo.loadCache();
+            } catch (Throwable ex) {
+                LOG.warning("Failed to load cached mod ranking", ex);
+            }
+            List<MindustryRemoteMod> cachedMods = List.of();
+            try {
+                cachedMods = repo.loadCache();
+            } catch (Throwable ex) {
+                LOG.warning("Failed to load cached mindustry-mods index", ex);
+            }
+            MindustryModRanking finalRanking = cachedRanking;
+            List<MindustryRemoteMod> finalMods = cachedMods;
+            Platform.runLater(() -> {
+                if (!rankingLoadedFromNetwork) {
+                    ranking = finalRanking;
+                    updateRankingHint();
+                }
+                if (!modsLoadedFromNetwork && !finalMods.isEmpty()) {
+                    setMods(finalMods);
+                    status.setText(i18n("xenon.mindustry.mod.browser.cache.loaded", finalMods.size()));
+                }
+                reloadAsync();
+            });
+        });
     }
 
     // ------------------------------------------------------------------
@@ -342,6 +365,7 @@ public final class MindustryModBrowserPane extends BorderPane implements PageAwa
             try {
                 List<MindustryRemoteMod> mods = repo.refresh();
                 Platform.runLater(() -> {
+                    modsLoadedFromNetwork = true;
                     setMods(mods);
                     status.setText(i18n("xenon.mindustry.mod.browser.count", mods.size()));
                 });
@@ -372,6 +396,7 @@ public final class MindustryModBrowserPane extends BorderPane implements PageAwa
             try {
                 MindustryModRanking refreshed = rankingRepo.refresh();
                 Platform.runLater(() -> {
+                    rankingLoadedFromNetwork = true;
                     ranking = refreshed;
                     updateRankingHint();
                     rebuildList();
@@ -409,7 +434,7 @@ public final class MindustryModBrowserPane extends BorderPane implements PageAwa
             lowerHaystack.put(mod, buildHaystack(mod));
             String description = mod.getDescription();
             oneLineDescription.put(mod,
-                    description == null ? "" : description.replaceAll("\\s+", " ").trim());
+                    description == null ? "" : WHITESPACE.matcher(description).replaceAll(" ").trim());
         }
         all.setAll(mods);
         rebuildList();

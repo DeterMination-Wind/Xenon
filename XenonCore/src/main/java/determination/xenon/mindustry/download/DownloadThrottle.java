@@ -140,6 +140,12 @@ public final class DownloadThrottle {
     /// Guarded by `this`; monotone while a limit is active.
     private long nextFreeNanos;
 
+    /// Whether [#nextFreeNanos] has been anchored to a real clock reading.
+    ///
+    /// Guarded by `this`; reset to `false` when shaping is disabled so a
+    /// negative `System.nanoTime()` origin never compares against `0L`.
+    private boolean timelineInitialized = false;
+
     /// Creates a shaper with an injected limit and wait primitives.
     ///
     /// @param limitKbps initial rate in KiB/s, or [DownloadThrottle#UNLIMITED]
@@ -230,6 +236,7 @@ public final class DownloadThrottle {
                 // Dropping the limit clears the backlog so a later re-enable
                 // does not inherit a stale schedule.
                 nextFreeNanos = 0L;
+                timelineInitialized = false;
             }
         }
     }
@@ -268,12 +275,14 @@ public final class DownloadThrottle {
             // Re-read inside the lock so a concurrent limit change cannot
             // schedule work against a rate that is already gone.
             if (limitKbps <= UNLIMITED) return true;
-            if (nextFreeNanos < now && now - nextFreeNanos > IDLE_RESET_NANOS) {
-                // A genuinely idle stream starts from the present instead of
-                // bursting the time it spent quiet. Sub-millisecond lag is not
-                // idle time: it is rounding residue from the previous sleep and
-                // must be carried so the average rate stays on target.
+            if (!timelineInitialized || (now - nextFreeNanos) > IDLE_RESET_NANOS) {
+                // First use or a genuinely idle stream starts from the present
+                // instead of bursting the time it spent quiet (or comparing a
+                // negative nanoTime() against an uninitialized 0L). Sub-millisecond
+                // lag is not idle time: it is rounding residue from the previous
+                // sleep and must be carried so the average rate stays on target.
                 nextFreeNanos = now;
+                timelineInitialized = true;
             }
             start = nextFreeNanos;
             deadline = saturatingAdd(start, durationNanos(bytes, limitKbps));

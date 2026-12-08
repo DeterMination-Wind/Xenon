@@ -41,6 +41,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -215,8 +216,56 @@ public final class SaveBackupService {
         Files.createDirectories(backupsDir);
 
         String base = stripExtension(src.getFileName().toString());
-        long srcSize = Files.size(src);
         @Nullable Path newest = newestBackup(backupsDir, base);
+        return backupWithResult(s, backupsDir, base, newest);
+    }
+
+    /// Backs up every live save in [#getSavesDir()], scanning `backups/` once
+    /// to build a per-slot newest-backup index instead of rescanning per save.
+    ///
+    /// @return one [BackupResult] per save in [#list()] order
+    /// @throws IOException when listing, reading, or writing fails
+    public List<BackupResult> backupAll() throws IOException {
+        return backupAll(list());
+    }
+
+    /// Backs up multiple saves with a single `O(B)` scan of `backups/` instead
+    /// of scanning the backups directory once per save (`O(S * B)`).
+    ///
+    /// @param saves live saves to back up
+    /// @return one [BackupResult] per input save in order
+    /// @throws IOException when any source cannot be read or written
+    public List<BackupResult> backupAll(List<SaveSummary> saves) throws IOException {
+        Objects.requireNonNull(saves, "saves");
+        if (saves.isEmpty()) {
+            return List.of();
+        }
+
+        Path backupsDir = getBackupsDir();
+        Files.createDirectories(backupsDir);
+        Map<String, Path> newestBySlot = newestBackupsBySlot(backupsDir);
+
+        List<BackupResult> results = new ArrayList<>(saves.size());
+        for (SaveSummary s : saves) {
+            Objects.requireNonNull(s, "s");
+            Path src = s.file();
+            if (!Files.isRegularFile(src)) {
+                throw new IOException("Source save does not exist: " + src);
+            }
+            String base = stripExtension(src.getFileName().toString());
+            BackupResult result = backupWithResult(s, backupsDir, base, newestBySlot.get(base));
+            newestBySlot.put(base, result.file());
+            results.add(result);
+        }
+        return List.copyOf(results);
+    }
+
+    /// Shared single-save backup implementation accepting a pre-resolved newest backup.
+    private static BackupResult backupWithResult(SaveSummary s, Path backupsDir,
+                                                 String base, @Nullable Path newest)
+            throws IOException {
+        Path src = s.file();
+        long srcSize = Files.size(src);
         if (newest != null && Files.size(newest) == srcSize
                 && sha256(newest).equals(sha256(src))) {
             Logger.LOG.info("Skipped unchanged backup for " + src.getFileName()
@@ -312,6 +361,49 @@ public final class SaveBackupService {
         }
     }
 
+    /// Timestamped backup candidate tracked per slot during a single-pass directory scan.
+    private record SlotBackup(Path file, Instant stamp, int counter) {
+    }
+
+    /// Scans `backupsDir` once and returns the newest backup file for every save slot.
+    private static Map<String, Path> newestBackupsBySlot(Path backupsDir) throws IOException {
+        Map<String, SlotBackup> bestBySlot = new HashMap<>();
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(backupsDir)) {
+            for (Path entry : stream) {
+                if (!Files.isRegularFile(entry)) {
+                    continue;
+                }
+                String name = entry.getFileName().toString();
+                if (!name.toLowerCase(Locale.ROOT).endsWith(MSAV_EXT)) {
+                    continue;
+                }
+                @Nullable String slot = MindustryBackupNaming.slotName(entry);
+                if (slot == null) {
+                    continue;
+                }
+                @Nullable Instant stamp = MindustryBackupNaming.timestamp(entry);
+                if (stamp == null) {
+                    try {
+                        stamp = Files.getLastModifiedTime(entry).toInstant();
+                    } catch (IOException ignored) {
+                        continue;
+                    }
+                }
+                int counter = collisionCounter(entry);
+                SlotBackup current = bestBySlot.get(slot);
+                if (current == null || stamp.isAfter(current.stamp())
+                        || (stamp.equals(current.stamp()) && counter > current.counter())) {
+                    bestBySlot.put(slot, new SlotBackup(entry, stamp, counter));
+                }
+            }
+        }
+        Map<String, Path> result = new HashMap<>(bestBySlot.size());
+        for (Map.Entry<String, SlotBackup> entry : bestBySlot.entrySet()) {
+            result.put(entry.getKey(), entry.getValue().file());
+        }
+        return result;
+    }
+
     /// Finds the newest backup belonging to one save slot.
     ///
     /// @param backupsDir backups folder
@@ -320,6 +412,7 @@ public final class SaveBackupService {
     private static @Nullable Path newestBackup(Path backupsDir, String base) throws IOException {
         @Nullable Path best = null;
         @Nullable Instant bestStamp = null;
+        int bestCounter = -1;
         try (DirectoryStream<Path> stream = Files.newDirectoryStream(backupsDir)) {
             for (Path entry : stream) {
                 if (!Files.isRegularFile(entry)) {
@@ -340,11 +433,12 @@ public final class SaveBackupService {
                         continue;
                     }
                 }
+                int counter = collisionCounter(entry);
                 if (best == null || bestStamp == null || stamp.isAfter(bestStamp)
-                        || (stamp.equals(bestStamp)
-                                && collisionCounter(entry) > collisionCounter(best))) {
+                        || (stamp.equals(bestStamp) && counter > bestCounter)) {
                     best = entry;
                     bestStamp = stamp;
+                    bestCounter = counter;
                 }
             }
         }

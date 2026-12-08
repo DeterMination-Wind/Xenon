@@ -27,6 +27,7 @@ import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
+import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
@@ -48,6 +49,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import java.util.zip.Deflater;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -69,6 +71,9 @@ public final class MindustryCloudArchivePacker {
 
     /// Includable top-level directories, in archive order.
     private static final List<String> DIRECTORIES = List.of("saves", "maps", "schematics");
+
+    /// Shared I/O buffer size used for streaming reads and buffered zip writes.
+    private static final int IO_BUFFER_SIZE = 64 * 1024;
 
     /// One pack configuration.
     ///
@@ -272,12 +277,16 @@ public final class MindustryCloudArchivePacker {
         Path temp = target.resolveSibling(target.getFileName() + ".tmp-"
                 + Long.toHexString(System.nanoTime()));
         long written = 0;
+        MindustryCloudArchiveManifest manifest;
         try {
-            try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(temp))) {
+            byte[] buffer = new byte[IO_BUFFER_SIZE];
+            MessageDigest digest = digest();
+            try (ZipOutputStream zip = new ZipOutputStream(
+                    new BufferedOutputStream(Files.newOutputStream(temp), IO_BUFFER_SIZE))) {
                 List<FileEntry> files = new ArrayList<>(plan.files().size());
                 for (PlannedFile file : plan.files()) {
                     WrittenFile packed = writePlannedFile(zip, file, written, options,
-                            progress, cancelled);
+                            buffer, digest, progress, cancelled);
                     written = packed.written();
                     if (packed.entry().size() != file.size()
                             || !packed.entry().sha256().equalsIgnoreCase(file.sha256())) {
@@ -287,11 +296,12 @@ public final class MindustryCloudArchivePacker {
                     files.add(packed.entry());
                 }
                 List<ModEntry> mods = writtenModEntries(plan.mods(), files);
-                MindustryCloudArchiveManifest manifest = new MindustryCloudArchiveManifest(
+                manifest = new MindustryCloudArchiveManifest(
                         MindustryCloudArchiveManifest.SCHEMA, options.gameVersion(),
                         options.build(), Instant.now(), mods, files);
                 byte[] manifestBytes = manifest.toJson().toString()
                         .getBytes(StandardCharsets.UTF_8);
+                zip.setLevel(Deflater.DEFAULT_COMPRESSION);
                 zip.putNextEntry(new ZipEntry(MindustryCloudArchiveManifest.ENTRY_NAME));
                 zip.write(manifestBytes);
                 zip.closeEntry();
@@ -301,10 +311,10 @@ public final class MindustryCloudArchivePacker {
                 }
                 if (progress != null) progress.onProgress(written, 0);
                 zip.finish();
-                long size = Files.size(temp);
-                moveIntoPlace(temp, target);
-                return new Result(target, manifest, size);
             }
+            long size = Files.size(temp);
+            moveIntoPlace(temp, target);
+            return new Result(target, manifest, size);
         } catch (IOException | RuntimeException e) {
             Files.deleteIfExists(temp);
             throw e;
@@ -356,16 +366,19 @@ public final class MindustryCloudArchivePacker {
     /// Writes one planned file, hashing the bytes that are actually copied.
     private static WrittenFile writePlannedFile(ZipOutputStream zip, PlannedFile file, long written,
                                                 Options options,
+                                                byte[] buffer, MessageDigest digest,
                                                 @Nullable ProgressCallback progress,
                                                 @Nullable AtomicBoolean cancelled)
             throws IOException {
         checkCancelled(cancelled);
+        zip.setLevel(isAlreadyCompressed(file.archivePath())
+                ? Deflater.NO_COMPRESSION
+                : Deflater.DEFAULT_COMPRESSION);
         zip.putNextEntry(new ZipEntry(file.archivePath()));
-        MessageDigest digest = digest();
+        digest.reset();
         long total = written;
         long size = 0;
         try (InputStream input = Files.newInputStream(file.source())) {
-            byte[] buffer = new byte[64 * 1024];
             int read;
             while ((read = input.read(buffer)) > 0) {
                 checkCancelled(cancelled);
@@ -382,6 +395,19 @@ public final class MindustryCloudArchivePacker {
         zip.closeEntry();
         return new WrittenFile(new FileEntry(file.archivePath(), size,
                 HexFormat.of().formatHex(digest.digest())), total);
+    }
+
+    /// Returns whether an archive entry is already compressed so re-deflating wastes CPU.
+    private static boolean isAlreadyCompressed(String archivePath) {
+        String lower = archivePath.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".zip")
+                || lower.endsWith(".jar")
+                || lower.endsWith(".msav")
+                || lower.endsWith(".msch")
+                || lower.endsWith(".png")
+                || lower.endsWith(".ogg")
+                || lower.endsWith(".mp3")
+                || lower.endsWith(".gz");
     }
 
     /// Rebuilds Mod entries with the digests of the files actually written.
@@ -472,7 +498,7 @@ public final class MindustryCloudArchivePacker {
         checkCancelled(cancelled);
         MessageDigest digest = digest();
         try (InputStream input = Files.newInputStream(file)) {
-            byte[] buffer = new byte[64 * 1024];
+            byte[] buffer = new byte[IO_BUFFER_SIZE];
             int read;
             while ((read = input.read(buffer)) > 0) {
                 checkCancelled(cancelled);

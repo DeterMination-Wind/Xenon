@@ -57,6 +57,17 @@ public final class MindustryModParser {
             "mod.json", "mod.hjson", "plugin.json", "plugin.hjson"
     };
 
+    /// Result of locating both game-order and launcher-order descriptors in a single pass.
+    private record DescriptorLookup(@Nullable ZipEntry gameEntry,
+                                    @Unmodifiable List<ZipEntry> candidateEntries) {
+    }
+
+    /// Parsed game-side descriptor result, reused when the same entry is selected.
+    private record GameDescriptorResult(String internalName,
+                                        @Nullable String entryName,
+                                        @Nullable JsonObject parsed) {
+    }
+
     /// Prevents instantiation of this utility class.
     private MindustryModParser() {}
 
@@ -71,9 +82,14 @@ public final class MindustryModParser {
     /// @throws IOException if the archive cannot be read
     public static MindustryLocalMod parse(Path file) throws IOException {
         try (ZipFile zip = new ZipFile(file.toFile())) {
-            String gameInternalName = resolveGameInternalName(file, zip);
+            DescriptorLookup lookup = locateDescriptors(zip);
+            GameDescriptorResult gameResult = resolveGameInternalName(file, zip, lookup.gameEntry());
+            String gameInternalName = gameResult.internalName();
             @Nullable MindustryModParseException firstFailure = null;
-            for (ZipEntry entry : findDescriptorEntries(zip)) {
+            for (ZipEntry entry : lookup.candidateEntries()) {
+                if (gameResult.parsed() != null && entry.getName().equals(gameResult.entryName())) {
+                    return build(file, gameResult.parsed(), gameInternalName);
+                }
                 try (InputStream in = zip.getInputStream(entry)) {
                     String raw = new String(in.readAllBytes(), StandardCharsets.UTF_8);
                     return build(file, parseDescriptor(file, entry.getName(), raw), gameInternalName);
@@ -107,22 +123,52 @@ public final class MindustryModParser {
     /// @throws IOException if the archive cannot be opened or listed
     public static boolean containsDescriptor(Path file) throws IOException {
         try (ZipFile zip = new ZipFile(file.toFile())) {
-            return !findDescriptorEntries(zip).isEmpty();
+            return !locateDescriptors(zip).candidateEntries().isEmpty();
         }
     }
 
-    /// Finds root descriptors or descriptors inside one archive-wide wrapper directory.
-    private static @Unmodifiable List<ZipEntry> findDescriptorEntries(ZipFile zip) {
-        List<ZipEntry> rootEntries = findDescriptorEntries(zip, "");
-        if (!rootEntries.isEmpty()) {
-            return List.copyOf(rootEntries);
+    /// Locates both the game-priority descriptor and all candidate descriptors
+    /// with at most one pass over `zip.entries()`.
+    private static DescriptorLookup locateDescriptors(ZipFile zip) {
+        DescriptorLookup root = locateDescriptorsAtPrefix(zip, "");
+        if (!root.candidateEntries().isEmpty()) {
+            return root;
         }
 
         @Nullable String wrapper = findCommonTopLevelDirectory(zip);
         if (wrapper == null) {
-            return List.of();
+            return new DescriptorLookup(null, List.of());
         }
-        return List.copyOf(findDescriptorEntries(zip, wrapper + "/"));
+        return locateDescriptorsAtPrefix(zip, wrapper + "/");
+    }
+
+    /// Looks up descriptors at one exact archive path prefix in both candidate
+    /// and game priority orders.
+    private static DescriptorLookup locateDescriptorsAtPrefix(ZipFile zip, String prefix) {
+        List<ZipEntry> candidates = new ArrayList<>(CANDIDATES.length);
+        for (String candidate : CANDIDATES) {
+            ZipEntry entry = zip.getEntry(prefix + candidate);
+            if (entry != null && !entry.isDirectory()) {
+                candidates.add(entry);
+            }
+        }
+        if (candidates.isEmpty()) {
+            return new DescriptorLookup(null, List.of());
+        }
+        @Nullable ZipEntry gameEntry = null;
+        for (String candidate : GAME_CANDIDATES) {
+            String targetName = prefix + candidate;
+            for (ZipEntry found : candidates) {
+                if (found.getName().equals(targetName)) {
+                    gameEntry = found;
+                    break;
+                }
+            }
+            if (gameEntry != null) {
+                break;
+            }
+        }
+        return new DescriptorLookup(gameEntry, List.copyOf(candidates));
     }
 
     /// Resolves the internal name Mindustry itself derives for this archive.
@@ -132,59 +178,28 @@ public final class MindustryModParser {
     /// only returned when that exact descriptor parses, so launcher-written
     /// settings keys always match what the game looks up.</p>
     ///
-    /// @param file archive being parsed, used for diagnostics
-    /// @param zip open archive
-    /// @return the game-normalized internal name, or an empty string when the
-    ///     game would not load this archive or derive no name
-    private static String resolveGameInternalName(Path file, ZipFile zip) {
-        @Nullable ZipEntry entry = findGameDescriptorEntry(zip);
+    /// @param file  archive being parsed, used for diagnostics
+    /// @param zip   open archive
+    /// @param entry game-priority descriptor entry, or `null` when absent
+    /// @return the game-normalized internal name and parsed descriptor when valid
+    private static GameDescriptorResult resolveGameInternalName(Path file, ZipFile zip,
+                                                                @Nullable ZipEntry entry) {
         if (entry == null) {
-            return "";
+            return new GameDescriptorResult("", null, null);
         }
         try (InputStream in = zip.getInputStream(entry)) {
             String raw = new String(in.readAllBytes(), StandardCharsets.UTF_8);
             JsonObject obj = parseDescriptor(file, entry.getName(), raw);
-            return MindustryGameModNaming.keyName(string(obj, "name"));
+            return new GameDescriptorResult(
+                    MindustryGameModNaming.keyName(string(obj, "name")),
+                    entry.getName(),
+                    obj);
         } catch (IOException | RuntimeException ex) {
             Logger.LOG.log(System.Logger.Level.DEBUG,
                     "Game-side descriptor in " + file + " does not parse (" + ex.getMessage()
                             + "); the game would skip it, so no settings key is used");
-            return "";
+            return new GameDescriptorResult("", null, null);
         }
-    }
-
-    /// Finds the descriptor Mindustry itself reads: the first existing entry
-    /// in game priority order, at the root or inside the single wrapper.
-    private static @Nullable ZipEntry findGameDescriptorEntry(ZipFile zip) {
-        @Nullable ZipEntry root = firstGameDescriptor(zip, "");
-        if (root != null) {
-            return root;
-        }
-        @Nullable String wrapper = findCommonTopLevelDirectory(zip);
-        return wrapper == null ? null : firstGameDescriptor(zip, wrapper + "/");
-    }
-
-    /// Returns the first existing descriptor at one archive path prefix in game order.
-    private static @Nullable ZipEntry firstGameDescriptor(ZipFile zip, String prefix) {
-        for (String candidate : GAME_CANDIDATES) {
-            ZipEntry entry = zip.getEntry(prefix + candidate);
-            if (entry != null && !entry.isDirectory()) {
-                return entry;
-            }
-        }
-        return null;
-    }
-
-    /// Finds descriptors at one exact archive path prefix in candidate priority order.
-    private static List<ZipEntry> findDescriptorEntries(ZipFile zip, String prefix) {
-        List<ZipEntry> result = new ArrayList<>(CANDIDATES.length);
-        for (String candidate : CANDIDATES) {
-            ZipEntry entry = zip.getEntry(prefix + candidate);
-            if (entry != null && !entry.isDirectory()) {
-                result.add(entry);
-            }
-        }
-        return result;
     }
 
     /// Returns the shared top-level directory when every file is wrapped by it.

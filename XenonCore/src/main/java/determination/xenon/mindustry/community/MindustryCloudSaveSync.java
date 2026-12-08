@@ -357,7 +357,7 @@ public final class MindustryCloudSaveSync {
     public static CleanupPlan planQuotaCleanup(Quota quota, List<Snapshot> snapshots,
                                               long neededBytes) {
         long need = Math.max(0L, neededBytes);
-        if (quota.quotaBytes() <= 0L || quota.usedBytes() + need <= quota.quotaBytes()) {
+        if (fitsQuota(quota.usedBytes(), 0L, need, quota.quotaBytes())) {
             return new CleanupPlan(List.of(), 0L, true);
         }
 
@@ -373,15 +373,27 @@ public final class MindustryCloudSaveSync {
         List<PlannedDeletion> deletions = new ArrayList<>();
         long reclaimed = 0L;
         for (Snapshot snapshot : oldestFirst) {
-            if (quota.usedBytes() - reclaimed + need <= quota.quotaBytes()) break;
+            if (fitsQuota(quota.usedBytes(), reclaimed, need, quota.quotaBytes())) break;
             if (snapshot.pinned()) continue;
             if (protectedId != null && protectedId.equals(snapshot.id())) continue;
             deletions.add(new PlannedDeletion(snapshot.id(), snapshot.createdAt(),
                     snapshot.size(), snapshot.fileName()));
-            reclaimed += Math.max(0L, snapshot.size());
+            long size = Math.max(0L, snapshot.size());
+            reclaimed = Long.MAX_VALUE - reclaimed < size ? Long.MAX_VALUE : reclaimed + size;
         }
         return new CleanupPlan(deletions, reclaimed,
-                quota.usedBytes() - reclaimed + need <= quota.quotaBytes());
+                fitsQuota(quota.usedBytes(), reclaimed, need, quota.quotaBytes()));
+    }
+
+    /// Overflow-safe check of whether `max(0, used - reclaimed) + need <= quota`.
+    ///
+    /// A non-positive `quota` means unlimited.
+    private static boolean fitsQuota(long used, long reclaimed, long need, long quota) {
+        if (quota <= 0L) return true;
+        long safeUsed = Math.max(0L, used);
+        long safeReclaimed = Math.max(0L, reclaimed);
+        long remaining = Math.max(0L, safeUsed - safeReclaimed);
+        return remaining <= quota && need <= quota - remaining;
     }
 
     /// Plans and applies a quota cleanup for one slot.
@@ -399,6 +411,12 @@ public final class MindustryCloudSaveSync {
         Quota quota = client.quota();
         List<Snapshot> snapshots = client.snapshots(slotId);
         CleanupPlan plan = planQuotaCleanup(quota, snapshots, neededBytes);
+        if (!plan.sufficient()) {
+            Logger.LOG.warning("Cloud save quota cleanup skipped: deleting "
+                    + plan.deletions().size() + " unpinned snapshot(s) would only free "
+                    + plan.freedBytes() + " bytes, which is insufficient for " + neededBytes + " bytes");
+            return plan;
+        }
         for (PlannedDeletion deletion : plan.deletions()) {
             Logger.LOG.info("Cloud save quota cleanup: deleting unpinned snapshot "
                     + deletion.snapshotId() + " created " + deletion.createdAt()
