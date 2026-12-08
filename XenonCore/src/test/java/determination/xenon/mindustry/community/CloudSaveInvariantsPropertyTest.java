@@ -33,6 +33,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
@@ -279,7 +280,7 @@ public final class CloudSaveInvariantsPropertyTest {
             // Identical non-blank hashes (different case) always produce IN_SYNC.
             String hash = Long.toHexString(rng.nextLong() | 1L);
             assertEquals(Verdict.IN_SYNC,
-                    MindustryCloudSaveSync.verdictFor(hash.toLowerCase(), localTime, hash.toUpperCase(), cloudTime),
+                    MindustryCloudSaveSync.verdictFor(hash.toLowerCase(Locale.ROOT), localTime, hash.toUpperCase(Locale.ROOT), cloudTime),
                     "Matching hashes must be IN_SYNC (trial=" + trial + ")");
 
             // Different or blank hashes obey symmetry and unanimous window.
