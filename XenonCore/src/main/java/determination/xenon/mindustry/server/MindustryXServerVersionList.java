@@ -76,7 +76,7 @@ public final class MindustryXServerVersionList extends ServerVersionList {
                     r.getPublishedAt(),
                     asset.getSize(),
                     r.getTagName(),
-                    asset.getName()));
+                    asset.getName()).withSha256(asset.getSha256Hex()));
         }
         return out;
     }

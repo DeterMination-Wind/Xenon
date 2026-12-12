@@ -79,7 +79,7 @@ public final class FooVersionList extends MindustryVersionList {
                     r.getPublishedAt(),
                     asset.getSize(),
                     r.getTagName(),
-                    asset.getName()).withReleaseNotes(r.getBody()));
+                    asset.getName()).withSha256(asset.getSha256Hex()).withReleaseNotes(r.getBody()));
         }
         return out;
     }

@@ -97,7 +97,7 @@ public final class VanillaVersionList extends MindustryVersionList {
                         release.getPublishedAt(),
                         asset.getSize(),
                         release.getTagName(),
-                        asset.getName()).withReleaseNotes(release.getBody()));
+                        asset.getName()).withSha256(asset.getSha256Hex()).withReleaseNotes(release.getBody()));
             }
             if (!out.isEmpty()) {
                 out.sort(Comparator.comparingInt(MindustryRemoteVersion::getBuild).reversed());

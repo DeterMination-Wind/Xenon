@@ -21,6 +21,7 @@ import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXDialogLayout;
 import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.mindustry.XenonGameRepository;
+import determination.xenon.mindustry.migrate.CrossInstanceResourceCopyService.ResourceKind;
 import determination.xenon.mindustry.save.BackupSummary;
 import determination.xenon.mindustry.save.MindustryLaunchSaveService;
 import determination.xenon.mindustry.save.MindustrySaveArchive;
@@ -44,6 +45,7 @@ import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.TextField;
 import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
@@ -53,6 +55,8 @@ import org.jetbrains.annotations.Nullable;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -143,8 +147,10 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
         clearLaunch.setOnAction(e -> setLaunchSave(null));
         JFXButton cloud = FXUtils.newRaisedButton(i18n("xenon.cloud.title"));
         cloud.setOnAction(e -> MdtbbsCloudSaveDialog.show(version, versionRoot));
+        JFXButton copySaves = FXUtils.newRaisedButton(i18n("xenon.mindustry.save.copy_to_instance"));
+        copySaves.setOnAction(e -> copySavesToInstance());
 
-        HBox toolbar = new HBox(8, refresh, importArchive, cloud, openFolder, clearLaunch);
+        FlowPane toolbar = new FlowPane(8, 6, refresh, importArchive, copySaves, cloud, openFolder, clearLaunch);
         toolbar.setAlignment(Pos.CENTER_LEFT);
 
         VBox header = new VBox(6, title, hint, toolbar, launchStatus, status);
@@ -182,6 +188,35 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
         }
         reload();
         reloadBackups();
+    }
+
+    /// Copies all `.msav` save files in this instance's `saves/` directory to another instance.
+    private void copySavesToInstance() {
+        Schedulers.io().execute(() -> {
+            List<Path> files = new ArrayList<>();
+            if (Files.isDirectory(savesDir)) {
+                try (DirectoryStream<Path> stream = Files.newDirectoryStream(savesDir)) {
+                    for (Path entry : stream) {
+                        if (Files.isRegularFile(entry) && entry.getFileName().toString()
+                                .toLowerCase(Locale.ROOT).endsWith(".msav")) {
+                            files.add(entry);
+                        }
+                    }
+                } catch (IOException ex) {
+                    LOG.warning("Failed to list saves in " + savesDir, ex);
+                    Platform.runLater(() -> Controllers.dialog(
+                            ex.getMessage(), i18n("message.error"), MessageDialogPane.MessageType.ERROR));
+                    return;
+                }
+            }
+            Platform.runLater(() -> {
+                if (files.isEmpty()) {
+                    Controllers.showToast(i18n("xenon.mindustry.save.copy_empty"));
+                    return;
+                }
+                MindustryResourceCopyDialog.show(savesDir, ResourceKind.SAVES, files, null);
+            });
+        });
     }
 
     private void reload() {

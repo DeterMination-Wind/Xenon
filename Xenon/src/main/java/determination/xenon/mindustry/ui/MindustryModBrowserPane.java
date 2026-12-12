@@ -215,7 +215,10 @@ public final class MindustryModBrowserPane extends BorderPane implements PageAwa
         targetVersion.getStyleClass().add("jfx-combo-box");
         targetVersion.setPromptText(i18n("xenon.mindustry.mod.browser.target"));
         targetVersion.getSelectionModel().selectedItemProperty().addListener(
-                (obs, oldVersion, newVersion) -> refreshInstalledStates());
+                (obs, oldVersion, newVersion) -> {
+                    refreshInstalledStates();
+                    listView.refresh();
+                });
         targetVersion.setConverter(new javafx.util.StringConverter<>() {
             @Override
             public String toString(MindustryVersion v) {
@@ -1217,6 +1220,10 @@ public final class MindustryModBrowserPane extends BorderPane implements PageAwa
                 i18n("xenon.mindustry.mod.browser.recommended"));
         /// `#N` badge for the recommendation / community-heat modes.
         private final Label rankBadge = new Label();
+        /// Applicable game version range badge (red alert when incompatible with selected instance).
+        private final Label versionRangeBadge = new Label();
+        private final Tooltip versionTip = new Tooltip();
+        private boolean versionTipInstalled;
 
         ModCell() {
             // BorderPane keeps the action cluster glued to the right edge
@@ -1270,6 +1277,13 @@ public final class MindustryModBrowserPane extends BorderPane implements PageAwa
             recommendedBadge.setManaged(false);
             recommendedBadge.setVisible(false);
             twoLine.getFirstLine().getChildren().add(recommendedBadge);
+
+            versionRangeBadge.getStyleClass().add("tag");
+            versionRangeBadge.setMinWidth(Label.USE_PREF_SIZE);
+            HBox.setMargin(versionRangeBadge, new Insets(0, 0, 0, 8));
+            versionRangeBadge.setManaged(false);
+            versionRangeBadge.setVisible(false);
+            twoLine.getFirstLine().getChildren().add(versionRangeBadge);
             FXUtils.installFastTooltip(historyBtn, i18n("xenon.mindustry.mod.browser.history.tooltip"));
             historyBtn.setOnAction(e -> {
                 MindustryRemoteMod m = getItem();
@@ -1331,12 +1345,16 @@ public final class MindustryModBrowserPane extends BorderPane implements PageAwa
             }
             setGraphic(pane);
 
-            // Title — display name with the star count inline.
-            String title = mod.displayName();
+            // Title — display name with star count and compact download count inline.
+            StringBuilder titleBuilder = new StringBuilder(mod.displayName());
             if (mod.getStars() > 0) {
-                title = title + "   ★ " + mod.getStars();
+                titleBuilder.append("   ★ ").append(mod.getStars());
             }
-            twoLine.setTitle(title);
+            String dlText = MindustryRemoteMod.formatDownloads(mod.getTotalDownloads());
+            if (!dlText.isEmpty()) {
+                titleBuilder.append("   ↓ ").append(dlText);
+            }
+            twoLine.setTitle(titleBuilder.toString());
 
             // `#N` badge follows the active mode; the editorial "recommended
             // utility mod" badge stays exclusive to the legacy "all" order so
@@ -1363,6 +1381,32 @@ public final class MindustryModBrowserPane extends BorderPane implements PageAwa
             boolean recommended = selectedMode == BrowseMode.ALL && isPinned(repo);
             recommendedBadge.setManaged(recommended);
             recommendedBadge.setVisible(recommended);
+
+            // Applicable game version range badge + incompatible red alert
+            String rangeText = mod.formatGameVersionRange();
+            MindustryVersion targetInst = targetVersion.getSelectionModel().getSelectedItem();
+            int targetBuild = targetInst == null ? 0 : targetInst.getBuild();
+            versionRangeBadge.getStyleClass().removeAll("tag-version", "tag-incompatible");
+            if (!rangeText.isEmpty()) {
+                MindustryRemoteMod.BuildCompatibility compat = mod.compatibilityWithBuild(targetBuild);
+                if (compat == MindustryRemoteMod.BuildCompatibility.INCOMPATIBLE) {
+                    versionRangeBadge.getStyleClass().add("tag-incompatible");
+                    versionRangeBadge.setText(i18n("xenon.mindustry.mod.browser.incompatible_badge", rangeText));
+                    setVersionTooltip(i18n("xenon.mindustry.mod.browser.incompatible_tooltip",
+                            rangeText, "v" + targetBuild));
+                } else {
+                    versionRangeBadge.getStyleClass().add("tag-version");
+                    versionRangeBadge.setText(rangeText);
+                    setVersionTooltip("");
+                }
+                versionRangeBadge.setManaged(true);
+                versionRangeBadge.setVisible(true);
+            } else {
+                versionRangeBadge.setText("");
+                versionRangeBadge.setManaged(false);
+                versionRangeBadge.setVisible(false);
+                setVersionTooltip("");
+            }
 
             // Subtitle — single ellipsised line: repo · @author · date · description.
             // Pre-tags layout kept the description in a tag chip with a
@@ -1455,6 +1499,22 @@ public final class MindustryModBrowserPane extends BorderPane implements PageAwa
         /// tooltip instance per recycled row.
         ///
         /// @param text tooltip text, or an empty string to remove it
+        private void setVersionTooltip(String text) {
+            if (text == null || text.isBlank()) {
+                versionTip.setText("");
+                if (versionTipInstalled) {
+                    Tooltip.uninstall(versionRangeBadge, versionTip);
+                    versionTipInstalled = false;
+                }
+                return;
+            }
+            versionTip.setText(text);
+            if (!versionTipInstalled) {
+                FXUtils.installFastTooltip(versionRangeBadge, versionTip);
+                versionTipInstalled = true;
+            }
+        }
+
         private void setStateTooltip(String text) {
             if (text == null || text.isBlank()) {
                 stateTip.setText("");

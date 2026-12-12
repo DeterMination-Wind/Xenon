@@ -80,11 +80,13 @@ public final class ServerJarInstaller {
 
         // GitHubReleaseClient#downloadAsset only needs name/size/url to
         // stream a binary; a synthesized asset is enough here.
+        String sha256 = version.getSha256();
         GitHubAsset asset = new GitHubAsset(
                 SERVER_JAR_NAME,
                 version.getSize(),
                 version.getDownloadUrl(),
-                "application/java-archive");
+                "application/java-archive",
+                sha256 == null ? null : "sha256:" + sha256);
 
         Logger.LOG.info("Xenon downloading server " + id + " (" + version.getVariant()
                 + " build " + version.getBuild() + ") -> " + target);

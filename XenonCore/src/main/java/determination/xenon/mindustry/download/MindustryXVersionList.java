@@ -126,7 +126,7 @@ public final class MindustryXVersionList extends MindustryVersionList {
                         r.getPublishedAt(),
                         asset.getSize(),
                         r.getTagName(),
-                        asset.getName()).withReleaseNotes(r.getBody()));
+                        asset.getName()).withSha256(asset.getSha256Hex()).withReleaseNotes(r.getBody()));
             }
             if (!out.isEmpty()) return out;
             Logger.LOG.warning("GitHub MindustryX feed returned no usable rows; falling back to mindustry.top");

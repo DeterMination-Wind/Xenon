@@ -21,6 +21,7 @@ import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXTextField;
 import determination.xenon.mindustry.MindustryClientRuntimeRegistry;
 import determination.xenon.mindustry.MindustryVersion;
+import determination.xenon.mindustry.migrate.CrossInstanceResourceCopyService.ResourceKind;
 import determination.xenon.mindustry.mod.MindustryCrashRecovery;
 import determination.xenon.mindustry.mod.MindustryLocalMod;
 import determination.xenon.mindustry.mod.MindustryModManager;
@@ -44,6 +45,7 @@ import javafx.scene.control.ScrollPane;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.input.TransferMode;
 import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
@@ -116,6 +118,7 @@ public final class MindustryModListPane extends BorderPane implements PageAware 
     private final JFXButton batchEnable;
     private final JFXButton batchDisable;
     private final JFXButton batchDelete;
+    private final JFXButton copyToInstance;
     private final JFXButton selectAll;
     private final JFXButton clearSelection;
 
@@ -159,14 +162,21 @@ public final class MindustryModListPane extends BorderPane implements PageAware 
         selectAll = FXUtils.newRaisedButton(i18n("xenon.mindustry.modlist.select.all"));
         selectAll.setOnAction(e -> selectVisible(true));
         clearSelection = FXUtils.newRaisedButton(i18n("xenon.mindustry.modlist.select.clear"));
-        clearSelection.setOnAction(e -> selectVisible(false));
+        clearSelection.setOnAction(e -> {
+            selectedFiles.clear();
+            refreshSelectionUi();
+        });
+        copyToInstance = FXUtils.newRaisedButton(i18n("xenon.mindustry.copy.button", 0));
+        copyToInstance.setOnAction(e -> MindustryResourceCopyDialog.show(
+                modsDir, ResourceKind.MODS, List.copyOf(selectedFiles), null));
         batchEnable = FXUtils.newRaisedButton(i18n("xenon.mindustry.modlist.batch.enable", 0));
         batchEnable.setOnAction(e -> applyBatchEnabled(true));
         batchDisable = FXUtils.newRaisedButton(i18n("xenon.mindustry.modlist.batch.disable", 0));
         batchDisable.setOnAction(e -> applyBatchEnabled(false));
         batchDelete = FXUtils.newRaisedButton(i18n("xenon.mindustry.modlist.batch.delete", 0));
         batchDelete.setOnAction(e -> confirmBatchDelete());
-        HBox batchToolbar = new HBox(8, selectAll, clearSelection, batchEnable, batchDisable, batchDelete);
+        FlowPane batchToolbar = new FlowPane(8, 6, selectAll, clearSelection, copyToInstance,
+                batchEnable, batchDisable, batchDelete);
         batchToolbar.setAlignment(Pos.CENTER_LEFT);
 
         crashBanner.setAlignment(Pos.CENTER_LEFT);
@@ -562,9 +572,11 @@ public final class MindustryModListPane extends BorderPane implements PageAware 
             entry.getValue().setSelected(selectedFiles.contains(entry.getKey()));
         }
         int count = selectedFiles.size();
+        copyToInstance.setText(i18n("xenon.mindustry.copy.button", count));
         batchEnable.setText(i18n("xenon.mindustry.modlist.batch.enable", count));
         batchDisable.setText(i18n("xenon.mindustry.modlist.batch.disable", count));
         batchDelete.setText(i18n("xenon.mindustry.modlist.batch.delete", count));
+        copyToInstance.setDisable(count == 0);
         batchEnable.setDisable(count == 0);
         batchDisable.setDisable(count == 0);
         batchDelete.setDisable(count == 0);

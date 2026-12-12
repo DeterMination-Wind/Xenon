@@ -327,9 +327,44 @@ public final class MindustryModsIndexRepository {
         List<String> dependencies = stringArray(obj, "dependencies");
         @Nullable String modType = parseModType(obj);
         List<MindustryModVersion.RemoteVersion> versions = parseVersions(obj);
+        @Nullable String minGameVersion = string(obj, "minGameVersion");
+        List<MindustryRemoteMod.GameVersionRange> gameVersionRanges = parseGameVersionRanges(obj);
+        long totalDownloads = longValue(obj, "totalDownloads", 0L);
         return new MindustryRemoteMod(name, displayName, author, description,
                 repo, latestTag, downloadUrl, stars, issues, iconUrl,
-                lastUpdated, dependencies, modType, versions);
+                lastUpdated, dependencies, modType, versions,
+                minGameVersion, gameVersionRanges, totalDownloads);
+    }
+
+    private static List<MindustryRemoteMod.GameVersionRange> parseGameVersionRanges(JsonObject obj) {
+        if (!obj.has("gameVersionRanges") || !obj.get("gameVersionRanges").isJsonArray()) {
+            return List.of();
+        }
+        JsonArray arr = obj.getAsJsonArray("gameVersionRanges");
+        List<MindustryRemoteMod.GameVersionRange> ranges = new ArrayList<>(arr.size());
+        for (JsonElement el : arr) {
+            if (el == null || !el.isJsonObject()) {
+                continue;
+            }
+            JsonObject item = el.getAsJsonObject();
+            @Nullable String from = string(item, "from");
+            @Nullable String to = string(item, "to");
+            if ((from != null && !from.isBlank()) || (to != null && !to.isBlank())) {
+                ranges.add(new MindustryRemoteMod.GameVersionRange(from, to));
+            }
+        }
+        return ranges;
+    }
+
+    private static long longValue(JsonObject obj, String key, long fallback) {
+        if (!obj.has(key) || obj.get(key).isJsonNull()) {
+            return fallback;
+        }
+        try {
+            return obj.get(key).getAsLong();
+        } catch (RuntimeException ignored) {
+            return fallback;
+        }
     }
 
     /// Parses a normalized `modType` from an object, accepting `modType`, `type`,

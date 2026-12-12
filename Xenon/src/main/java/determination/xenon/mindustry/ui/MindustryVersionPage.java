@@ -67,6 +67,7 @@ public final class MindustryVersionPage extends DecoratorAnimatedPage implements
     private final TabHeader tab;
     private final TabHeader.Tab<MindustryModListPane> modTab = new TabHeader.Tab<>("modTab");
     private final TabHeader.Tab<MindustrySaveListPane> saveTab = new TabHeader.Tab<>("saveTab");
+    private final TabHeader.Tab<MindustryMapListPane> mapTab = new TabHeader.Tab<>("mapTab");
     private final TabHeader.Tab<MindustrySchematicListPane> schematicTab = new TabHeader.Tab<>("schematicTab");
     private final TabHeader.Tab<MindustryCrashListPane> crashTab = new TabHeader.Tab<>("crashTab");
     private final TabHeader.Tab<MindustryHealthPane> healthTab = new TabHeader.Tab<>("healthTab");
@@ -109,6 +110,7 @@ public final class MindustryVersionPage extends DecoratorAnimatedPage implements
         modTab.setNodeSupplier(() -> new MindustryModListPane(launchDataDir, version, versionRoot));
         saveTab.setNodeSupplier(() -> new MindustrySaveListPane(repo, version, versionRoot,
                 this::onLaunchTargetChanged));
+        mapTab.setNodeSupplier(() -> new MindustryMapListPane(launchDataDir, repo.getVersionsRoot().getParent()));
         schematicTab.setNodeSupplier(() -> new MindustrySchematicListPane(dataDir));
         crashTab.setNodeSupplier(() -> new MindustryCrashListPane(launchDataDir, versionRoot, version.getVariant()));
         // The health report audits the same directory the next launch reads:
@@ -120,7 +122,7 @@ public final class MindustryVersionPage extends DecoratorAnimatedPage implements
                 new MindustrySettingsEditorPane(launchDataDir, version.getId(), archiveRuntime, repo));
         devTab.setNodeSupplier(() -> new MindustryDevPane(version, launchDataDir));
 
-        tab = new TabHeader(transitionPane, modTab, saveTab, schematicTab, crashTab, healthTab,
+        tab = new TabHeader(transitionPane, modTab, saveTab, mapTab, schematicTab, crashTab, healthTab,
                 settingsTab, devTab);
         tab.select(modTab);
 
@@ -133,6 +135,7 @@ public final class MindustryVersionPage extends DecoratorAnimatedPage implements
                 .startCategory(sidebarTitle)
                 .addNavigationDrawerTab(tab, modTab, i18n("xenon.mindustry.modlist.title"), SVG.EXTENSION, SVG.EXTENSION_FILL)
                 .addNavigationDrawerTab(tab, saveTab, i18n("xenon.mindustry.save.title"), SVG.ARCHIVE, SVG.ARCHIVE_FILL)
+                .addNavigationDrawerTab(tab, mapTab, i18n("xenon.mindustry.map.title"), SVG.EXPLORE)
                 .addNavigationDrawerTab(tab, schematicTab, i18n("xenon.mindustry.schematic.title"), SVG.SCHEMA, SVG.SCHEMA_FILL)
                 .addNavigationDrawerTab(tab, crashTab, i18n("xenon.mindustry.logs.title"), SVG.SCRIPT)
                 .addNavigationDrawerTab(tab, healthTab, i18n("xenon.mindustry.health.title"), SVG.CHECK, SVG.CHECK_CIRCLE)
@@ -225,6 +228,7 @@ public final class MindustryVersionPage extends DecoratorAnimatedPage implements
         launchDataDir = MindustryLaunchSaveService.resolveLaunchDataDir(
                 versionRoot, dataDir, version.getLaunchSaveFile());
         invalidateTabNode(modTab);
+        invalidateTabNode(mapTab);
         invalidateTabNode(crashTab);
         invalidateTabNode(healthTab);
         invalidateTabNode(settingsTab);

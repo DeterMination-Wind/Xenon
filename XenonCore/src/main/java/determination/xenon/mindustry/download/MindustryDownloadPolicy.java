@@ -128,7 +128,7 @@ public final class MindustryDownloadPolicy {
                 throw cancelled;
             } catch (IOException e) {
                 lastError = e;
-                if (e instanceof ArtifactIntegrityException) {
+                if (hasCause(e, ArtifactIntegrityException.class)) {
                     // Resuming from a corrupt artifact would reproduce it, so
                     // drop it before the retry.
                     discardArtifact(target);
@@ -187,7 +187,7 @@ public final class MindustryDownloadPolicy {
                                         @Nullable DownloadControl control,
                                         @Nullable ProgressCallback progress) throws IOException {
         if (!archive) {
-            new MirrorDownloader(cachesRoot).download(url, target, expectedSize, progress, control);
+            new MirrorDownloader(cachesRoot).download(url, target, expectedSize, hash, progress, control);
             verify(target, url, expectedSize, hash);
             return;
         }
@@ -198,8 +198,9 @@ public final class MindustryDownloadPolicy {
         Files.createDirectories(staging);
         Path zip = staging.resolve(target.getFileName() + ".zip");
         boolean completed = false;
+        boolean integrityFailed = false;
         try {
-            new ResumableDownloader().download(url, zip, expectedSize, progress, control);
+            new ResumableDownloader().download(url, zip, expectedSize, hash, progress, control);
             // Archive mode checks the zip itself: the manifest describes the
             // archive, and the extracted jar is derived from it.
             verify(zip, url, expectedSize, hash);
@@ -207,11 +208,16 @@ public final class MindustryDownloadPolicy {
             Files.createDirectories(target.getParent());
             completed = true;
             Logger.LOG.info("Extracted Mindustry.jar from " + url);
+        } catch (IOException e) {
+            if (hasCause(e, ArtifactIntegrityException.class)) {
+                integrityFailed = true;
+            }
+            throw e;
         } finally {
             // Keep the staging archive (and its `.part` resume data) after a
-            // failure so the next attempt continues from the last byte; clean
-            // up on success or when the user cancelled the download.
-            if (completed || (control != null && control.isCancelled())) {
+            // transfer failure so the next attempt continues; clean up on
+            // success, integrity failure, or cancellation.
+            if (completed || integrityFailed || (control != null && control.isCancelled())) {
                 Files.deleteIfExists(zip);
                 try {
                     Files.deleteIfExists(staging);
@@ -308,11 +314,52 @@ public final class MindustryDownloadPolicy {
         try (InputStream in = Files.newInputStream(file)) {
             byte[] buffer = new byte[64 * 1024];
             int read;
-            while ((read = in.read(buffer)) > 0) {
-                digest.update(buffer, 0, read);
+            while ((read = in.read(buffer)) != -1) {
+                if (read > 0) {
+                    digest.update(buffer, 0, read);
+                }
             }
         }
         return HexFormat.of().formatHex(digest.digest());
+    }
+
+    /// Verifies that `file` matches `expectedSha256` (when non-blank).
+    ///
+    /// Intended for pre-rename verification on `.part`/`.tmp` files so a corrupt
+    /// download never replaces an existing destination file.
+    ///
+    /// @param file           staged file to verify
+    /// @param expectedSha256 expected lowercase-hex SHA-256 (or `sha256:<hex>`), or `null`
+    /// @param source         source URL/label for diagnostic messages
+    /// @throws ArtifactIntegrityException when the computed digest differs
+    /// @throws IOException                when the file cannot be read
+    public static void verifySha256(Path file, @Nullable String expectedSha256, String source)
+            throws IOException {
+        if (expectedSha256 == null || expectedSha256.isBlank()) {
+            return;
+        }
+        @Nullable String parsed = GitHubAsset.parseSha256Digest(expectedSha256);
+        String expected = parsed != null ? parsed : expectedSha256.trim().toLowerCase(Locale.ROOT);
+        String actual = sha256Hex(file);
+        if (!expected.equals(actual)) {
+            throw new ArtifactIntegrityException(
+                    "Downloaded file hash does not match expected SHA-256: got "
+                            + actual + ", expected " + expected + " for " + source);
+        }
+    }
+
+    /// Returns `true` if `error` or any cause in its chain is an instance of `type`.
+    ///
+    /// @param error root throwable, possibly `null`
+    /// @param type  exception class to match
+    /// @return `true` when matched in the cause chain
+    public static boolean hasCause(@Nullable Throwable error, Class<? extends Throwable> type) {
+        for (Throwable cur = error; cur != null; cur = cur.getCause()) {
+            if (type.isInstance(cur)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /// Renders an error message for the retry log.

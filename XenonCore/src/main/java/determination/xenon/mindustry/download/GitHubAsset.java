@@ -18,6 +18,9 @@
 package determination.xenon.mindustry.download;
 
 import com.google.gson.annotations.SerializedName;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.Locale;
 
 /**
  * One downloadable file attached to a {@link GitHubRelease}.
@@ -26,6 +29,9 @@ import com.google.gson.annotations.SerializedName;
  * {@code /repos/{owner}/{repo}/releases}.</p>
  */
 public final class GitHubAsset {
+    private static final String SHA256_PREFIX = "sha256:";
+    private static final int SHA256_HEX_LENGTH = 64;
+
     @SerializedName("name")
     private String name;
 
@@ -39,14 +45,24 @@ public final class GitHubAsset {
     @SerializedName("content_type")
     private String contentType;
 
+    /** Native GitHub asset digest (e.g. {@code sha256:<64-hex>}), if present. */
+    @SerializedName("digest")
+    private @Nullable String digest;
+
     public GitHubAsset() {
     }
 
     public GitHubAsset(String name, long size, String downloadUrl, String contentType) {
+        this(name, size, downloadUrl, contentType, null);
+    }
+
+    public GitHubAsset(String name, long size, String downloadUrl, String contentType,
+                       @Nullable String digest) {
         this.name = name;
         this.size = size;
         this.downloadUrl = downloadUrl;
         this.contentType = contentType;
+        this.digest = digest;
     }
 
     public String getName() { return name; }
@@ -56,6 +72,42 @@ public final class GitHubAsset {
     public String getDownloadUrl() { return downloadUrl; }
 
     public String getContentType() { return contentType; }
+
+    public @Nullable String getDigest() { return digest; }
+
+    /**
+     * Returns the normalized lowercase 64-character SHA-256 hex digest from
+     * {@link #getDigest()}, or {@code null} if absent or malformed.
+     */
+    public @Nullable String getSha256Hex() {
+        return parseSha256Digest(digest);
+    }
+
+    /**
+     * Parses a GitHub release asset digest string of the form
+     * {@code sha256:<64-hex-chars>} into lowercase hex, or returns {@code null}.
+     */
+    public static @Nullable String parseSha256Digest(@Nullable String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        if (trimmed.length() != SHA256_PREFIX.length() + SHA256_HEX_LENGTH) {
+            return null;
+        }
+        if (!trimmed.regionMatches(true, 0, SHA256_PREFIX, 0, SHA256_PREFIX.length())) {
+            return null;
+        }
+        String hex = trimmed.substring(SHA256_PREFIX.length()).toLowerCase(Locale.ROOT);
+        for (int i = 0; i < hex.length(); i++) {
+            char c = hex.charAt(i);
+            boolean isHex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+            if (!isHex) {
+                return null;
+            }
+        }
+        return hex;
+    }
 
     @Override
     public String toString() {

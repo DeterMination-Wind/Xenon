@@ -194,6 +194,22 @@ public final class MirrorDownloader {
     public void download(String githubUrl, Path target, long expectedSize,
                          @Nullable ProgressCallback progress,
                          @Nullable DownloadControl control) throws IOException {
+        download(githubUrl, target, expectedSize, null, progress, control);
+    }
+
+    /// Downloads a canonical GitHub URL with optional SHA-256 verification and
+    /// pause/cancel support.
+    ///
+    /// @param githubUrl      source URL
+    /// @param target         destination file
+    /// @param expectedSize   size hint, or `0` when unknown
+    /// @param expectedSha256 optional lowercase-hex SHA-256 verified before rename, or `null`
+    /// @param progress       optional progress callback
+    /// @param control        pause/resume/cancel state, or `null` for a plain download
+    public void download(String githubUrl, Path target, long expectedSize,
+                         @Nullable String expectedSha256,
+                         @Nullable ProgressCallback progress,
+                         @Nullable DownloadControl control) throws IOException {
         if (githubUrl == null || githubUrl.isEmpty()) {
             throw new IOException("Missing source URL");
         }
@@ -201,14 +217,14 @@ public final class MirrorDownloader {
         if (parent != null) Files.createDirectories(parent);
 
         if (control != null || ResumableDownloader.hasPartial(target)) {
-            resumableDownload(githubUrl, target, expectedSize, progress, control);
+            resumableDownload(githubUrl, target, expectedSize, expectedSha256, progress, control);
             return;
         }
 
         // Non-GitHub origins (alist mirror, mindustry.top static asset, …)
         // can't be wrapped with the mirror prefix list. Hit them directly.
         if (!isGithubOrigin(githubUrl)) {
-            downloadDirect(githubUrl, target, expectedSize, progress);
+            downloadDirect(githubUrl, target, expectedSize, expectedSha256, progress);
             Logger.LOG.info("MirrorDownloader: direct (non-GitHub) won "
                     + target.getFileName());
             return;
@@ -227,7 +243,7 @@ public final class MirrorDownloader {
             // so skip probing and racing entirely.
             Logger.LOG.info("MirrorDownloader: " + source + " forbids domestic routes; "
                     + "downloading " + target.getFileName() + " from github.com directly");
-            downloadDirect(githubUrl, target, expectedSize, progress);
+            downloadDirect(githubUrl, target, expectedSize, expectedSha256, progress);
             return;
         }
 
@@ -238,7 +254,7 @@ public final class MirrorDownloader {
             @Nullable String fileStation = MdtbbsFileMirror.lookup(githubUrl);
             if (fileStation != null) {
                 try {
-                    downloadDirect(fileStation, target, expectedSize, progress);
+                    downloadDirect(fileStation, target, expectedSize, expectedSha256, progress);
                     Logger.LOG.info("MirrorDownloader: file.mdtbbs.cn won " + target.getFileName());
                     return;
                 } catch (IOException e) {
@@ -320,16 +336,14 @@ public final class MirrorDownloader {
                         : target.getParent().resolve("_xenon_dl");
                 Files.createDirectories(tmpDir);
 
-                RaceResult race = doRace(startup, tmpDir, expectedSize, progress);
+                RaceResult race = doRace(startup, tmpDir, expectedSize, expectedSha256, progress);
                 try {
                     if (!race.success) {
                         throw new IOException(race.error == null ? "All mirrors failed"
-                                : race.error.getMessage());
+                                : race.error.getMessage(), race.error);
                     }
-                    // Move the winning temp file to the final target.
-                    // On Windows, file may be briefly locked by antivirus — retry.
-                    deleteWithRetry(target);
-                    Files.move(java.util.Objects.requireNonNull(race.winnerTemp), target);
+                    // Atomically replace the final target (no delete-then-move window).
+                    moveReplacing(java.util.Objects.requireNonNull(race.winnerTemp), target);
                     // 3. Remember the winner so the next call gets a head start.
                     if (race.winnerLabel.startsWith("mirror:")) {
                         writePreferredMirror(race.winnerLabel.substring("mirror:".length()));
@@ -376,6 +390,7 @@ public final class MirrorDownloader {
     /// next candidate continues with a `Range` request; cancellation deletes
     /// the partial files.
     private void resumableDownload(String githubUrl, Path target, long expectedSize,
+                                   @Nullable String expectedSha256,
                                    @Nullable ProgressCallback progress,
                                    @Nullable DownloadControl control) throws IOException {
         if (control != null && control.isCancelled()) {
@@ -452,7 +467,7 @@ public final class MirrorDownloader {
         ResumableDownloader downloader = new ResumableDownloader();
         for (Candidate candidate : candidates) {
             try {
-                downloader.download(candidate.url, target, expectedSize, progress, control);
+                downloader.download(candidate.url, target, expectedSize, expectedSha256, progress, control);
                 if (candidate.mirrorBase() != null) {
                     writePreferredMirror(candidate.mirrorBase());
                 }
@@ -543,6 +558,7 @@ public final class MirrorDownloader {
 
     /// Races startup mirror streams and returns the first complete winner.
     private RaceResult doRace(List<Probe> startup, Path tmpDir, long expectedSize,
+                              @Nullable String expectedSha256,
                               @Nullable ProgressCallback progress) throws IOException {
         List<RaceState> states = new ArrayList<>();
         long base = System.nanoTime();
@@ -556,7 +572,7 @@ public final class MirrorDownloader {
 
         ConcurrentHashMap<RaceState, CompletableFuture<Void>> tasks = new ConcurrentHashMap<>();
         for (RaceState s : states) {
-            tasks.put(s, CompletableFuture.runAsync(() -> downloadOne(s, expectedSize)));
+            tasks.put(s, CompletableFuture.runAsync(() -> downloadOne(s, expectedSize, expectedSha256)));
         }
 
         long raceStart = System.currentTimeMillis();
@@ -588,14 +604,29 @@ public final class MirrorDownloader {
         // Compute speeds. We no longer fail if all mirrors are "slow" —
         // a 200 KiB/s download still beats throwing the user back to a
         // dialog. Just rank by current bytes/sec and keep the top K.
+        List<RaceState> alive = new ArrayList<>();
         java.util.Map<RaceState, Long> speedSnapshot = new java.util.IdentityHashMap<>();
         for (RaceState s : states) {
-            speedSnapshot.put(s, speedBps(s));
+            if (!s.failed && !s.aborted) {
+                alive.add(s);
+                speedSnapshot.put(s, speedBps(s));
+            }
         }
-        states.sort(Comparator.comparingLong((RaceState s) -> speedSnapshot.getOrDefault(s, 0L)).reversed());
+        if (alive.isEmpty()) {
+            waitAll(tasks);
+            @Nullable Throwable err = states.stream()
+                    .map(s -> s.error)
+                    .filter(java.util.Objects::nonNull)
+                    .findFirst().orElse(null);
+            return new RaceResult(false, "", null,
+                    err == null ? new IOException("All racing mirrors failed")
+                            : new IOException(err.getMessage(), err),
+                    states);
+        }
+        alive.sort(Comparator.comparingLong((RaceState s) -> speedSnapshot.getOrDefault(s, 0L)).reversed());
 
-        // Keep the fastest K, abort the rest.
-        List<RaceState> keep = new ArrayList<>(states.subList(0, Math.min(KEEP_FASTEST, states.size())));
+        // Keep the fastest K surviving racers, abort the rest.
+        List<RaceState> keep = new ArrayList<>(alive.subList(0, Math.min(KEEP_FASTEST, alive.size())));
         Logger.LOG.info("MirrorDownloader: speed-test passed, keeping "
                 + keep.stream().map(s -> s.probe.label + "=" + (speedBps(s) / 1024) + "KiB/s")
                         .reduce((a, b) -> a + " | " + b).orElse(""));
@@ -644,7 +675,7 @@ public final class MirrorDownloader {
     }
 
     /// Downloads one racing candidate into its temp file.
-    private void downloadOne(RaceState s, long expectedSize) {
+    private void downloadOne(RaceState s, long expectedSize, @Nullable String expectedSha256) {
         try {
             HttpRequest req = HttpRequest.newBuilder(NetworkUtils.resolvePlayMirrorIp(URI.create(s.probe.url)))
                     .GET()
@@ -659,22 +690,37 @@ public final class MirrorDownloader {
             }
             long contentLength = resp.headers().firstValueAsLong("Content-Length").orElse(-1L);
             s.in = resp.body();
+            @Nullable TransferWatchdog watchdog = null;
             try (InputStream in = s.in;
                  OutputStream out = Files.newOutputStream(s.temp,
                          StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
                          StandardOpenOption.WRITE)) {
+                watchdog = new TransferWatchdog(in, s.bytes::get, null,
+                        STALL_WINDOW, STALL_MIN_BYTES,
+                        () -> Logger.LOG.warning("MirrorDownloader: closing stalled racing stream for "
+                                + s.probe.label));
                 byte[] buf = new byte[64 * 1024];
                 int n;
-                while ((n = in.read(buf)) > 0) {
+                while ((n = in.read(buf)) != -1) {
+                    if (n == 0) {
+                        continue;
+                    }
                     if (s.aborted) throw new IOException("aborted");
-                    // Every racer is shaped by the same bucket, so the race
-                    // still ranks mirrors fairly while the aggregate stays
-                    // inside the configured limit.
                     DownloadThrottle.admit(n, s.abortGate);
                     if (s.aborted) throw new IOException("aborted");
                     out.write(buf, 0, n);
                     s.bytes.addAndGet(n);
                     FetchTask.recordDownloadedBytes(n);
+                }
+            } catch (IOException e) {
+                if (watchdog != null && watchdog.stalled()) {
+                    throw new IOException("Transfer stalled at " + s.bytes.get()
+                            + " bytes for " + s.probe.label, e);
+                }
+                throw e;
+            } finally {
+                if (watchdog != null) {
+                    watchdog.close();
                 }
             }
             long received = s.bytes.get();
@@ -685,8 +731,10 @@ public final class MirrorDownloader {
                 throw new IOException("Truncated response: got " + received + " of " + contentLength + " bytes");
             }
             if (expectedSize > 0L && received != expectedSize) {
-                throw new IOException("Unexpected size: got " + received + " of " + expectedSize + " bytes");
+                throw new MindustryDownloadPolicy.ArtifactIntegrityException(
+                        "Artifact size does not match: got " + received + " of " + expectedSize + " bytes");
             }
+            MindustryDownloadPolicy.verifySha256(s.temp, expectedSha256, s.probe.url);
             s.finishedAt = System.currentTimeMillis();
             s.done = true;
         } catch (Exception e) {
@@ -958,6 +1006,7 @@ public final class MirrorDownloader {
 
     /// Downloads one absolute URL into {@code target} without the GitHub mirror race.
     private void downloadDirect(String url, Path target, long expectedSize,
+                                @Nullable String expectedSha256,
                                 @Nullable ProgressCallback progress) throws IOException {
         Path tmp = target.getParent() == null
                 ? Path.of(System.getProperty("java.io.tmpdir", "."))
@@ -967,10 +1016,34 @@ public final class MirrorDownloader {
         Files.createDirectories(tmp.getParent());
         try {
             downloadStream(url, tmp, expectedSize, progress);
-            deleteWithRetry(target);
-            Files.move(tmp, target);
+            MindustryDownloadPolicy.verifySha256(tmp, expectedSha256, url);
+            moveReplacing(tmp, target);
         } finally {
             try { Files.deleteIfExists(tmp); } catch (IOException ignored) {}
+        }
+    }
+
+    private static void moveReplacing(Path source, Path target) throws IOException {
+        for (int attempt = 0; attempt < 5; attempt++) {
+            try {
+                try {
+                    Files.move(source, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                            java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                    Files.move(source, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
+                return;
+            } catch (IOException e) {
+                if (attempt == 4) {
+                    throw e;
+                }
+                try {
+                    Thread.sleep(100L * (attempt + 1));
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("Interrupted replacing " + target, ie);
+                }
+            }
         }
     }
 
@@ -1021,8 +1094,15 @@ public final class MirrorDownloader {
             }
             throw new IOException("HTTP " + resp.statusCode() + " from " + url);
         }
-        long total = resp.headers().firstValueAsLong("Content-Length")
-                .orElse(expectedSize > 0 ? expectedSize : -1);
+        long contentLength = resp.headers().firstValueAsLong("Content-Length").orElse(-1L);
+        if (expectedSize > 0 && contentLength > 0 && contentLength != expectedSize) {
+            try (InputStream drain = resp.body()) {
+                drain.transferTo(OutputStream.nullOutputStream());
+            }
+            throw new MindustryDownloadPolicy.ArtifactIntegrityException("Artifact size does not match from " + url
+                    + ": expected " + expectedSize + ", got " + contentLength);
+        }
+        long total = contentLength > 0 ? contentLength : (expectedSize > 0 ? expectedSize : -1);
         AtomicLong transferred = new AtomicLong();
         @Nullable TransferWatchdog watchdog = null;
         try (InputStream in = resp.body();
@@ -1056,6 +1136,11 @@ public final class MirrorDownloader {
             if (total > 0 && read != total) {
                 throw new IOException("Truncated download from " + url + ": got " + read
                         + " of " + total + " bytes");
+            }
+            if (expectedSize > 0 && read != expectedSize) {
+                throw new MindustryDownloadPolicy.ArtifactIntegrityException(
+                        "Artifact size does not match from " + url + ": got " + read
+                                + " of " + expectedSize + " bytes");
             }
         } catch (IOException e) {
             if (watchdog != null && watchdog.stalled()) {

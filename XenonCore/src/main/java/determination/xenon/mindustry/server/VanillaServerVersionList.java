@@ -66,7 +66,7 @@ public final class VanillaServerVersionList extends ServerVersionList {
                     variant,
                     asset.getDownloadUrl(),
                     r.getPublishedAt(),
-                    asset.getSize()));
+                    asset.getSize()).withSha256(asset.getSha256Hex()));
         }
         return out;
     }

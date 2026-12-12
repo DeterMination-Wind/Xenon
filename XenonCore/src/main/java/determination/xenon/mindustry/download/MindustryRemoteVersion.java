@@ -50,6 +50,9 @@ public final class MindustryRemoteVersion {
     /// notes stay available offline.
     private @Nullable String releaseNotes;
 
+    /// Optional lowercase-hex SHA-256 digest from GitHub Releases `digest`.
+    private @Nullable String sha256;
+
     /** One platform-specific downloadable artifact. */
     public static final class Artifact {
         private final String platform;
@@ -188,6 +191,25 @@ public final class MindustryRemoteVersion {
         return this;
     }
 
+    /// Optional lowercase-hex SHA-256 digest for the universal asset, or `null`.
+    public @Nullable String getSha256() {
+        return sha256;
+    }
+
+    /// Attaches a lowercase-hex SHA-256 digest to this row.
+    ///
+    /// @param sha256 lowercase-hex SHA-256 (or `sha256:<hex>`), or `null`
+    /// @return this row, for fluent use inside feed builders
+    public MindustryRemoteVersion withSha256(@Nullable String sha256) {
+        if (sha256 == null || sha256.isBlank()) {
+            this.sha256 = null;
+        } else {
+            @Nullable String parsed = GitHubAsset.parseSha256Digest(sha256);
+            this.sha256 = parsed != null ? parsed : sha256.trim().toLowerCase(java.util.Locale.ROOT);
+        }
+        return this;
+    }
+
     public String getBuildType() { return buildType; }
 
     public VersionVariant getVariant() { return variant; }
@@ -214,7 +236,7 @@ public final class MindustryRemoteVersion {
             if (selected != null) return selected;
             return artifacts.get("universal");
         }
-        return new Artifact("universal", downloadUrl, size, fileName, false);
+        return new Artifact("universal", downloadUrl, size, fileName, false, null, sha256);
     }
 
     /// Whether this row can be downloaded under `source`.

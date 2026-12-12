@@ -2087,3 +2087,67 @@
 .update-pane:active .subtitle-label {
     -fx-text-fill: -monet-tertiary;
 }
+
+/* Mod browser version compatibility & download badges */
+.tag-version {
+    -fx-background-color: rgba(100, 116, 139, 0.16);
+    -fx-text-fill: -monet-on-surface-variant;
+    -fx-background-radius: 4;
+    -fx-padding: 1 6 1 6;
+    -fx-font-size: 11px;
+}
+
+.tag-incompatible {
+    -fx-background-color: rgba(220, 38, 38, 0.16);
+    -fx-text-fill: #dc2626;
+    -fx-border-color: rgba(220, 38, 38, 0.45);
+    -fx-border-radius: 4;
+    -fx-background-radius: 4;
+    -fx-padding: 1 6 1 6;
+    -fx-font-size: 11px;
+    -fx-font-weight: bold;
+}
+
+/* Cross-instance resource copy preview cards */
+.xenon-copy-preview {
+    -fx-padding: 10 12 10 12;
+    -fx-background-radius: 6;
+    -fx-border-radius: 6;
+    -fx-border-width: 1;
+}
+
+.xenon-copy-preview-fill {
+    -fx-background-color: rgba(34, 197, 94, 0.10);
+    -fx-border-color: rgba(34, 197, 94, 0.35);
+}
+
+.xenon-copy-preview-update {
+    -fx-background-color: rgba(245, 158, 11, 0.10);
+    -fx-border-color: rgba(245, 158, 11, 0.35);
+}
+
+.xenon-copy-preview-overwrite {
+    -fx-background-color: rgba(220, 38, 38, 0.10);
+    -fx-border-color: rgba(220, 38, 38, 0.40);
+}
+
+/* Recycle bin filter chips and missing-payload indicators */
+.xenon-filter-chip {
+    -fx-background-radius: 14;
+    -fx-border-radius: 14;
+    -fx-padding: 3 10 3 10;
+    -fx-font-size: 12px;
+}
+
+.xenon-trash-missing-badge {
+    -fx-background-color: rgba(220, 38, 38, 0.16);
+    -fx-text-fill: #dc2626;
+    -fx-background-radius: 4;
+    -fx-padding: 1 6 1 6;
+    -fx-font-size: 11px;
+    -fx-font-weight: bold;
+}
+
+.xenon-trash-row-missing {
+    -fx-opacity: 0.78;
+}

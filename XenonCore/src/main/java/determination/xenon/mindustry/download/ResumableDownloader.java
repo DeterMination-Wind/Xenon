@@ -157,6 +157,25 @@ public final class ResumableDownloader {
     public long download(String url, Path target, long expectedSize,
                          @Nullable ProgressCallback progress,
                          @Nullable DownloadControl control) throws IOException {
+        return download(url, target, expectedSize, null, progress, control);
+    }
+
+    /// Downloads `url` to `target`, verifying an optional SHA-256 digest on
+    /// `.part` before atomically renaming it into place.
+    ///
+    /// @param url            source URL; may point at a mirror
+    /// @param target         destination file, overwritten on success
+    /// @param expectedSize   size hint for the progress bar, or `0` when unknown
+    /// @param expectedSha256 optional lowercase-hex SHA-256 verified before rename, or `null`
+    /// @param progress       optional progress callback
+    /// @param control        optional pause/cancel state
+    /// @return the number of bytes transferred by this call
+    /// @throws DownloadCancelledException when the control was cancelled
+    /// @throws IOException when the transfer or integrity check failed
+    public long download(String url, Path target, long expectedSize,
+                         @Nullable String expectedSha256,
+                         @Nullable ProgressCallback progress,
+                         @Nullable DownloadControl control) throws IOException {
         Objects.requireNonNull(url, "url");
         Objects.requireNonNull(target, "target");
         @Nullable Path parent = target.getParent();
@@ -209,9 +228,22 @@ public final class ResumableDownloader {
                     ignored.transferTo(OutputStream.nullOutputStream());
                 }
                 if (knownTotal > 0 && offset == knownTotal) {
-                    complete(part, meta, target);
-                    report(progress, offset, knownTotal);
-                    return 0;
+                    try {
+                        MindustryDownloadPolicy.verifySha256(part, expectedSha256, url);
+                        complete(part, meta, target);
+                        report(progress, offset, knownTotal);
+                        return 0;
+                    } catch (MindustryDownloadPolicy.ArtifactIntegrityException mismatch) {
+                        discardPartial(target);
+                        metaProps.clear();
+                        offset = 0;
+                        if (attempt == 0) {
+                            Logger.LOG.warning("ResumableDownloader: stale partial failed SHA-256 on HTTP 416 for "
+                                    + url + "; restarting from byte 0");
+                            continue;
+                        }
+                        throw mismatch;
+                    }
                 }
                 Logger.LOG.warning("ResumableDownloader: " + url
                         + " rejected range " + offset + "; restarting from scratch");
@@ -235,7 +267,7 @@ public final class ResumableDownloader {
                 long total = parseContentRangeTotal(contentRange, expectedSize);
                 writeMeta(meta, url, response, total);
                 long written = stream(response, part, offset, total, progress, control, target);
-                verifyComplete(target, part, meta, offset + written, total);
+                verifyComplete(target, part, meta, offset + written, total, expectedSha256, url);
                 return written;
             }
 
@@ -249,7 +281,7 @@ public final class ResumableDownloader {
                 offset = 0;
                 writeMeta(meta, url, response, total);
                 long written = stream(response, part, offset, total, progress, control, target);
-                verifyComplete(target, part, meta, written, total);
+                verifyComplete(target, part, meta, written, total, expectedSha256, url);
                 return written;
             }
 
@@ -373,7 +405,8 @@ public final class ResumableDownloader {
     }
 
     /// Validates the byte count and moves the part file into place.
-    private void verifyComplete(Path target, Path part, Path meta, long size, long total)
+    private void verifyComplete(Path target, Path part, Path meta, long size, long total,
+                                @Nullable String expectedSha256, String url)
             throws IOException {
         if (total > 0 && size != total) {
             throw new IOException("Truncated download for " + target + ": got " + size
@@ -381,6 +414,12 @@ public final class ResumableDownloader {
         }
         if (size == 0) {
             throw new IOException("Empty response body for " + target);
+        }
+        try {
+            MindustryDownloadPolicy.verifySha256(part, expectedSha256, url);
+        } catch (MindustryDownloadPolicy.ArtifactIntegrityException mismatch) {
+            discardPartialQuietly(target);
+            throw mismatch;
         }
         complete(part, meta, target);
     }

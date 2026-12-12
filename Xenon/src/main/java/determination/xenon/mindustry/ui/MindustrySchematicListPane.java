@@ -21,6 +21,7 @@ import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXDialogLayout;
 import com.jfoenix.controls.JFXListView;
 import com.jfoenix.controls.JFXTextField;
+import determination.xenon.mindustry.migrate.CrossInstanceResourceCopyService.ResourceKind;
 import determination.xenon.mindustry.schematic.SchematicBlueprint;
 import determination.xenon.mindustry.schematic.SchematicManager;
 import determination.xenon.mindustry.schematic.SchematicPreview;
@@ -39,6 +40,7 @@ import javafx.application.Platform;
 import javafx.collections.FXCollections;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.control.CheckBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListCell;
 import javafx.scene.control.TextArea;
@@ -48,6 +50,7 @@ import javafx.scene.image.WritableImage;
 import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
 import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
@@ -63,9 +66,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import static determination.xenon.util.i18n.I18n.i18n;
 import static determination.xenon.util.logging.Logger.LOG;
@@ -91,6 +96,13 @@ public final class MindustrySchematicListPane extends BorderPane implements Page
 
     /// Last fully scanned schematic list before search filtering.
     private @Unmodifiable List<SchematicSummary> allItems = List.of();
+
+    /// Selected schematic files for cross-instance copy.
+    private final Set<Path> selectedFiles = new LinkedHashSet<>();
+
+    private final JFXButton selectAll;
+    private final JFXButton clearSelection;
+    private final JFXButton copyToInstance;
 
     /// Rendered thumbnails keyed by schematic file, rebuilt with each scan.
     private final Map<Path, WritableImage> previews = new HashMap<>();
@@ -130,7 +142,27 @@ public final class MindustrySchematicListPane extends BorderPane implements Page
         HBox toolbar = new HBox(8, refresh, importFile, importClipboard, openFolder);
         toolbar.setAlignment(Pos.CENTER_LEFT);
 
-        VBox header = new VBox(6, title, hint, toolbar, search, status);
+        selectAll = FXUtils.newRaisedButton(i18n("xenon.mindustry.modlist.select.all"));
+        selectAll.setOnAction(e -> {
+            for (SchematicSummary s : list.getItems()) {
+                selectedFiles.add(s.file());
+            }
+            list.refresh();
+            updateBatchButtons();
+        });
+        clearSelection = FXUtils.newRaisedButton(i18n("xenon.mindustry.modlist.select.clear"));
+        clearSelection.setOnAction(e -> {
+            selectedFiles.clear();
+            list.refresh();
+            updateBatchButtons();
+        });
+        copyToInstance = FXUtils.newRaisedButton(i18n("xenon.mindustry.copy.button", 0));
+        copyToInstance.setOnAction(e -> MindustryResourceCopyDialog.show(
+                schematicsDir, ResourceKind.SCHEMATICS, List.copyOf(selectedFiles), null));
+        FlowPane batchToolbar = new FlowPane(8, 6, selectAll, clearSelection, copyToInstance);
+        batchToolbar.setAlignment(Pos.CENTER_LEFT);
+
+        VBox header = new VBox(6, title, hint, toolbar, batchToolbar, search, status);
         header.setPadding(new Insets(0, 0, 8, 0));
         setTop(header);
 
@@ -245,7 +277,20 @@ public final class MindustrySchematicListPane extends BorderPane implements Page
     /// Stores a completed scan and applies the current search filter.
     private void populate(List<SchematicSummary> items) {
         allItems = List.copyOf(items);
+        Set<Path> valid = new LinkedHashSet<>();
+        for (SchematicSummary item : allItems) {
+            valid.add(item.file());
+        }
+        selectedFiles.retainAll(valid);
         rebuildList();
+    }
+
+    private void updateBatchButtons() {
+        int count = selectedFiles.size();
+        copyToInstance.setText(i18n("xenon.mindustry.copy.button", count));
+        copyToInstance.setDisable(count == 0);
+        clearSelection.setDisable(count == 0);
+        selectAll.setDisable(list.getItems().isEmpty());
     }
 
     /// Rebuilds visible rows from the last scan and current search text.
@@ -261,6 +306,7 @@ public final class MindustrySchematicListPane extends BorderPane implements Page
         }
         list.getItems().setAll(visible);
         status.setText(i18n("xenon.mindustry.schematic.count", visible.size()));
+        updateBatchButtons();
     }
 
     /// Builds a single schematic row for the virtual list.
@@ -268,6 +314,17 @@ public final class MindustrySchematicListPane extends BorderPane implements Page
         AdvancedListItem item = new AdvancedListItem();
         item.setMinWidth(0);
         item.setMaxWidth(Double.MAX_VALUE);
+        CheckBox check = new CheckBox();
+        check.setSelected(selectedFiles.contains(s.file()));
+        check.setOnAction(e -> {
+            if (check.isSelected()) {
+                selectedFiles.add(s.file());
+            } else {
+                selectedFiles.remove(s.file());
+            }
+            updateBatchButtons();
+        });
+        javafx.scene.Node thumbNode;
         @Nullable WritableImage thumbnail = previews.get(s.file());
         if (thumbnail != null) {
             ImageView view = new ImageView(thumbnail);
@@ -275,12 +332,15 @@ public final class MindustrySchematicListPane extends BorderPane implements Page
             view.setFitHeight(PREVIEW_SIZE);
             view.setSmooth(false);
             view.setMouseTransparent(true);
-            javafx.scene.layout.BorderPane.setMargin(view, new Insets(0, 8, 0, 0));
-            javafx.scene.layout.BorderPane.setAlignment(view, Pos.CENTER);
-            item.setLeftGraphic(view);
+            thumbNode = view;
         } else {
-            item.setLeftIcon(SVG.SCHEMA);
+            thumbNode = SVG.SCHEMA.createIcon(24);
         }
+        HBox leftBox = new HBox(8, check, thumbNode);
+        leftBox.setAlignment(Pos.CENTER_LEFT);
+        javafx.scene.layout.BorderPane.setMargin(leftBox, new Insets(0, 8, 0, 0));
+        javafx.scene.layout.BorderPane.setAlignment(leftBox, Pos.CENTER);
+        item.setLeftGraphic(leftBox);
         String name = s.name().isEmpty() ? s.file().getFileName().toString() : s.name();
         item.setTitle(name + "  ·  " + s.width() + "×" + s.height());
         String baseSubtitle = s.description().isEmpty() ? s.file().getFileName().toString() : s.description();

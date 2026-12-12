@@ -168,7 +168,7 @@ public final class GitHubReleaseClient {
         // through to the legacy single-mirror path on outright failure.
         try {
             new MirrorDownloader(cacheRoot)
-                    .download(asset.getDownloadUrl(), target, asset.getSize(), cb);
+                    .download(asset.getDownloadUrl(), target, asset.getSize(), asset.getSha256Hex(), cb, null);
             return target;
         } catch (IOException e) {
             Logger.LOG.warning("MirrorDownloader race failed for "
@@ -180,7 +180,7 @@ public final class GitHubReleaseClient {
         for (int attempt = 0; attempt < MAX_MIRROR_RETRIES; attempt++) {
             String url = mirror.wrap(asset.getDownloadUrl());
             try {
-                doDownload(url, target, asset.getSize(), cb);
+                doDownload(url, target, asset.getSize(), asset.getSha256Hex(), cb);
                 return target;
             } catch (IOException e) {
                 lastError = e;
@@ -200,12 +200,11 @@ public final class GitHubReleaseClient {
                 : new IOException("Download failed for " + asset.getName());
     }
 
-    private void doDownload(String url, Path target, long expectedSize, ProgressCallback cb)
+    private void doDownload(String url, Path target, long expectedSize,
+                            @Nullable String expectedSha256, ProgressCallback cb)
             throws IOException {
         HttpRequest req = HttpRequest.newBuilder(URI.create(url))
                 .GET()
-                // Connect-phase timeout. Body read uses the buffer loop below
-                // to detect stalls; an idle stream past 30s is treated as dead.
                 .timeout(Duration.ofSeconds(30))
                 .header("Accept", "application/octet-stream")
                 .header("User-Agent", "Xenon-Launcher")
@@ -224,38 +223,55 @@ public final class GitHubReleaseClient {
             }
             throw new IOException("HTTP " + resp.statusCode() + " downloading " + url);
         }
-        long total = resp.headers().firstValueAsLong("Content-Length")
-                .orElse(expectedSize > 0 ? expectedSize : -1);
+        long contentLength = resp.headers().firstValueAsLong("Content-Length").orElse(-1L);
+        long total = contentLength > 0 ? contentLength : (expectedSize > 0 ? expectedSize : -1);
 
-        try (InputStream in = resp.body();
-             OutputStream out = Files.newOutputStream(target,
-                     StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
-                     StandardOpenOption.WRITE)) {
-            byte[] buf = new byte[DOWNLOAD_BUFFER];
+        Path part = target.resolveSibling(target.getFileName() + "." + java.util.UUID.randomUUID() + ".part");
+        try {
             long read = 0;
-            long lastProgressNs = System.nanoTime();
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                // Gate on the shared shaper so the single-mirror fallback is
-                // shaped exactly like the racing path above it. Admitting the
-                // chunk *after* the read lets the kernel socket buffer absorb
-                // part of the server's send during the wait; reserving the
-                // buffer before the read measured out several times slower.
-                DownloadThrottle.admit(n, null);
-                out.write(buf, 0, n);
-                read += n;
-                lastProgressNs = System.nanoTime();
-                // Feed the global speed counter so the install dialog and
-                // the top-left download indicator show real throughput.
-                determination.xenon.task.FetchTask.recordDownloadedBytes(n);
-                if (cb != null) cb.onProgress(read, total);
+            try (InputStream in = resp.body();
+                 OutputStream out = Files.newOutputStream(part,
+                         StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
+                         StandardOpenOption.WRITE)) {
+                byte[] buf = new byte[DOWNLOAD_BUFFER];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    if (n == 0) {
+                        continue;
+                    }
+                    DownloadThrottle.admit(n, null);
+                    out.write(buf, 0, n);
+                    read += n;
+                    determination.xenon.task.FetchTask.recordDownloadedBytes(n);
+                    if (cb != null) cb.onProgress(read, total);
+                }
             }
-            // No bytes ever read — server accepted then closed; treat as failure
-            // so the caller picks a different mirror.
             if (read == 0) {
                 throw new IOException("Empty response body from " + url);
             }
+            if (total > 0 && read != total) {
+                throw new MindustryDownloadPolicy.ArtifactIntegrityException(
+                        "Artifact size does not match downloading " + url + ": got "
+                                + read + " of " + total + " bytes");
+            }
+            if (expectedSize > 0 && read != expectedSize) {
+                throw new MindustryDownloadPolicy.ArtifactIntegrityException(
+                        "Artifact size does not match downloading " + url + ": got "
+                                + read + " of " + expectedSize + " bytes");
+            }
+            MindustryDownloadPolicy.verifySha256(part, expectedSha256, url);
+            try {
+                Files.move(part, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                Files.move(part, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
             if (cb != null) cb.onProgress(read, total);
+        } finally {
+            try {
+                Files.deleteIfExists(part);
+            } catch (IOException ignored) {
+            }
         }
     }
 
