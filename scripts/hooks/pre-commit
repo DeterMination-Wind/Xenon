@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Pre-commit hook for Xenon deterministic rules:
+# Runs checkstyle, translation parity checks, and architecture tests across all modules.
+# Enable locally via: git config core.hooksPath scripts/hooks
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+GRADLE_HOME="${GRADLE_USER_HOME:-.gradle-user-home}"
+
+./gradlew -g "$GRADLE_HOME" \
+  :XenonCore:checkstyle :Xenon:checkstyle :XenonBoot:checkstyle \
+  :Xenon:checkTranslations \
+  :XenonCore:test --tests 'determination.xenon.CoreArchitectureRulesTest' \
+  :Xenon:test --tests 'determination.xenon.XenonArchitectureRulesTest' \
+  :XenonBoot:test --tests 'determination.xenon.BootArchitectureRulesTest' \
+  --no-daemon --parallel
