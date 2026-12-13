@@ -89,3 +89,17 @@ defaultTasks("clean", "build")
 tasks.register<UpdateDocuments>("updateDocuments") {
     documentsDir.set(layout.projectDirectory.dir("docs"))
 }
+
+tasks.register("checkAgentRules") {
+    group = "verification"
+    description = "Runs checkstyle, translation checks, and deterministic architecture tests across all modules."
+    dependsOn(
+        ":XenonCore:checkstyle",
+        ":Xenon:checkstyle",
+        ":XenonBoot:checkstyle",
+        ":Xenon:checkTranslations",
+        ":XenonCore:test",
+        ":Xenon:test",
+        ":XenonBoot:test"
+    )
+}
