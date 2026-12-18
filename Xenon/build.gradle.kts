@@ -333,10 +333,23 @@ abstract class JPackageTask : Exec() {
     }
 }
 
+/// Converts the project version into the numeric `major.minor.patch` form
+/// required by `jpackage`, where CI dev builds end in `.<label>-<sha>`.
+fun jpackageVersion(version: String): String {
+    val parts = version.substringBefore("-").split(".")
+        .map { part -> part.takeWhile(Char::isDigit) }
+        .filter { it.isNotEmpty() }
+        .take(3)
+        .toMutableList()
+    while (parts.size < 3) parts.add("0")
+    val result = parts.joinToString(".")
+    return if (result == "0.0.0") "0.1.0" else result
+}
+
 fun commonJPackageArgs(jarName: String, dest: java.io.File): MutableList<String> {
     val args = mutableListOf(
         "--name", "Xenon",
-        "--app-version", project.version.toString().substringBefore("-").substringBefore(".SNAPSHOT").ifEmpty { "0.1.0" },
+        "--app-version", jpackageVersion(project.version.toString()),
         "--input", jpackageInputDir.get().asFile.absolutePath,
         "--main-jar", jarName,
         "--main-class", "determination.xenon.Main",
