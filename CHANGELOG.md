@@ -4,13 +4,34 @@ All notable changes to Xenon will be documented in this file.
 
 ## [Unreleased]
 
+## [2.2.3] — 2026-12-18
+
 ### Added
-- `settings.bin` writes are retried and verified: the launcher retries the atomic rename up to three times (antivirus scanners and the game hold short read handles on Windows), falls back to a plain replace only after that, and parses the file back to compare every key and value before it mirrors the result into `settings_backup.bin`. A torn or partially flushed file is reported instead of being accepted and copied over the recovery copy.
-- Download leftovers are reclaimed when a versions root is first opened: `_xenon_mindustry_archive` staging folders left by a killed launcher are removed once they are older than an hour, `.part` / `.part.meta` sidecars are kept for resume until the weekly hard TTL or the 512 MiB budget pushes the oldest out, and nothing younger than an hour is ever touched, so an active transfer is safe.
-- A launch that keeps a live Java process but never shows a game window now says so after 45 seconds, with actions to open the log or end the process, instead of looking like nothing happened. A failed automatic replacement after a mod reload, and a failed development-workflow restart, are reported in a dialog instead of only the log.
-- Importing a mod archive now names the previously installed archive it replaced, both for drag-and-drop and for the file chooser, and a batch operation that changed nothing because the selected files were already gone says so instead of reporting "applied to 0 mods".
-- Instance tabs rescan when they are selected: the mod list, save archives, save backups, crash reports, health report and schematic list no longer keep the snapshot from the first time the tab was opened. The schematic list skips the rescan (and thumbnail re-render) when the folder's name/size/mtime fingerprint is unchanged.
-- Selecting or clearing a save archive now rebuilds the mod, logs, health, settings and development tabs against the new effective data directory instead of leaving them pointed at the previous one.
+- Cross-instance resource copy for Mods, Saves, Maps and Schematics with Fill / Update / Overwrite modes, preview and result summaries; the new Maps page manages local maps with import, search and recycle-bin delete.
+- Recycle bin batch operations: filtering, sorting, multi-select restore and permanent delete, with skip/overwrite conflict handling and missing-payload labels.
+- Selective settings copy from another instance (excluding UUID, server history, Mod flags and campaign progress) and save-backup restore preflight with an automatic protection snapshot in the recycle bin.
+- Local `server_list.json` management and direct-connect launch on the Multiplayer page; sanitized `.xenon` exports exclude a standalone `server_list.json`.
+- Lossless `.msch` metadata editing (name, description, labels); per-tag Mod type labels, compatibility badges, Bleeding Edge v9 preview labels and import fingerprint duplicate detection.
+- GitHub Release SHA-256 digest verification, HTTPS-only update metadata with SHA-256 checks for automatic installs, and a JavaFX startup failure dialog.
+- `settings.bin` writes retry and verify every key/value before refreshing the backup; expired download staging folders and `.part` sidecars are reclaimed on version-root open.
+- A windowless launch reports after 45 seconds with log/end-process actions; failed Mod reload replacement and development restart failures show dialogs.
+- Mod archive import reports the replaced archive; instance tabs rescan on selection and depend on the effective data directory when a save archive changes.
+- Cloud archive baselines are scoped per data directory and slot; restores validate Mod versions and hashes and report missing or mismatched Mods before launch.
+- CLI `--launch` runs the automatic save backup after exit, `--export` validates arguments strictly, ambiguous instance references are rejected, and a damaged profile no longer falls back to the Home versions root.
+- Hardened archive extraction, bootstrap payload hash verification, resumable download validation, instance/server path safety, server start/stop synchronization, and Mod sync backups.
+- Fixed version comparison transitivity, download-throttle initial-timer hang, cloud quota cleanup overflow, empty `settings.bin` round-trip, and cloud archive path/entry validation.
+
+### Changed
+- Telemetry now sends only a locally hashed installation ID plus runtime context and error type; player names, UUIDs, nicknames and crash stack traces are removed.
+- Recommended Mod ranking uses `DeterMination-Wind/mindustry-mod-index` with the hybrid v2 algorithm and falls back when unavailable.
+- `.xenon` exports confirm the shared data directory scope and exclude backup history and notes.
+- The competitor activity row in both READMEs now uses live GitHub last-commit badges instead of hand-maintained dates.
+
+See the [bilingual release notes](release-notes/v2.2.3.md) for details.
+
+## [2.2.2] — 2026-11-17
+
+### Added
 - Importing a local jar reads the jar's own `version.properties` and `Main-Class`: the build number, build type and Java requirement now come from the file, so a renamed download still launches with the right runtime. A jar that is not a readable archive is rejected with an explicit message instead of being copied and failing at launch.
 - The save tab gained a local backup list under the archives: every `saves/backups/` file with its slot, time, size and note, a filter over save/time/note, one-click restore (the live file is backed up first), note editing and delete. "Back up all saves" runs manually and reports how many files were skipped because they were unchanged.
 - `.xenon` exports strip the exporter's identity by default: `uuid`, `usid-*`, `ip`, `name`, the saved-server list and ban lists are removed from the packaged `settings.bin`, the manifest records which keys were dropped, and the CLI accepts `--keep-personal` for moving an instance between machines.
@@ -18,18 +39,11 @@ All notable changes to Xenon will be documented in this file.
 - Schematic rows show an offline thumbnail rendered from the file's own block dictionary (approximate colours by block category), with no game jar involved.
 - Download progress shows the remaining time next to the speed, and a stalled transfer is aborted and retried on another mirror.
 
-### Changed
-- The competitor activity row in both READMEs now uses live GitHub last-commit badges instead of hand-maintained dates, and the comparison was re-checked on 2026-11-27.
-
 ### Fixed
+- Hashed player UUIDs before uploading telemetry for privacy (including historical records).
 - Automatic save backups no longer copy a save that has not changed since its newest backup; the retention window is no longer consumed by duplicate files.
 - A direct mirror download that ends early is rejected by a `Content-Length` / asset-size gate instead of being accepted as complete.
 - The install button and the task dialog's progress label keep a fixed width, so their neighbours no longer shift while the text changes.
-
-## [2.2.2] — 2026-11-17
-
-### Fixed
-- Hashed player UUIDs before uploading telemetry for privacy (including historical records).
 
 See the [bilingual release notes](release-notes/v2.2.2.md) for details.
 

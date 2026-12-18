@@ -31,16 +31,16 @@
 本地正式版本构建需要显式指定版本环境变量，否则产物名会带 `SNAPSHOT` / `unofficial`：
 
 ```bash
-VERSION_ROOT=2.2 BUILD_NUMBER=2 VERSION_TYPE=stable \
+VERSION_ROOT=2.2 BUILD_NUMBER=3 VERSION_TYPE=stable \
   ./gradlew -g .gradle-user-home :Xenon:shadowJar :Xenon:packageWindowsSingleFileExe
 ```
 
-产物为 `Xenon-2.2.2.jar` 与 `Xenon.exe`。
+产物为 `Xenon-2.2.3.jar` 与 `Xenon.exe`。
 
 发布版本统一用脚本构建并同步到本地发布归档目录（默认 `../构建/Xenon/`，可通过脚本参数覆盖）：
 
 ```powershell
-pwsh -NoProfile -File scripts/build-local-release.ps1 -Version 2.2.2
+pwsh -NoProfile -File scripts/build-local-release.ps1 -Version 2.2.3
 ```
 
 脚本会设置 `VERSION_ROOT` / `BUILD_NUMBER` / `VERSION_TYPE=stable`，运行
