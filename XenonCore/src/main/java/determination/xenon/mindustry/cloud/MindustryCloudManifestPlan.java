@@ -93,7 +93,7 @@ public final class MindustryCloudManifestPlan {
     /// Decides how the plan should be uploaded.
     ///
     /// The checks run in order and the first hit wins: slot support, feature
-    /// flag, advertised format, file count, per-file size, non-empty plan and
+    /// flag, advertised format, file count, per-file size, restorable content and
     /// finally manifest size.
     ///
     /// The format is the first entry of `quota.formats()` that is not blank,
@@ -133,6 +133,14 @@ public final class MindustryCloudManifestPlan {
         }
         if (plan.files().isEmpty()) {
             return zip("no_files");
+        }
+        // The manifest installer rejects zero-length blobs, and the
+        // remote Mod metadata has no enabled flag. ZIP preserves both.
+        if (plan.files().stream().anyMatch(file -> file.size() <= 0)) {
+            return zip("empty_file");
+        }
+        if (plan.mods().stream().anyMatch(mod -> !mod.enabled())) {
+            return zip("disabled_mod");
         }
         byte[] payload = serialize(format, plan.files());
         long maxManifestBytes = quota.maxManifestBytes();

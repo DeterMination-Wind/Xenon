@@ -69,64 +69,63 @@ public final class XenonAnalyticsTest {
         assertEquals(2.0D, timer.elapsedMinutes(start.plus(Duration.ofMinutes(12))), 0.0001D);
     }
 
-    /// Usage payloads use the selected player UUID for PostHog player fields.
+    /// Fresh installations must not report telemetry without opting in.
     @Test
-    public void usagePropertiesUseSelectedUuidAsPlayerName() {
-        XenonAnalytics.PlayerIdentity identity = new XenonAnalytics.PlayerIdentity(
-                "uuid-123", "uuid-123", "uuid-123", "Player", "install-1", "player_profile");
+    public void analyticsDefaultsToOff() {
+        assertFalse(new GlobalConfig().isAnalyticsEnabled());
+    }
+
+    /// Usage events have no game identity fields.
+    @Test
+    public void usagePropertiesOmitPlayerFields() {
         XenonAnalytics.SystemSnapshot system = new XenonAnalytics.SystemSnapshot(
                 "Windows 11", 32768, "21.0.3", "x64", 16, "zh_CN");
 
-        Map<String, Object> properties = XenonAnalytics.buildUsageProperties(identity, 10.5D, null, true, system);
+        Map<String, Object> properties = XenonAnalytics.buildUsageProperties(10.5D, null, true, system);
 
         assertEquals("xenon_event", XenonAnalytics.EVENT_USAGE);
-        assertEquals("uuid-123", properties.get("player_id"));
-        assertEquals("uuid-123", properties.get("player_name"));
-        assertEquals("Player", properties.get("player_nickname"));
+        assertFalse(properties.containsKey("player_id"));
+        assertFalse(properties.containsKey("player_name"));
+        assertFalse(properties.containsKey("player_nickname"));
         assertEquals(10.5D, properties.get("usage_minutes"));
         assertEquals(true, properties.get("is_first_launch"));
-        assertNotEquals("unknown", properties.get("player_name"));
         assertFalse(properties.containsKey("usage_clamped"));
         assertFalse(properties.containsKey("usage_raw_minutes"));
     }
 
-    /// Crash payloads carry the Xenon exception details and the same player identity fields.
+    /// Error events must not forward arbitrary exception messages, paths or player data.
     @Test
-    public void crashPropertiesUseSelectedUuidIdentity() {
-        XenonAnalytics.PlayerIdentity identity = new XenonAnalytics.PlayerIdentity(
-                "uuid-123", "uuid-123", "uuid-123", "Player", "install-1", "player_profile");
+    public void crashPropertiesOmitSensitiveData() {
         XenonAnalytics.SystemSnapshot system = new XenonAnalytics.SystemSnapshot(
                 "Linux", 8192, "17.0.12", "arm64", 8, "en_US");
         RuntimeException throwable = new RuntimeException("boom");
 
         Map<String, Object> properties = XenonAnalytics.buildCrashProperties(
-                throwable, "test-thread", identity, system);
+                throwable, system);
 
-        assertEquals("boom", properties.get("error_message"));
+        assertFalse(properties.containsKey("error_message"));
         assertEquals("RuntimeException", properties.get("error_type"));
-        assertTrue(properties.get("stack_trace").toString().contains("boom"));
-        assertEquals("uuid-123", properties.get("player_id"));
-        assertEquals("uuid-123", properties.get("player_name"));
-        assertEquals("test-thread", properties.get("thread_name"));
+        assertFalse(properties.containsKey("stack_trace"));
+        assertFalse(properties.containsKey("player_id"));
+        assertFalse(properties.containsKey("player_name"));
+        assertFalse(properties.containsKey("thread_name"));
     }
 
     /// Crash capture immediately flushes the SDK queue.
     @Test
     public void crashCaptureFlushesImmediately() {
         FakeClient client = new FakeClient();
-        XenonAnalytics.PlayerIdentity identity = new XenonAnalytics.PlayerIdentity(
-                "uuid-123", "uuid-123", "uuid-123", null, "install-1", "player_profile");
         XenonAnalytics.SystemSnapshot system = new XenonAnalytics.SystemSnapshot(
                 "macOS 14", 16384, "21.0.3", "arm64", 10, "zh_CN");
         IllegalStateException throwable = new IllegalStateException("failed");
 
-        XenonAnalytics.captureCrashWithClient(client, Thread.currentThread(), throwable, identity, system);
+        XenonAnalytics.captureCrashWithClient(client, throwable, "install-1", system);
 
         assertEquals(1, client.captureCalls);
         assertEquals(1, client.flushCalls);
-        assertEquals("uuid-123", client.distinctId);
+        assertEquals("install-1", client.distinctId);
         assertEquals(XenonAnalytics.EVENT_CRASH, client.event);
-        assertEquals("failed", client.properties.get("error_message"));
+        assertFalse(client.properties.containsKey("error_message"));
     }
 
     /// Disabling analytics while the launcher is running prevents final usage capture on shutdown.

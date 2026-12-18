@@ -45,6 +45,40 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @NotNullByDefault
 public final class RemoteVersionTest {
 
+    @Test
+    public void optionalNullReleaseFieldsDoNotBreakUpdateChecks() throws IOException {
+        JsonObject payload = JsonParser.parseString("""
+                {"tag_name":"v2.2.3","body":null,"prerelease":null,"assets":[
+                  null,{"name":null},{"name":"bad.jar","browser_download_url":null},
+                  {"name":"Xenon.jar","browser_download_url":"https://example.com/x.jar"}
+                ]}
+                """).getAsJsonObject();
+        RemoteVersion release = RemoteVersion.parse(UpdateChannel.STABLE, false, payload);
+        assertNull(release.body());
+        assertFalse(release.preview());
+        assertEquals("https://example.com/x.jar", release.jarUrl());
+        assertFalse(release.canAutoInstall(RemoteVersion.Type.JAR));
+    }
+
+    @Test
+    public void updateCacheAndRedirectsRespectReleaseRequirements(@TempDir Path dir) throws IOException {
+        Path cache = Files.writeString(dir.resolve("cache"), "current");
+        String hash = determination.xenon.util.DigestUtils.digestToString("SHA-256", cache);
+        JsonObject payload = JsonParser.parseString("""
+                {"version":"2.3","jar":"https://example.com/latest.jar","jarsha256":"%s","force":null}
+                """.formatted(hash)).getAsJsonObject();
+        RemoteVersion release = RemoteVersion.parse(UpdateChannel.STABLE, false, payload);
+        Path output = dir.resolve("update.jar");
+        XenonDownloadTask task = new XenonDownloadTask(release, RemoteVersion.Type.JAR, output);
+        assertTrue(task.allowRedirect(java.net.URI.create("https://example.com/asset.jar")));
+        assertFalse(task.allowRedirect(java.net.URI.create("http://example.com/asset.jar")));
+        task.useCachedResult(cache);
+        assertEquals("current", Files.readString(output));
+        Files.writeString(cache, "expired");
+        assertThrows(IOException.class, () -> task.useCachedResult(cache));
+        assertEquals("current", Files.readString(output));
+    }
+
     /// GitHub releases expose both the portable jar and the Windows executable.
     @Test
     public void githubReleaseKeepsBothAssets() throws IOException {
@@ -66,6 +100,8 @@ public final class RemoteVersionTest {
         assertEquals("https://example.com/Xenon-2.0.0.jar", version.assetUrl(RemoteVersion.Type.JAR));
         assertEquals("https://example.com/Xenon-2.0.0.exe", version.assetUrl(RemoteVersion.Type.EXE));
         assertEquals("notes", version.body());
+        assertFalse(version.canAutoInstall(RemoteVersion.Type.JAR));
+        assertFalse(version.canAutoInstall(RemoteVersion.Type.EXE));
     }
 
     /// A release with only one artifact still parses, and the missing one stays null.
@@ -104,6 +140,7 @@ public final class RemoteVersionTest {
         assertNull(version.assetUrl(RemoteVersion.Type.EXE));
         assertTrue(version.force());
         assertEquals("SHA-1", version.integrityCheck().algorithm());
+        assertFalse(version.canAutoInstall(RemoteVersion.Type.JAR));
     }
 
     /// Releases without a launcher artifact are rejected instead of yielding a null URL.
@@ -360,5 +397,32 @@ public final class RemoteVersionTest {
         footer.putLong(1234L);
         footer.put(hash);
         Files.write(executable, footer.array());
+    }
+
+    @Test
+    public void automaticUpdatesRequireSecureMetadataAndMatchingArtifactDigest(@TempDir Path tmp)
+            throws IOException {
+        assertThrows(IOException.class, () -> RemoteVersion.fetch(UpdateChannel.STABLE, false,
+                "http://example.invalid/releases"));
+        JsonObject payload = JsonParser.parseString("""
+                {"tag_name":"v2.3.0","assets":[
+                {"name":"Xenon.jar","browser_download_url":"https://example.com/a.jar","digest":"sha256:%s"},
+                {"name":"Xenon.exe","browser_download_url":"https://example.com/a.exe","digest":"sha256:%s"}
+                ]}
+                """.formatted("1".repeat(64), "2".repeat(64))).getAsJsonObject();
+        RemoteVersion release = RemoteVersion.parse(UpdateChannel.STABLE, false, payload);
+        assertTrue(release.canAutoInstall(RemoteVersion.Type.JAR));
+        assertTrue(release.canAutoInstall(RemoteVersion.Type.EXE));
+        assertEquals("1".repeat(64), release.integrityFor(RemoteVersion.Type.JAR).checksum());
+        assertEquals("2".repeat(64), release.integrityFor(RemoteVersion.Type.EXE).checksum());
+        payload.getAsJsonArray("assets").get(0).getAsJsonObject().addProperty("digest", "sha256:broken");
+        payload.getAsJsonArray("assets").get(1).getAsJsonObject()
+                .addProperty("browser_download_url", "http://example.invalid/app.exe");
+        RemoteVersion invalid = RemoteVersion.parse(UpdateChannel.STABLE, false, payload);
+        for (RemoteVersion.Type type : RemoteVersion.Type.values()) {
+            assertFalse(invalid.canAutoInstall(type));
+            assertThrows(IllegalArgumentException.class,
+                    () -> new XenonDownloadTask(invalid, type, tmp.resolve("test.jar")));
+        }
     }
 }

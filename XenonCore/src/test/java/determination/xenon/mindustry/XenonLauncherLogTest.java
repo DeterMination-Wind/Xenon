@@ -53,6 +53,7 @@ public final class XenonLauncherLogTest {
                 .javaExecutable(currentJava())
                 .jar(jar)
                 .dataDir(dataDir)
+                .addJvmArgs("-Dtest.value=private-sentinel")
                 .launchLogFile(logFile)
                 .build();
 
@@ -62,6 +63,7 @@ public final class XenonLauncherLogTest {
         assertNotEquals(0, exitCode, "a jar without a main class must fail");
         assertTrue(Files.isRegularFile(logFile), "launcher log was not created: " + logFile);
         String log = Files.readString(logFile, StandardCharsets.UTF_8);
+        assertTrue(!log.contains("private-sentinel"), "Launch arguments must not be logged");
         assertTrue(log.contains("# Command: "), "header missing:\n" + log);
         assertTrue(log.contains("[stderr]") && log.contains("does.not.Exist"),
                 "JVM error output missing:\n" + log);

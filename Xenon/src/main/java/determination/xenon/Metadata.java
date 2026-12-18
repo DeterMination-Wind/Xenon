@@ -17,6 +17,7 @@
  */
 package determination.xenon;
 
+import determination.xenon.mindustry.download.GitHubReleaseClient;
 import determination.xenon.util.StringUtils;
 import determination.xenon.util.io.JarUtils;
 import determination.xenon.util.platform.Architecture;
@@ -49,7 +50,7 @@ public final class Metadata {
     public static final String DOWNLOAD_URL = PUBLISH_URL + "/releases";
     public static final String XENON_UPDATE_URL = System.getProperty(
             "xenon.update_source.override",
-            "http://play.mindustry.men/github/repos/DeterMination-Wind/Xenon/releases/latest");
+            GitHubReleaseClient.latestReleaseUrl("DeterMination-Wind/Xenon"));
     public static final String MANUAL_UPDATE_URL = PUBLISH_URL + "/releases";
 
     public static final String DOCS_URL = PUBLISH_URL + "/blob/main/docs";

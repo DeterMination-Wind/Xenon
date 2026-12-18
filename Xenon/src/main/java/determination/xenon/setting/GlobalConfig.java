@@ -91,7 +91,7 @@ public final class GlobalConfig extends ObservableSetting {
     }
 
     @SerializedName("analyticsEnabled")
-    private final BooleanProperty analyticsEnabled = new SimpleBooleanProperty(true);
+    private final BooleanProperty analyticsEnabled = new SimpleBooleanProperty(false);
 
     public BooleanProperty analyticsEnabledProperty() {
         return analyticsEnabled;

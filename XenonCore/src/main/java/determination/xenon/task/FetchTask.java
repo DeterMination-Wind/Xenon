@@ -80,6 +80,11 @@ public abstract class FetchTask<T> extends Task<T> {
     protected void beforeDownload(URI uri) throws IOException {
     }
 
+    /// Allow stricter transport requirements for specific download tasks.
+    protected boolean allowRedirect(URI target) {
+        return NetworkUtils.isHttpUri(target);
+    }
+
     protected abstract void useCachedResult(Path cachedFile) throws IOException;
 
     protected abstract EnumCheckETag shouldCheckETag();
@@ -364,8 +369,10 @@ public abstract class FetchTask<T> extends Task<T> {
                             URI target = currentURI.resolve(NetworkUtils.encodeLocation(location));
                             redirects.add(target);
 
-                            if (!NetworkUtils.isHttpUri(target))
-                                throw new IOException("Redirected to not http URI: " + target);
+                            if (!allowRedirect(target)) {
+                                closeResponseBody(response);
+                                throw new IOException("Unsupported download redirect");
+                            }
 
                             closeResponseBody(response);
                             currentURI = target;

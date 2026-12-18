@@ -17,6 +17,7 @@
  */
 package determination.xenon.mindustry.save;
 
+import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.mindustry.mod.MindustryCrashRecovery;
 import determination.xenon.mindustry.uuid.MindustrySettingsBin;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -27,6 +28,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.List;
 import java.util.Map;
 import java.util.zip.ZipEntry;
@@ -37,6 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /// Tests launcher-managed Mindustry save archive behavior.
@@ -135,6 +138,103 @@ public final class MindustryLaunchSaveServiceTest {
                 versionRoot, defaultDataDir, "bad\0name.zip"));
     }
 
+    /// Only the recorded owner can adopt a legacy truncated directory, including
+    /// when a different archive has a complete name identical to the old prefix.
+    @Test
+    public void isolatesLongArchiveNamesAndMigratesOnlyTheirOwner(@TempDir Path root) throws IOException {
+        String common = "a".repeat(92) + ".zip";
+        String owner = common + "-first.zip";
+        String sibling = common + "-second.zip";
+        Path base = root.resolve(".data");
+        Path archives = Files.createDirectories(MindustryLaunchSaveService.archivesDir(root));
+        for (String name : List.of(owner, sibling, common)) {
+            writeDataArchive(archives.resolve(name));
+        }
+
+        Path actual = MindustryLaunchSaveService.prepare(root, base, owner);
+        assertTrue(actual.getFileName().toString().length() < 96);
+        Files.writeString(actual.resolve("saves/sector.msav"), "wave-999");
+        Files.writeString(actual.resolve("mods/owner-only.zip"), "private");
+        Path legacy = Files.move(actual, actual.resolveSibling(common));
+
+        for (String name : List.of(common, sibling)) {
+            Path other = MindustryLaunchSaveService.prepare(root, base, name);
+            assertFalse(other.equals(actual));
+            assertEquals("sector", Files.readString(other.resolve("saves/sector.msav")));
+            assertFalse(Files.exists(other.resolve("mods/owner-only.zip")));
+            assertEquals("wave-999", Files.readString(legacy.resolve("saves/sector.msav")));
+        }
+        MindustryVersion version = new MindustryVersion();
+        version.setLaunchSaveFile(owner);
+        assertEquals(actual, MindustryLaunchSaveService.ensureLaunchDataDir(root, version));
+        assertFalse(Files.exists(legacy));
+        assertEquals(actual, MindustryLaunchSaveService.prepare(root, base, owner));
+        assertEquals("wave-999", Files.readString(actual.resolve("saves/sector.msav")));
+        assertEquals("private", Files.readString(actual.resolve("mods/owner-only.zip")));
+    }
+
+    /// Never infer archive ownership just because the old directory prefix matches.
+    @Test
+    public void leavesUnidentifiedLegacyRuntimeIntact(@TempDir Path root) throws IOException {
+        String prefix = "b".repeat(96);
+        String fileName = prefix + ".zip";
+        Path archives = Files.createDirectories(MindustryLaunchSaveService.archivesDir(root));
+        writeDataArchive(archives.resolve(fileName));
+        Path legacy = Files.createDirectories(MindustryLaunchSaveService.runtimesDir(root).resolve(prefix));
+        Files.writeString(legacy.resolve("world.msav"), "keep");
+        Path current = MindustryLaunchSaveService.prepare(root, root.resolve(".data"), fileName);
+        assertFalse(Files.exists(current.resolve("world.msav")));
+        assertEquals("keep", Files.readString(legacy.resolve("world.msav")));
+    }
+
+    /// File copies and metadata-only edits cannot reset a played save.
+    @Test
+    public void timestampChangesKeepRuntimeProgress(@TempDir Path root) throws IOException {
+        Path base = root.resolve("base");
+        Path archive = MindustryLaunchSaveService.importArchive(root, writeDataArchive(root.resolve("game.zip")))
+                .file();
+        Path runtime = MindustryLaunchSaveService.prepare(root, base, "game.zip");
+        Path live = runtime.resolve("saves/sector.msav");
+        Files.writeString(live, "wave-999");
+        Files.setLastModifiedTime(archive, FileTime.fromMillis(Files.getLastModifiedTime(archive).toMillis() + 60000));
+
+        assertEquals(runtime, MindustryLaunchSaveService.prepare(root, base, "game.zip"));
+        assertEquals("wave-999", Files.readString(live));
+        assertFalse(Files.exists(root.resolve(MindustryLaunchSaveService.RUNTIME_BACKUPS_DIR)));
+    }
+
+    /// Real replacements retain a complete, playable copy of the old tree.
+    @Test
+    public void archiveChangeRetainsPreviousProgress(@TempDir Path root) throws IOException {
+        Path base = root.resolve("base");
+        Path archive = MindustryLaunchSaveService.importArchive(root, writeDataArchive(root.resolve("game.zip")))
+                .file();
+        Path runtime = MindustryLaunchSaveService.prepare(root, base, "game.zip");
+        Files.writeString(runtime.resolve("saves/sector.msav"), "wave-999");
+        FileTime originalTime = Files.getLastModifiedTime(archive);
+        writeDataArchive(archive, true);
+        Files.setLastModifiedTime(archive, originalTime);
+        MindustryLaunchSaveService.prepare(root, base, "game.zip");
+
+        assertEquals("sector", Files.readString(runtime.resolve("saves/sector.msav")));
+        try (var folders = Files.list(root.resolve(MindustryLaunchSaveService.RUNTIME_BACKUPS_DIR))) {
+            Path preserved = folders.findFirst().orElseThrow().resolve("game.zip");
+            assertEquals("wave-999", Files.readString(preserved.resolve("saves/sector.msav")));
+            assertTrue(Files.exists(preserved.resolve("settings.bin")));
+        }
+        assertFalse(Files.exists(runtime.resolve(MindustryCrashRecovery.LAUNCH_MARKER_NAME)));
+    }
+
+    /// An interruption between moving the old tree and installing staging rolls back.
+    @Test
+    public void failedInstallStillHasPlayableRuntime(@TempDir Path root) throws IOException {
+        Path runtime = Files.createDirectories(root.resolve("runtime"));
+        Files.writeString(runtime.resolve("world.msav"), "live");
+        assertThrows(IOException.class, () -> MindustryLaunchSaveService.installRuntime(
+                root, runtime, root.resolve("missing-staging")));
+        assertEquals("live", Files.readString(runtime.resolve("world.msav")));
+    }
+
     /// Crash-recovery snapshots survive a runtime rebuild triggered by the archive.
     @Test
     public void keepsCrashRecoverySnapshotsAcrossRuntimeRebuild(@TempDir Path tempDir) throws IOException {
@@ -148,8 +248,8 @@ public final class MindustryLaunchSaveServiceTest {
         Path snapshot = MindustryCrashRecovery.takeOver(runtime);
         byte[] snapshotBytes = Files.readAllBytes(snapshot);
 
-        // Touch the archive so the runtime counts as stale and gets rebuilt.
-        writeDataArchive(imported.file());
+        // Use genuinely changed bytes to force re-extraction.
+        writeDataArchive(imported.file(), true);
 
         Path rebuilt = MindustryLaunchSaveService.prepare(versionRoot, defaultDataDir,
                 imported.file().getFileName().toString());
@@ -182,8 +282,8 @@ public final class MindustryLaunchSaveServiceTest {
         MindustrySettingsBin.putValuesOrThrow(runtime,
                 Map.of("mod-user-mod-enabled", Boolean.FALSE));
 
-        // Touch the archive so the runtime counts as stale and gets rebuilt.
-        writeDataArchive(imported.file());
+        // Use genuinely changed bytes to force re-extraction.
+        writeDataArchive(imported.file(), true);
 
         Path rebuilt = MindustryLaunchSaveService.prepare(versionRoot, defaultDataDir,
                 imported.file().getFileName().toString());
@@ -213,13 +313,13 @@ public final class MindustryLaunchSaveServiceTest {
         Files.writeString(runtime.resolve("mods").resolve("packed-mod").resolve("mod.json"),
                 "user-edit", StandardCharsets.UTF_8);
 
-        // Touch the archive so the runtime counts as stale and gets rebuilt.
-        writeDataArchiveWithFolderMod(imported.file(), "packed-mod", "from-archive");
+        // A timestamp-only change no longer forces a rebuild.
+        writeDataArchiveWithFolderMod(imported.file(), "packed-mod", "updated-archive");
 
         Path rebuilt = MindustryLaunchSaveService.prepare(versionRoot, defaultDataDir,
                 imported.file().getFileName().toString());
 
-        assertEquals("from-archive", Files.readString(
+        assertEquals("updated-archive", Files.readString(
                 rebuilt.resolve("mods").resolve("packed-mod").resolve("mod.json")));
     }
 
@@ -245,7 +345,7 @@ public final class MindustryLaunchSaveServiceTest {
                 imported.file().getFileName().toString());
         assertFalse(Files.exists(runtime.resolve(MindustryCrashRecovery.LAUNCH_MARKER_NAME)));
 
-        // Touch the archive so the runtime counts as stale and gets rebuilt.
+        // A second prepare must not introduce a stale marker either.
         writeDataArchive(imported.file(), true);
 
         Path rebuilt = MindustryLaunchSaveService.prepare(versionRoot, defaultDataDir,

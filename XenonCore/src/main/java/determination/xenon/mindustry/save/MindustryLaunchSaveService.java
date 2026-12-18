@@ -19,8 +19,10 @@ package determination.xenon.mindustry.save;
 
 import kala.compress.archivers.zip.ZipArchiveEntry;
 import kala.compress.archivers.zip.ZipArchiveReader;
+import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.mindustry.mod.MindustryCrashRecovery;
 import determination.xenon.mindustry.uuid.MindustrySettingsBin;
+import determination.xenon.util.DigestUtils;
 import determination.xenon.util.io.CompressingUtils;
 import determination.xenon.util.io.FileUtils;
 import determination.xenon.util.io.Unzipper;
@@ -34,11 +36,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -61,8 +65,14 @@ public final class MindustryLaunchSaveService {
     /// Directory under the version root that stores extracted runtime copies.
     public static final String RUNTIMES_DIR = ".save-runtimes";
 
+    /// Previous playable trees retained outside the replaceable runtime folder.
+    public static final String RUNTIME_BACKUPS_DIR = ".save-runtime-backups";
+
     /// Marker written into extracted runtime directories.
     private static final String MARKER_FILE = ".xenon-save-archive.properties";
+
+    /// Older releases shared this prefix between every longer archive name.
+    private static final int LEGACY_NAME_LIMIT = 96;
 
     /// Legacy helper mod from the earlier `.msav` based implementation.
     private static final String LEGACY_HELPER_MOD_DIR = "xenon-launch-save-loader";
@@ -121,12 +131,52 @@ public final class MindustryLaunchSaveService {
         return readArchive(target);
     }
 
-    /// Delete an imported archive (preferring the platform trash) and its
-    /// derived runtime directory.
-    public static void deleteArchive(Path versionRoot, String archiveFileName) throws IOException {
+    /// Trash the imported file but never discard a runtime with independent progress.
+    public static synchronized void deleteArchive(Path versionRoot, String archiveFileName) throws IOException {
         Path archive = resolveArchive(versionRoot, archiveFileName);
-        FileUtils.deleteSafely(archive);
-        FileUtils.deleteDirectory(runtimeDir(versionRoot, archive.getFileName().toString()));
+        if (FileUtils.deleteSafely(archive)) {
+            Path runtime = runtimeDir(versionRoot, archive.getFileName().toString());
+            if (Files.isDirectory(runtime)) {
+                retainRuntime(versionRoot, runtime);
+            }
+        }
+    }
+
+    /// Resolves the current launch target without disk access, including archive selection.
+    public static Path resolveLaunchDataDir(Path versionRoot, MindustryVersion version) {
+        return resolveLaunchDataDir(versionRoot, version.resolveDataDir(versionRoot), version.getLaunchSaveFile());
+    }
+
+    /// Makes a first-use ZIP available to file operations. An existing runtime is authoritative
+    /// for export and backup even when the user has subsequently changed the source archive.
+    public static synchronized Path ensureLaunchDataDir(Path versionRoot, MindustryVersion version)
+            throws IOException {
+        Path base = version.resolveDataDir(versionRoot);
+        String selected = version.getLaunchSaveFile();
+        if (selected == null || selected.isBlank()) {
+            return base;
+        }
+        Path runtime = resolveLaunchDataDir(versionRoot, base, selected);
+        if (!runtime.equals(base)) {
+            migrateLegacyRuntime(versionRoot, selected, runtime);
+        }
+        if (!runtime.equals(base) && selected.equals(readMarker(runtime).getProperty("archive"))) {
+            return runtime;
+        }
+        return prepareArchive(versionRoot, selected);
+    }
+
+    /// A directory created by a browser or an interrupted extraction is not yet a
+    /// playable archive. Read-only checks and exit sync must not upload such a tree.
+    public static boolean isLaunchDataDirReady(Path versionRoot, MindustryVersion version,
+                                                Path expected) throws IOException {
+        String selected = version.getLaunchSaveFile();
+        Path base = version.resolveDataDir(versionRoot);
+        if (!expected.equals(resolveLaunchDataDir(versionRoot, base, selected)) || !Files.isDirectory(expected)) {
+            return false;
+        }
+        return selected == null || selected.isBlank()
+                || (!expected.equals(base) && selected.equals(readMarker(expected).getProperty("archive")));
     }
 
     /// Resolve the effective data directory for launch.
@@ -135,43 +185,78 @@ public final class MindustryLaunchSaveService {
     /// returned. When an archive is selected, Xenon extracts it into a managed
     /// runtime directory and returns that directory; the user's global or
     /// isolated data directory is not overwritten.
-    public static Path prepare(Path versionRoot,
+    public static synchronized Path prepare(Path versionRoot,
                                Path defaultDataDir,
                                @Nullable String selectedArchiveFile) throws IOException {
-        removeLegacyAutoLoadFiles(defaultDataDir);
         if (selectedArchiveFile == null || selectedArchiveFile.isBlank()) {
+            removeLegacyAutoLoadFiles(defaultDataDir);
             return defaultDataDir;
         }
 
+        return prepareArchive(versionRoot, selectedArchiveFile);
+    }
+
+    /// Stage and validate a changed archive before touching the playable tree.
+    private static Path prepareArchive(Path versionRoot, String selectedArchiveFile) throws IOException {
         Path archive = resolveArchive(versionRoot, selectedArchiveFile);
-        MindustrySaveArchive summary = readArchive(archive);
-        if (!looksLikeDataArchive(summary)) {
+        Path runtime = runtimeDir(versionRoot, archive.getFileName().toString());
+        migrateLegacyRuntime(versionRoot, selectedArchiveFile, runtime);
+        String digest = DigestUtils.digestToString("SHA-256", archive);
+        if (isRuntimeCurrent(runtime, archive, digest)) {
+            return runtime;
+        }
+        if (!looksLikeDataArchive(readArchive(archive))) {
             throw new IOException("Not a Mindustry data archive: " + archive);
         }
-
-        Path runtimeDir = resolveLaunchDataDir(versionRoot, defaultDataDir,
-                archive.getFileName().toString());
-        if (!isRuntimeCurrent(runtimeDir, archive)) {
-            // The rebuild re-extracts the archive over the runtime directory;
-            // capture the user's mod additions and disable flags first so a
-            // rebuild cannot silently discard launcher-side mod management.
-            @Nullable RuntimeModState preserved = captureRuntimeModState(runtimeDir);
-            FileUtils.deleteDirectory(runtimeDir);
-            Files.createDirectories(runtimeDir);
-            new Unzipper(archive, runtimeDir)
+        Path staging = Files.createTempDirectory(Files.createDirectories(runtimesDir(versionRoot)), ".extract-");
+        try {
+            new Unzipper(archive, staging)
                     .setEncoding(StandardCharsets.UTF_8)
                     .setReplaceExistentFile(true)
                     .unzip();
-            applyRuntimeModState(runtimeDir, preserved);
-            removeLegacyAutoLoadFiles(runtimeDir);
-            // The freshly extracted runtime has never run, so a `launchid.dat`
-            // shipped inside the archive is not a real failed launch. Clearing
-            // it here (and only on the rebuild branch) keeps the game's own
-            // mass-disable recovery from firing on the next start.
-            Files.deleteIfExists(runtimeDir.resolve(MindustryCrashRecovery.LAUNCH_MARKER_NAME));
-            writeMarker(runtimeDir, archive);
+            if (!digest.equals(DigestUtils.digestToString("SHA-256", archive))) {
+                throw new IOException("Save archive changed during extraction: " + archive);
+            }
+            if (Files.isDirectory(runtime)) {
+                preserveRuntimeModState(runtime, staging);
+            }
+            removeLegacyAutoLoadFiles(staging);
+            // A launch marker shipped in a ZIP never describes a crash on this device.
+            Files.deleteIfExists(staging.resolve(MindustryCrashRecovery.LAUNCH_MARKER_NAME));
+            writeMarker(staging, archive, digest);
+            installRuntime(versionRoot, runtime, staging);
+        } finally {
+            FileUtils.deleteDirectoryQuietly(staging);
         }
-        return runtimeDir;
+        return runtime;
+    }
+
+    /// Keep the original (including saves, notes, backups and settings) for manual recovery.
+    private static Path retainRuntime(Path versionRoot, Path runtime) throws IOException {
+        Path backups = Files.createDirectories(versionRoot.resolve(RUNTIME_BACKUPS_DIR));
+        Path previous = Files.createTempDirectory(backups, System.currentTimeMillis() + "-")
+                .resolve(runtime.getFileName());
+        Files.move(runtime, previous);
+        Logger.LOG.info("Retained previous save runtime at " + previous);
+        return previous;
+    }
+
+    /// Commit a prepared tree, putting the old directory back on any failed move.
+    static void installRuntime(Path versionRoot, Path runtime, Path staging) throws IOException {
+        @Nullable Path previous = Files.isDirectory(runtime) ? retainRuntime(versionRoot, runtime) : null;
+        try {
+            Files.move(staging, runtime);
+        } catch (IOException | RuntimeException failed) {
+            if (previous != null) {
+                try {
+                    Files.move(previous, runtime);
+                } catch (IOException | RuntimeException rollback) {
+                    failed.addSuppressed(rollback);
+                    throw new IOException("Previous save runtime retained at " + previous, failed);
+                }
+            }
+            throw failed;
+        }
     }
 
     /// Resolves the data directory a launch would use for a given archive
@@ -190,106 +275,46 @@ public final class MindustryLaunchSaveService {
         if (selectedArchiveFile == null || selectedArchiveFile.isBlank()) {
             return defaultDataDir;
         }
+        return isArchiveName(selectedArchiveFile) ? runtimeDir(versionRoot, selectedArchiveFile) : defaultDataDir;
+    }
+
+    private static boolean isArchiveName(String fileName) {
+        if (!isZip(fileName) || fileName.indexOf('/') >= 0 || fileName.indexOf('\\') >= 0) {
+            return false;
+        }
         try {
-            String simpleName = Path.of(selectedArchiveFile).getFileName().toString();
-            return runtimeDir(versionRoot, simpleName);
-        } catch (InvalidPathException ex) {
-            return defaultDataDir;
+            Path file = Path.of(fileName).getFileName();
+            return file != null && fileName.equals(file.toString());
+        } catch (InvalidPathException invalid) {
+            return false;
         }
     }
 
-    /// User-owned state of a runtime directory captured before a rebuild.
-    ///
-    /// @param modsBackup temporary copy of the runtime's mods folder, or `null` when it did not exist
-    /// @param xenonStateBackup temporary copy of the runtime's launcher state
-    ///     folder (crash-recovery snapshots), or `null` when it did not exist
-    /// @param enabledFlags `mod-*-enabled` settings values from the runtime
-    private record RuntimeModState(@Nullable Path modsBackup,
-                                   @Nullable Path xenonStateBackup,
-                                   LinkedHashMap<String, Object> enabledFlags) {
-    }
-
-    /// Captures the runtime copy's mods folder and mod settings flags so a
-    /// re-extraction cannot silently discard them.
-    ///
-    /// @param runtimeDir runtime directory about to be rebuilt
-    /// @return captured state, or `null` when there is nothing to preserve
-    private static @Nullable RuntimeModState captureRuntimeModState(Path runtimeDir) throws IOException {
-        Path modsDir = runtimeDir.resolve("mods");
-        @Nullable Path backupDir = null;
-        if (Files.isDirectory(modsDir)) {
-            backupDir = Files.createTempDirectory("xenon-runtime-mods-");
-            FileUtils.copyDirectory(modsDir, backupDir);
+    /// Read directly from the untouched runtime into staging. A failed copy aborts
+    /// the rebuild before anything has been moved away from the playable location.
+    private static void preserveRuntimeModState(Path previous, Path staging) throws IOException {
+        Path mods = previous.resolve("mods");
+        if (Files.isDirectory(mods)) {
+            Path target = Files.createDirectories(staging.resolve("mods"));
+            try (DirectoryStream<Path> stream = Files.newDirectoryStream(mods)) {
+                for (Path entry : stream) {
+                    applyPreservedModEntry(target, entry);
+                }
+            }
         }
         LinkedHashMap<String, Object> flags = new LinkedHashMap<>();
-        for (Map.Entry<String, Object> entry : MindustrySettingsBin.readValues(runtimeDir).entrySet()) {
+        for (Map.Entry<String, Object> entry : MindustrySettingsBin.readValues(previous).entrySet()) {
             if (entry.getKey().startsWith("mod-") && entry.getKey().endsWith("-enabled")) {
                 flags.put(entry.getKey(), entry.getValue());
             }
         }
-        // Crash-recovery snapshots live under `.xenon`; a rebuild must not turn
-        // a restore point the user can still see into a dangling banner.
-        Path stateDir = runtimeDir.resolve(MindustryCrashRecovery.STATE_DIR_NAME);
-        @Nullable Path stateBackup = null;
-        if (Files.isDirectory(stateDir)) {
-            stateBackup = Files.createTempDirectory("xenon-runtime-state-");
-            FileUtils.copyDirectory(stateDir, stateBackup);
+        if (!flags.isEmpty()) {
+            MindustrySettingsBin.putValuesOrThrow(staging, flags);
         }
-        if (backupDir == null && stateBackup == null && flags.isEmpty()) {
-            return null;
-        }
-        return new RuntimeModState(backupDir, stateBackup, flags);
-    }
-
-    /// Replays a captured runtime mod state onto a freshly extracted runtime.
-    ///
-    /// <p>Best-effort: a file that cannot be replayed must not abort a launch.</p>
-    ///
-    /// @param runtimeDir freshly extracted runtime directory
-    /// @param state captured state, or `null` when nothing was captured
-    private static void applyRuntimeModState(Path runtimeDir, @Nullable RuntimeModState state) {
-        if (state == null) {
-            return;
-        }
-        try {
-            if (state.modsBackup() != null) {
-                Path modsDir = runtimeDir.resolve("mods");
-                Files.createDirectories(modsDir);
-                try (DirectoryStream<Path> stream = Files.newDirectoryStream(state.modsBackup())) {
-                    for (Path entry : stream) {
-                        try {
-                            applyPreservedModEntry(modsDir, entry);
-                        } catch (IOException ex) {
-                            Logger.LOG.warning("Failed to preserve runtime mod " + entry.getFileName()
-                                    + ": " + ex.getMessage());
-                        }
-                    }
-                }
-            }
-            if (!state.enabledFlags().isEmpty()) {
-                try {
-                    MindustrySettingsBin.putValuesOrThrow(runtimeDir, state.enabledFlags());
-                } catch (IOException ex) {
-                    Logger.LOG.warning("Failed to preserve runtime mod flags: " + ex.getMessage());
-                }
-            }
-            if (state.xenonStateBackup() != null) {
-                Path stateDir = runtimeDir.resolve(MindustryCrashRecovery.STATE_DIR_NAME);
-                // Newly extracted content wins, but no data archive ships a
-                // `.xenon` folder, so this normally restores the snapshots.
-                if (!Files.exists(stateDir)) {
-                    FileUtils.copyDirectory(state.xenonStateBackup(), stateDir);
-                }
-            }
-        } catch (IOException ex) {
-            Logger.LOG.warning("Failed to replay runtime mod state: " + ex.getMessage());
-        } finally {
-            if (state.modsBackup() != null) {
-                FileUtils.deleteDirectoryQuietly(state.modsBackup());
-            }
-            if (state.xenonStateBackup() != null) {
-                FileUtils.deleteDirectoryQuietly(state.xenonStateBackup());
-            }
+        Path oldState = previous.resolve(MindustryCrashRecovery.STATE_DIR_NAME);
+        Path newState = staging.resolve(MindustryCrashRecovery.STATE_DIR_NAME);
+        if (Files.isDirectory(oldState) && !Files.exists(newState)) {
+            FileUtils.copyDirectory(oldState, newState);
         }
     }
 
@@ -382,17 +407,11 @@ public final class MindustryLaunchSaveService {
     }
 
     private static Path resolveArchive(Path versionRoot, String archiveFileName) throws IOException {
-        String simpleName = Path.of(archiveFileName).getFileName().toString();
-        if (!simpleName.equals(archiveFileName)
-                || archiveFileName.indexOf('/') >= 0
-                || archiveFileName.indexOf('\\') >= 0) {
-            throw new IOException("Save archive must be a file name, not a path: " + archiveFileName);
-        }
-        if (!isZip(simpleName)) {
-            throw new IOException("Save archive must be a .zip file: " + archiveFileName);
+        if (!isArchiveName(archiveFileName)) {
+            throw new IOException("Save archive must be a .zip file name, not a path: " + archiveFileName);
         }
         Path archivesDir = archivesDir(versionRoot);
-        Path archive = archivesDir.resolve(simpleName).toAbsolutePath().normalize();
+        Path archive = archivesDir.resolve(archiveFileName).toAbsolutePath().normalize();
         if (!archive.startsWith(archivesDir)) {
             throw new IOException("Save archive escapes archive directory: " + archiveFileName);
         }
@@ -418,38 +437,85 @@ public final class MindustryLaunchSaveService {
         return target;
     }
 
+    private static String safeRuntimeName(String fileName) {
+        return fileName.replaceAll("[<>:\"/\\\\|?*\\x00-\\x1F]", "_");
+    }
+
+    /// Include the exact 96-character boundary: a genuine file name of that
+    /// length can also be the old prefix of another, longer archive.
     private static Path runtimeDir(Path versionRoot, String archiveFileName) {
-        String safe = archiveFileName.replaceAll("[<>:\"/\\\\|?*\\x00-\\x1F]", "_");
-        if (safe.length() > 96) {
-            safe = safe.substring(0, 96);
+        String safe = safeRuntimeName(archiveFileName);
+        if (safe.length() >= LEGACY_NAME_LIMIT) {
+            byte[] digest = DigestUtils.digest("SHA-256", archiveFileName.getBytes(StandardCharsets.UTF_8));
+            // A compact name without the .zip suffix cannot alias a short archive.
+            safe = "archive-" + HexFormat.of().formatHex(digest, 0, 16);
         }
         return runtimesDir(versionRoot).resolve(safe).toAbsolutePath().normalize();
     }
 
-    private static boolean isRuntimeCurrent(Path runtimeDir, Path archive) throws IOException {
-        Path marker = runtimeDir.resolve(MARKER_FILE);
-        if (!Files.isRegularFile(marker)) {
-            return false;
+    /// Only the original archive named in the marker can claim a truncated tree.
+    /// Never guess from a prefix, replace an existing destination, or migrate a link.
+    private static void migrateLegacyRuntime(Path versionRoot, String fileName, Path runtime) throws IOException {
+        if (fileName.length() < LEGACY_NAME_LIMIT || Files.exists(runtime, LinkOption.NOFOLLOW_LINKS)) {
+            return;
         }
-
-        Properties properties = new Properties();
-        try (var in = Files.newInputStream(marker)) {
-            properties.load(in);
+        Path legacy;
+        try {
+            String prefix = safeRuntimeName(fileName).substring(0, LEGACY_NAME_LIMIT);
+            if (Character.isHighSurrogate(prefix.charAt(prefix.length() - 1))) {
+                return;
+            }
+            legacy = runtimesDir(versionRoot).resolve(prefix);
+            if (!Files.isDirectory(legacy, LinkOption.NOFOLLOW_LINKS)
+                    || !Files.isRegularFile(legacy.resolve(MARKER_FILE), LinkOption.NOFOLLOW_LINKS)
+                    || !fileName.equals(readMarker(legacy).getProperty("archive"))) {
+                return;
+            }
+        } catch (IOException | InvalidPathException unreadable) {
+            Logger.LOG.warning("Leaving an unverified legacy save runtime in place", unreadable);
+            return;
         }
-        return archive.getFileName().toString().equals(properties.getProperty("archive"))
-                && Long.toString(Files.size(archive)).equals(properties.getProperty("size"))
-                && Long.toString(Files.getLastModifiedTime(archive).toMillis())
-                .equals(properties.getProperty("modified"));
+        Files.move(legacy, runtime);
     }
 
-    private static void writeMarker(Path runtimeDir, Path archive) throws IOException {
+    private static Properties readMarker(Path runtime) throws IOException {
+        Properties properties = new Properties();
+        Path marker = runtime.resolve(MARKER_FILE);
+        if (Files.isRegularFile(marker)) {
+            try (var in = Files.newInputStream(marker)) {
+                properties.load(in);
+            } catch (IllegalArgumentException malformed) {
+                throw new IOException("Unreadable save archive marker: " + marker, malformed);
+            }
+        }
+        return properties;
+    }
+
+    /// Match the actual ZIP bytes, not a timestamp changed by copying or syncing files.
+    /// Older markers lack a checksum. Prefer the existing progress on a same-size match
+    /// during this one-time upgrade, then use checksums on every subsequent launch.
+    private static boolean isRuntimeCurrent(Path runtimeDir, Path archive, String digest) throws IOException {
+        Properties properties = readMarker(runtimeDir);
+        if (!archive.getFileName().toString().equals(properties.getProperty("archive"))) {
+            return false;
+        }
+        String previous = properties.getProperty("sha256");
+        if (previous == null && Long.toString(Files.size(archive)).equals(properties.getProperty("size"))) {
+            writeMarker(runtimeDir, archive, digest);
+            return true;
+        }
+        return digest.equals(previous);
+    }
+
+    /// Commit a checksum only after successful extraction or migration of an old marker.
+    private static void writeMarker(Path runtimeDir, Path archive, String digest) throws IOException {
         Properties properties = new Properties();
         properties.setProperty("archive", archive.getFileName().toString());
         properties.setProperty("size", Long.toString(Files.size(archive)));
         properties.setProperty("modified", Long.toString(Files.getLastModifiedTime(archive).toMillis()));
-        try (var out = Files.newOutputStream(runtimeDir.resolve(MARKER_FILE))) {
-            properties.store(out, "Xenon Mindustry save archive runtime");
-        }
+        properties.setProperty("sha256", digest);
+        FileUtils.saveSafely(runtimeDir.resolve(MARKER_FILE),
+                out -> properties.store(out, "Xenon Mindustry save archive runtime"));
     }
 
     private static void removeLegacyAutoLoadFiles(Path dataDir) throws IOException {

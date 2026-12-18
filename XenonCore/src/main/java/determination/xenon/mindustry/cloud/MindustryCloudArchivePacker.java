@@ -340,7 +340,7 @@ public final class MindustryCloudArchivePacker {
             checkCancelled(cancelled);
             String relative = root.relativize(path).toString().replace('\\', '/');
             String entryName = prefix + "/" + relative;
-            if ("saves".equals(prefix) && relative.startsWith("backups/")) {
+            if ("saves".equals(prefix) && relative.regionMatches(true, 0, "backups/", 0, "backups/".length())) {
                 continue;
             }
             files.add(plannedFile(path, entryName, cancelled));

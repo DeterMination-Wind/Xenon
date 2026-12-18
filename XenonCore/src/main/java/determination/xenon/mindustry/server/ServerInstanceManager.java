@@ -19,6 +19,8 @@ package determination.xenon.mindustry.server;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import determination.xenon.mindustry.DataDirectoryPolicy;
+import determination.xenon.mindustry.LaunchOptions;
 import determination.xenon.mindustry.VersionVariant;
 import determination.xenon.util.io.FileUtils;
 import determination.xenon.util.logging.Logger;
@@ -30,7 +32,9 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -41,8 +45,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.function.Consumer;
 
 /**
@@ -63,7 +65,6 @@ public final class ServerInstanceManager {
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final String SERVER_JSON = "server.json";
-    private static final Pattern TOKEN = Pattern.compile("\\S+");
 
     private final Path serversRoot;
     private final Map<String, ServerInstance> instances = new LinkedHashMap<>();
@@ -136,21 +137,95 @@ public final class ServerInstanceManager {
         return resolved;
     }
 
+    /// Creates a fresh, isolated server, optionally importing a local server JAR.
+    /// Existing directories, including unregistered installations, are never reused.
+    public Path createNew(ServerInstance inst, @Nullable Path jarSource) throws IOException {
+        return stageNew(inst, jarSource == null ? null : target -> Files.copy(jarSource, target));
+    }
+
+    @FunctionalInterface
+    interface JarWriter {
+        void write(Path target) throws IOException;
+    }
+
+    /// Download or copy into a private location. Publish only after both the JAR
+    /// and the metadata were written, without holding the registry lock over I/O.
+    Path stageNew(ServerInstance inst, @Nullable JarWriter writer) throws IOException {
+        String id = inst.getId();
+        if (!determination.xenon.mindustry.XenonGameRepository.isValidId(id)
+                || inst.getDataDirPolicy() != DataDirectoryPolicy.ISOLATED) {
+            throw new IOException("Invalid new server instance: " + id);
+        }
+        validatePort(inst.getPort());
+        Path root = getServerRoot(id);
+        if (get(id).isPresent() || Files.exists(root, LinkOption.NOFOLLOW_LINKS)) {
+            throw new FileAlreadyExistsException(root.toString());
+        }
+        Files.createDirectories(serversRoot);
+        Path stage = Files.createTempDirectory(serversRoot, ".xenon-server-");
+        try {
+            Path stagedRoot = Files.createDirectory(stage.resolve(id));
+            if (writer != null) {
+                Path target = inst.resolveJar(stagedRoot);
+                if (!stagedRoot.equals(target.getParent())) {
+                    throw new IOException("Invalid new server JAR path: " + target);
+                }
+                writer.write(target);
+            }
+            new ServerInstanceManager(stage).save(inst);
+            synchronized (this) {
+                if (instances.containsKey(id) || Files.exists(root, LinkOption.NOFOLLOW_LINKS)) {
+                    throw new FileAlreadyExistsException(root.toString());
+                }
+                Files.move(stagedRoot, root);
+                instances.put(id, inst);
+            }
+            return root;
+        } finally {
+            FileUtils.deleteDirectoryQuietly(stage);
+        }
+    }
+
     /**
      * Persist an instance (creating its directory if needed) and refresh
      * the in-memory cache. Returns the resolved server-root directory.
      */
     public synchronized Path save(ServerInstance inst) throws IOException {
+        return save(inst, null);
+    }
+
+    /// Keep launcher and editor ports consistent, preserving settings from other tools.
+    public synchronized Path save(ServerInstance inst, @Nullable ServerConfig updates) throws IOException {
         Objects.requireNonNull(inst, "inst");
         if (inst.getId() == null || inst.getId().isBlank()) {
             throw new IllegalArgumentException("Mindustry server id must be set");
         }
+        int previous = inst.getPort();
+        int port = updates != null && updates.get("port") instanceof Integer value ? value : previous;
+        validatePort(port);
         Path root = getServerRoot(inst.getId());
         Files.createDirectories(root);
-        Path json = root.resolve(SERVER_JSON);
-        Files.writeString(json, GSON.toJson(inst), StandardCharsets.UTF_8);
+        inst.setPort(port);
+        try {
+            new ServerConfigManager(inst, this).persist(root.resolve(SERVER_JSON), GSON.toJson(inst), updates);
+        } catch (IOException | RuntimeException ex) {
+            inst.setPort(previous);
+            throw ex;
+        }
         instances.put(inst.getId(), inst);
         return root;
+    }
+
+    /// A long-lived console handle may refer to an object replaced by a refresh.
+    /// Persist only runtime fields on the latest instance, never its old settings.
+    synchronized void saveLifecycle(String id, ServerInstance.LifecycleState state,
+                                    @Nullable Integer code, String message) throws IOException {
+        ServerInstance current = instances.get(id);
+        if (current == null) return;
+        current.setLastLifecycleState(state);
+        current.setLastExitCode(code);
+        current.setLastStatusMessage(message);
+        FileUtils.saveSafely(getServerRoot(id).resolve(SERVER_JSON), GSON.toJson(current));
     }
 
     /// Shared runtime/session registry for UI pages and other services.
@@ -210,20 +285,13 @@ public final class ServerInstanceManager {
                 throw new IOException("server jar not found: " + jar);
             }
 
-            List<String> cmd = new ArrayList<>();
-            cmd.add(resolveJavaExecutable(inst).toString());
-            cmd.add("-Dfile.encoding=UTF-8");
-            cmd.add("-Dmindustry.data.dir=" + dataDir.toAbsolutePath());
-            cmd.addAll(tokenize(inst.getJvmArgs()));
-            cmd.add("-jar");
-            cmd.add(jar.toAbsolutePath().toString());
-
+            List<String> cmd = command(inst, jar, dataDir);
             ProcessBuilder pb = new ProcessBuilder(cmd);
             pb.directory(serverRoot.toFile());
             pb.environment().put("MINDUSTRY_DATA_DIR", dataDir.toAbsolutePath().toString());
             pb.redirectErrorStream(false);
 
-            Logger.LOG.info("Xenon launching server " + id + ": " + String.join(" ", cmd));
+            Logger.LOG.info("Xenon launching server " + id + " on port " + inst.getPort());
             Process raw = pb.start();
             ServerProcess sp = new ServerProcess(id, raw, stdout, stderr);
             running.put(id, sp);
@@ -305,12 +373,25 @@ public final class ServerInstanceManager {
         return Path.of(exeName);
     }
 
-    /** Tokenise a free-form JVM args string from settings into a list. */
-    private static List<String> tokenize(String raw) {
-        if (raw == null || raw.isBlank()) return List.of();
-        Matcher m = TOKEN.matcher(raw);
-        List<String> out = new ArrayList<>();
-        while (m.find()) out.add(m.group());
-        return out;
+    /// Validate an instance port both at edit time and when starting old metadata.
+    static void validatePort(int port) throws IOException {
+        if (port < 1 || port > 65535) {
+            throw new IOException("Invalid server port: " + port);
+        }
+    }
+
+    /// ServerControl processes command-line instructions before startCommands.
+    /// Pass only the validated numeric port here, never user-provided console text.
+    static List<String> command(ServerInstance inst, Path jar, Path dataDir) throws IOException {
+        validatePort(inst.getPort());
+        List<String> cmd = new ArrayList<>();
+        cmd.add(resolveJavaExecutable(inst).toString());
+        cmd.add("-Dfile.encoding=UTF-8");
+        cmd.add("-Dmindustry.data.dir=" + dataDir.toAbsolutePath());
+        cmd.addAll(LaunchOptions.tokenize(inst.getJvmArgs()));
+        cmd.add("-jar");
+        cmd.add(jar.toAbsolutePath().toString());
+        cmd.add("config port " + inst.getPort());
+        return cmd;
     }
 }

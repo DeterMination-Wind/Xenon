@@ -38,6 +38,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -370,13 +371,13 @@ public final class MindustryImportFlow {
         String suggested = sanitizeId(file.getFileName().toString().replaceFirst("(?i)\\.xenon$", ""));
         Controllers.prompt(i18n("xenon.mindustry.import.id.prompt"), (id, handler) -> {
             String trimmed = id == null ? "" : id.trim();
-            if (trimmed.isEmpty() || !trimmed.matches("[A-Za-z0-9._-]+")) {
+            if (!XenonGameRepository.isValidId(trimmed)) {
                 handler.reject(i18n("xenon.mindustry.import.id.invalid"));
                 return;
             }
 
             repo.refresh();
-            if (repo.has(trimmed)) {
+            if (isOccupied(repo, trimmed)) {
                 handler.reject(i18n("xenon.mindustry.import.id.duplicate"));
                 return;
             }
@@ -436,12 +437,12 @@ public final class MindustryImportFlow {
 
         Controllers.prompt(i18n("xenon.mindustry.import.id.prompt"), (id, handler) -> {
             String trimmed = id == null ? "" : id.trim();
-            if (trimmed.isEmpty() || !trimmed.matches("[A-Za-z0-9._-]+")) {
+            if (!XenonGameRepository.isValidId(trimmed)) {
                 handler.reject(i18n("xenon.mindustry.import.id.invalid"));
                 return;
             }
             repo.refresh();
-            if (repo.has(trimmed)) {
+            if (isOccupied(repo, trimmed)) {
                 handler.reject(i18n("xenon.mindustry.import.id.duplicate"));
                 return;
             }
@@ -520,15 +521,20 @@ public final class MindustryImportFlow {
     /// @return an instance id that is not present in {@code repo}
     public static String uniqueId(XenonGameRepository repo, String suggestedId) {
         String base = sanitizeId(suggestedId);
-        if (!repo.has(base)) {
+        if (!isOccupied(repo, base)) {
             return base;
         }
         for (int i = 2; ; i++) {
             String candidate = base + "-" + i;
-            if (!repo.has(candidate)) {
+            if (!isOccupied(repo, candidate)) {
                 return candidate;
             }
         }
+    }
+
+    /// A shared versions directory may also contain unregistered folders.
+    private static boolean isOccupied(XenonGameRepository repo, String id) {
+        return repo.has(id) || Files.exists(repo.getVersionRoot(id), LinkOption.NOFOLLOW_LINKS);
     }
 
     private static @Nullable MindustryVersion findExistingExternalInstall(
@@ -573,7 +579,7 @@ public final class MindustryImportFlow {
     private static String sanitizeId(String raw) {
         if (raw == null) return "mindustry";
         String s = raw.replaceAll("[^A-Za-z0-9._-]", "-");
-        if (s.isEmpty()) return "mindustry";
+        if (!XenonGameRepository.isValidId(s)) return "mindustry";
         return s;
     }
 }

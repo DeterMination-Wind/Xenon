@@ -23,7 +23,9 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonSyntaxException;
+import determination.xenon.util.io.FileUtils;
 import determination.xenon.util.logging.Logger;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -69,49 +71,68 @@ public final class ServerConfigManager {
         return configFile;
     }
 
-    /**
-     * Read {@code config.json}. Returns a default-valued
-     * {@link ServerConfig} when the file is missing, empty, or
-     * structurally invalid (the parse error is logged).
-     */
+    /// Use the authoritative launcher port, including for instances created by
+    /// older builds before the editor's config.json was written.
     public ServerConfig load() throws IOException {
-        if (!Files.isRegularFile(configFile)) {
-            return new ServerConfig();
+        ServerConfig cfg = new ServerConfig();
+        if (Files.isRegularFile(configFile)) {
+            String text = Files.readString(configFile, StandardCharsets.UTF_8);
+            cfg = ServerConfig.fromJsonObject(parse(text));
         }
-        String text = Files.readString(configFile, StandardCharsets.UTF_8);
-        if (text.isBlank()) {
-            return new ServerConfig();
-        }
+        cfg.set("port", instance.getPort());
+        return cfg;
+    }
+
+    /// Refuse to overwrite malformed user settings with defaults.
+    private JsonObject parse(String text) throws IOException {
+        if (text.isBlank()) return new JsonObject();
         try {
             JsonElement root = JsonParser.parseString(text);
-            if (!root.isJsonObject()) {
-                return new ServerConfig();
+            if (root.isJsonObject()) {
+                return root.getAsJsonObject();
             }
-            JsonObject json = root.getAsJsonObject();
-            return ServerConfig.fromJsonObject(json);
         } catch (JsonSyntaxException ex) {
-            Logger.LOG.warning("Mindustry server config.json is malformed at "
-                    + configFile + ": " + ex.getMessage());
-            return new ServerConfig();
+            throw new IOException("Malformed server configuration: " + configFile, ex);
+        }
+        throw new IOException("Expected a server configuration object: " + configFile);
+    }
+
+    /// Merge just the edited keys while the instance manager is locked. Restore
+    /// config.json if writing server.json fails after a successful config write.
+    void persist(Path metadata, String serialized, @Nullable ServerConfig updates) throws IOException {
+        boolean existed = !Files.notExists(configFile);
+        String prior = existed ? Files.readString(configFile, StandardCharsets.UTF_8) : "";
+        JsonObject json = parse(prior);
+        if (updates != null) {
+            updates.toJsonObject().entrySet().forEach(entry -> json.add(entry.getKey(), entry.getValue()));
+        }
+        json.addProperty("port", instance.getPort());
+        String next = GSON.toJson(json);
+        if (!next.equals(prior)) {
+            Files.createDirectories(configFile.getParent());
+            FileUtils.saveSafely(configFile, next);
+        }
+        try {
+            FileUtils.saveSafely(metadata, serialized);
+        } catch (IOException | RuntimeException failure) {
+            if (!next.equals(prior)) {
+                try {
+                    if (existed) {
+                        FileUtils.saveSafely(configFile, prior);
+                    } else {
+                        Files.deleteIfExists(configFile);
+                    }
+                } catch (IOException | RuntimeException rollback) {
+                    failure.addSuppressed(rollback);
+                }
+            }
+            throw failure;
         }
     }
 
-    /**
-     * Persist {@code cfg} to {@code config.json}, creating parent
-     * directories as needed. If the matching server is currently running,
-     * a {@code reload-config} console command is sent; failures there
-     * are logged but never propagate.
-     */
+    /// Persist config before sending any live console commands.
     public void save(ServerConfig cfg) throws IOException {
-        Objects.requireNonNull(cfg, "cfg");
-        Files.createDirectories(configFile.getParent());
-        Files.writeString(configFile, GSON.toJson(cfg.toJsonObject()), StandardCharsets.UTF_8);
-
-        Object port = cfg.get("port");
-        if (port instanceof Integer integer) {
-            instance.setPort(integer);
-            manager.save(instance);
-        }
+        manager.save(instance, Objects.requireNonNull(cfg, "cfg"));
 
         Map<String, ServerProcess> running = manager.getRunningProcesses();
         ServerProcess proc = running.get(instance.getId());

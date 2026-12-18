@@ -157,7 +157,8 @@ public final class ConfigHolder {
         }
     }
 
-    private static Path locateConfig() {
+    /// Resolve the same settings location for CLI and UI without loading or writing config.
+    public static Path locateConfig() {
         Path defaultConfigFile = Metadata.XENON_CURRENT_DIRECTORY.resolve(CONFIG_FILENAME);
         if (Files.isRegularFile(defaultConfigFile))
             return defaultConfigFile;

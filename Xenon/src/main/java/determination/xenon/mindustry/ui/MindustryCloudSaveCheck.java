@@ -23,6 +23,7 @@ import determination.xenon.mindustry.community.MindustryCloudSaveSync;
 import determination.xenon.mindustry.community.MindustryCloudSaveSync.CheckResult;
 import determination.xenon.mindustry.community.MindustryCloudSaveSync.CloudHead;
 import determination.xenon.mindustry.community.MindustryCloudSaveSync.SaveComparison;
+import determination.xenon.mindustry.save.MindustryLaunchSaveService;
 import determination.xenon.setting.Profiles;
 import determination.xenon.task.Schedulers;
 import determination.xenon.ui.Controllers;
@@ -98,7 +99,13 @@ public final class MindustryCloudSaveCheck {
                     .visibleVersions(Profiles.getSelectedProfile())) {
                 if (version == null || !version.isCloudSaveCheckEnabled()) continue;
                 Path versionRoot = MindustryImportFlow.versionRoot(version);
-                Path savesDir = version.resolveDataDir(versionRoot).resolve("saves");
+                Path dataDir = MindustryLaunchSaveService.resolveLaunchDataDir(versionRoot, version);
+                // Startup checks are read-only. A selected but unexpanded ZIP has no
+                // local state to compare until an explicit user operation prepares it.
+                if (!MindustryLaunchSaveService.isLaunchDataDirReady(versionRoot, version, dataDir)) {
+                    continue;
+                }
+                Path savesDir = dataDir.resolve("saves");
                 CheckResult result = MindustryCloudSaveSync.check(savesDir, () -> heads);
                 anyChecked = true;
                 for (SaveComparison comparison : result.needingAttention()) {

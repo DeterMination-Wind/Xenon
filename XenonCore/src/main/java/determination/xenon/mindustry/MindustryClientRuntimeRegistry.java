@@ -42,7 +42,7 @@ import java.util.function.Consumer;
 
 /// Shared runtime registry for launched Mindustry client processes.
 ///
-/// The registry keeps one live handle per version id, removes handles
+/// The registry keeps one live handle per instance root, removes handles
 /// when the process exits, and cleans Windows "java process still alive
 /// but the game window is gone" leftovers before allowing a new launch.
 @NotNullByDefault
@@ -70,20 +70,29 @@ public final class MindustryClientRuntimeRegistry {
         return thread;
     });
 
-    private final Map<String, RuntimeHandle> handles = new LinkedHashMap<>();
+    private final Map<Path, RuntimeHandle> handles = new LinkedHashMap<>();
 
     /// Returns the shared launcher-wide client runtime registry.
     public static MindustryClientRuntimeRegistry shared() {
         return SHARED;
     }
 
-    /// Start a client unless one is already alive for `id`.
+    /// Legacy caller without a repository. The effective data directory
+    /// provides a stable identity when there is no explicit instance root.
+    public LaunchResult launch(String id, LaunchOptions options,
+                               Consumer<ClientEvent> listener,
+                               @Nullable Consumer<String> stdout,
+                               @Nullable Consumer<String> stderr) throws IOException {
+        return launch(options.getDataDir(), id, options, listener, stdout, stderr);
+    }
+
+    /// Start a client unless one is already alive for this instance root.
     ///
     /// If an older handle is still alive but has no visible Windows game
     /// window, it is treated as a stale leftover, destroyed, and replaced
     /// by the new launch. Listener callbacks are delivered on internal
     /// monitor threads; UI callers should marshal to their UI scheduler.
-    public synchronized LaunchResult launch(String id,
+    public synchronized LaunchResult launch(Path versionRoot, String id,
                                             LaunchOptions options,
                                             Consumer<ClientEvent> listener,
                                             @Nullable Consumer<String> stdout,
@@ -92,13 +101,12 @@ public final class MindustryClientRuntimeRegistry {
         Objects.requireNonNull(options, "options");
         Objects.requireNonNull(listener, "listener");
 
-        RuntimeHandle existing = handles.get(id);
+        Path root = versionRoot.toAbsolutePath().normalize();
+        RuntimeHandle existing = handles.get(root);
         if (existing != null) {
-            if (!existing.isAlive()) {
-                handles.remove(id);
-            } else if (existing.isStaleWindowlessProcess()) {
+            if (existing.isStaleWindowlessProcess()) {
                 existing.terminateStaleProcess();
-                handles.remove(id);
+                handles.remove(root);
                 emit(listener, new WindowlessProcessTerminated(id, existing.pid(), existing.recentLines(), true));
             } else {
                 emit(listener, new AlreadyRunning(id, existing.pid()));
@@ -106,7 +114,13 @@ public final class MindustryClientRuntimeRegistry {
             }
         }
 
-        RuntimeHandle handle = new RuntimeHandle(id, options, listener, stdout, stderr);
+        // Two differently named instances can share a global or custom directory.
+        RuntimeHandle owner = dataOwner(options.getDataDir());
+        if (owner != null) {
+            emit(listener, new AlreadyRunning(id, owner.pid()));
+            return new LaunchResult(LaunchDisposition.ALREADY_RUNNING, owner);
+        }
+        RuntimeHandle handle = new RuntimeHandle(root, id, options, listener, stdout, stderr);
         try {
             handle.start();
         } catch (IOException ex) {
@@ -118,20 +132,53 @@ public final class MindustryClientRuntimeRegistry {
             emit(listener, new LaunchFailed(id, ex, false));
             throw ex;
         }
-        handles.put(id, handle);
+        handles.put(root, handle);
         emit(listener, new Started(id, handle.pid()));
-        handle.monitorExit(this);
         handle.monitorWindow(this);
+        handle.monitorExit(this);
         return new LaunchResult(LaunchDisposition.STARTED, handle);
     }
 
-    /// Snapshot of live handles keyed by version id.
+    /// Legacy id-only view. Use [#handleFor(Path)] for actions targeting a
+    /// particular instance as ids need not be unique across profiles.
     public synchronized @Unmodifiable Map<String, RuntimeHandle> snapshot() {
-        return Collections.unmodifiableMap(new LinkedHashMap<>(handles));
+        Map<String, RuntimeHandle> byId = new LinkedHashMap<>();
+        handles.values().forEach(handle -> byId.put(handle.id(), handle));
+        return Collections.unmodifiableMap(byId);
     }
 
-    private synchronized void removeIfCurrent(String id, RuntimeHandle handle) {
-        handles.remove(id, handle);
+    /// Finds only the process owned by this exact repository instance.
+    public synchronized @Nullable RuntimeHandle handleFor(Path versionRoot) {
+        return handles.get(versionRoot.toAbsolutePath().normalize());
+    }
+
+    /// Guards file edits even when a different instance shares the same data.
+    public synchronized boolean isDataDirRunning(Path dataDir) {
+        return dataOwner(dataDir) != null;
+    }
+
+    /// Called under the registry lock.
+    private @Nullable RuntimeHandle dataOwner(Path dataDir) {
+        Path normalized = dataDir.toAbsolutePath().normalize();
+        for (RuntimeHandle handle : handles.values()) {
+            if (normalized.equals(handle.options.getDataDir().toAbsolutePath().normalize())) {
+                return handle;
+            }
+        }
+        return null;
+    }
+
+    /// Dispatch an exit before another launch can take over the same root.
+    private synchronized void processExited(RuntimeHandle handle, int exitCode,
+                                            @Unmodifiable List<String> lines) {
+        if (handle.staleTerminated || handles.get(handle.root) != handle
+                || (!handle.terminationRequested && relaunchIfReloadExit(handle, exitCode, lines))) {
+            return;
+        }
+        handles.remove(handle.root);
+        emit(handle.listener, new Exited(handle.id, handle.pid(), exitCode, lines,
+                handle.options.getDataDir(), handle.options.getLaunchLogFile(), false,
+                handle.terminationRequested));
     }
 
     private synchronized boolean relaunchIfReloadExit(RuntimeHandle handle,
@@ -140,15 +187,15 @@ public final class MindustryClientRuntimeRegistry {
         if (!MindustryReloadExitDetector.isReloadExit(exitCode, recentLines)) {
             return false;
         }
-        if (handles.get(handle.id) != handle) {
+        if (handles.get(handle.root) != handle) {
             return false;
         }
 
-        handles.remove(handle.id, handle);
+        handles.remove(handle.root, handle);
         emit(handle.listener, new Exited(handle.id, handle.pid(), exitCode, recentLines,
-                handle.options.getDataDir(), handle.options.getLaunchLogFile(), true));
+                handle.options.getDataDir(), handle.options.getLaunchLogFile(), true, false));
 
-        RuntimeHandle replacement = new RuntimeHandle(handle.id, handle.options,
+        RuntimeHandle replacement = new RuntimeHandle(handle.root, handle.id, handle.options,
                 handle.listener, handle.stdout, handle.stderr);
         try {
             replacement.start();
@@ -158,10 +205,10 @@ public final class MindustryClientRuntimeRegistry {
             emit(handle.listener, new LaunchFailed(handle.id, ex, true));
             return true;
         }
-        handles.put(handle.id, replacement);
+        handles.put(handle.root, replacement);
         emit(handle.listener, new Started(handle.id, replacement.pid()));
-        replacement.monitorExit(this);
         replacement.monitorWindow(this);
+        replacement.monitorExit(this);
         return true;
     }
 
@@ -209,15 +256,27 @@ public final class MindustryClientRuntimeRegistry {
     /// `reloadExit` is true when Mindustry exited intentionally to reload its
     /// mods; a replacement [Started] event follows immediately, so callers
     /// should treat the instance as still running. For every other exit the
-    /// flag is false and the process is gone for good.
+    /// flag is false and the process is gone for good. Explicitly killed
+    /// processes cannot qualify for automatic uploads even on exit code zero.
     public record Exited(String id,
                          long pid,
                          int exitCode,
                          @Unmodifiable List<String> recentLines,
                          Path dataDir,
                          @Nullable Path launchLogFile,
-                         boolean reloadExit)
+                         boolean reloadExit, boolean terminationRequested)
             implements ClientEvent {
+
+        /// Retains source compatibility for normal exits created by callers.
+        public Exited(String id, long pid, int exitCode, @Unmodifiable List<String> recentLines,
+                      Path dataDir, @Nullable Path launchLogFile, boolean reloadExit) {
+            this(id, pid, exitCode, recentLines, dataDir, launchLogFile, reloadExit, false);
+        }
+
+        /// Only an unforced, final successful exit may trigger an upload.
+        public boolean allowsCloudUpload() {
+            return exitCode == 0 && !terminationRequested && !reloadExit;
+        }
     }
 
     /// Emitted when process creation itself failed.
@@ -254,6 +313,7 @@ public final class MindustryClientRuntimeRegistry {
     /// Live handle for one launched Mindustry JVM.
     public static final class RuntimeHandle {
 
+        private final Path root;
         private final String id;
         private final LaunchOptions options;
         private final Consumer<ClientEvent> listener;
@@ -265,15 +325,17 @@ public final class MindustryClientRuntimeRegistry {
         private volatile @Nullable XenonLauncher.MindustryProcess process;
         private volatile boolean visibleWindowSeen;
         private volatile boolean staleTerminated;
+        private volatile boolean terminationRequested;
         private volatile boolean noWindowReported;
         private volatile @Nullable Instant firstMissingVisibleWindowAt;
         private volatile @Nullable ScheduledFuture<?> windowMonitor;
 
-        private RuntimeHandle(String id,
+        private RuntimeHandle(Path root, String id,
                               LaunchOptions options,
                               Consumer<ClientEvent> listener,
                               @Nullable Consumer<String> stdout,
                               @Nullable Consumer<String> stderr) {
+            this.root = root;
             this.id = id;
             this.options = options;
             this.listener = listener;
@@ -296,6 +358,7 @@ public final class MindustryClientRuntimeRegistry {
         public void destroy() {
             XenonLauncher.MindustryProcess local = process;
             if (local != null) {
+                terminationRequested = true;
                 local.destroy();
             }
         }
@@ -308,6 +371,7 @@ public final class MindustryClientRuntimeRegistry {
         public void forceDestroy() {
             XenonLauncher.MindustryProcess local = process;
             if (local != null) {
+                terminationRequested = true;
                 local.destroyForcibly();
             }
         }
@@ -357,15 +421,7 @@ public final class MindustryClientRuntimeRegistry {
                 if (error != null) {
                     Logger.LOG.warning("Mindustry client exit observation failed for " + id, error);
                 }
-                @Unmodifiable List<String> lines = recentLines();
-                if (!staleTerminated && registry.relaunchIfReloadExit(this, code, lines)) {
-                    return;
-                }
-                registry.removeIfCurrent(id, this);
-                if (!staleTerminated) {
-                    emit(listener, new Exited(id, pid(), code, lines, options.getDataDir(),
-                            options.getLaunchLogFile(), false));
-                }
+                registry.processExited(this, code, recentLines());
             });
         }
 
@@ -412,9 +468,14 @@ public final class MindustryClientRuntimeRegistry {
                 return;
             }
 
-            terminateStaleProcess();
-            registry.removeIfCurrent(id, this);
-            emit(listener, new WindowlessProcessTerminated(id, pid, recentLines(), false));
+            synchronized (registry) {
+                if (registry.handles.get(root) != this || !isAlive() || terminationRequested) {
+                    return;
+                }
+                terminateStaleProcess();
+                registry.handles.remove(root, this);
+                emit(listener, new WindowlessProcessTerminated(id, pid, recentLines(), false));
+            }
         }
 
         private boolean isStaleWindowlessProcess() {

@@ -23,6 +23,7 @@ import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.mindustry.VersionVariant;
 import determination.xenon.mindustry.XenonGameRepository;
 import determination.xenon.mindustry.download.GitHubReleaseClient;
+import determination.xenon.mindustry.download.MindustryDownloadPolicy;
 import determination.xenon.mindustry.download.MindustryDownloadSource;
 import determination.xenon.mindustry.download.MindustryDownloadTask;
 import determination.xenon.mindustry.download.MindustryRemoteVersion;
@@ -31,8 +32,11 @@ import determination.xenon.mindustry.mod.GitHubDirectInstaller;
 import determination.xenon.mindustry.mod.MindustryModManager;
 import determination.xenon.mindustry.mod.MindustryModsIndexRepository;
 import determination.xenon.mindustry.mod.MindustryRemoteMod;
+import determination.xenon.mindustry.save.MindustryLaunchSaveService;
 import determination.xenon.task.Schedulers;
 import determination.xenon.task.Task;
+import determination.xenon.ui.Controllers;
+import determination.xenon.ui.construct.MessageDialogPane;
 import determination.xenon.ui.wizard.WizardController;
 import determination.xenon.ui.wizard.WizardProvider;
 import determination.xenon.util.SettingsMap;
@@ -47,6 +51,8 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static determination.xenon.util.i18n.I18n.i18n;
 import static determination.xenon.util.logging.Logger.LOG;
@@ -151,9 +157,12 @@ public final class XenonInstallWizardProvider implements WizardProvider {
 
         // Stage 1: prepare the version directory and look for a matching
         // already-installed client jar before touching the network.
+        var ownsDirectory = new AtomicBoolean();
+        var warnings = new ConcurrentLinkedQueue<String>();
         Task<Path> prepareDir = Task.supplyAsync(Schedulers.io(), () -> {
-            Files.createDirectories(versionRoot);
-            return findReusableJar(repo, id, variant, remote);
+            reserveVersionRoot(versionRoot);
+            ownsDirectory.set(true);
+            return copyReusableJar(repo, id, variant, remote, artifact, jar);
         }).setName(i18n("xenon.install.task.prepare"));
 
         // Stage 2: download the jar via HMCL's Task pipeline so TaskListPane
@@ -171,7 +180,6 @@ public final class XenonInstallWizardProvider implements WizardProvider {
                 return download;
             }
             return Task.runAsync(Schedulers.io(), () -> {
-                FileUtils.copyFile(reusableJar, jar);
                 LOG.info("Reused installed Mindustry client " + reusableJar
                         + " for new instance " + id);
             }).setName(i18n("xenon.install.task.prepare"));
@@ -203,29 +211,30 @@ public final class XenonInstallWizardProvider implements WizardProvider {
             if (copyFrom == null || copyFrom.isBlank()) return;
             MindustryVersion source = repo.get(copyFrom).orElse(null);
             if (source == null) {
+                warnings.add(i18n("xenon.install.task.migrate") + " (" + copyFrom + ")");
                 LOG.warning("Copy source instance " + copyFrom + " no longer exists; skipped");
                 return;
             }
             MindustryVersion target = repo.get(id).orElseThrow();
             Path sourceRoot = repo.getVersionRoot(source);
             Path targetRoot = repo.getVersionRoot(target);
-            InstanceDataMigration.Request request = new InstanceDataMigration.Request(
-                    sourceRoot,
-                    source.resolveDataDir(sourceRoot),
-                    targetRoot,
-                    target.resolveDataDir(targetRoot),
-                    EnumSet.of(InstanceDataMigration.Category.SAVES,
-                            InstanceDataMigration.Category.MODS,
-                            InstanceDataMigration.Category.SCHEMATICS,
-                            InstanceDataMigration.Category.MAPS,
-                            InstanceDataMigration.Category.PLAYTIME),
-                    false);
             try {
+                InstanceDataMigration.Request request = new InstanceDataMigration.Request(
+                        sourceRoot,
+                        MindustryLaunchSaveService.ensureLaunchDataDir(sourceRoot, source),
+                        targetRoot,
+                        target.resolveDataDir(targetRoot),
+                        EnumSet.of(InstanceDataMigration.Category.SAVES,
+                                InstanceDataMigration.Category.MODS,
+                                InstanceDataMigration.Category.SCHEMATICS,
+                                InstanceDataMigration.Category.MAPS,
+                                InstanceDataMigration.Category.PLAYTIME),
+                        false);
                 InstanceDataMigration.Result result = InstanceDataMigration.run(request, null);
                 LOG.info("Seeded instance " + id + " from " + copyFrom + ": copied="
                         + result.totalCopied() + " skipped=" + result.totalSkipped());
             } catch (IOException e) {
-                // Seeding is a bonus: a failure must not fail the install.
+                warnings.add(i18n("xenon.install.task.migrate") + " (" + copyFrom + ")");
                 LOG.warning("Seeding instance " + id + " from " + copyFrom
                         + " failed: " + e.getMessage());
             }
@@ -241,11 +250,15 @@ public final class XenonInstallWizardProvider implements WizardProvider {
             MindustryModManager target = new MindustryModManager(modsDir);
             GitHubDirectInstaller installer = new GitHubDirectInstaller(client, target);
             for (MindustryRemoteMod mod : preload) {
-                if (mod.getRepo() == null || mod.getRepo().isBlank()) continue;
+                if (mod.getRepo() == null || mod.getRepo().isBlank()) {
+                    warnings.add(i18n("xenon.install.task.preload") + " (" + mod.getName() + ")");
+                    continue;
+                }
                 try {
                     installer.installLatest(mod.getRepo(), null);
                     LOG.info("Pre-installed mod " + mod.getRepo() + " into " + modsDir);
                 } catch (Throwable ex) {
+                    warnings.add(i18n("xenon.install.task.preload") + " (" + mod.getRepo() + ")");
                     LOG.warning("Failed to pre-install " + mod.getRepo() + ": " + ex.getMessage());
                 }
             }
@@ -255,7 +268,7 @@ public final class XenonInstallWizardProvider implements WizardProvider {
         // Clean up the partial directory if installation fails or is cancelled.
         Task<Void> pipeline = preloadStage
                 .whenComplete(Schedulers.io(), exception -> {
-                    if (exception != null && !repo.has(id) && Files.isDirectory(versionRoot)) {
+                    if (exception != null && ownsDirectory.get() && !repo.has(id) && Files.isDirectory(versionRoot)) {
                         try {
                             FileUtils.deleteDirectory(versionRoot);
                         } catch (IOException cleanupEx) {
@@ -264,6 +277,10 @@ public final class XenonInstallWizardProvider implements WizardProvider {
                     }
                 })
                 .whenComplete(Schedulers.javafx(), exception -> {
+                    if (exception == null && !warnings.isEmpty()) {
+                        Controllers.dialog(i18n("xenon.install.partial", id, String.join("\n", warnings)),
+                                i18n("message.warning"), MessageDialogPane.MessageType.WARNING);
+                    }
                     if (exception == null && profile != null) {
                         repo.get(id).ifPresent(version -> MindustryImportFlow.selectVersion(profile, version));
                     }
@@ -274,15 +291,23 @@ public final class XenonInstallWizardProvider implements WizardProvider {
         return pipeline;
     }
 
+    /// Reserve a new directory atomically. A concurrent installer or an
+    /// unregistered folder must never become eligible for failure cleanup.
+    static void reserveVersionRoot(Path versionRoot) throws IOException {
+        Files.createDirectories(versionRoot.getParent());
+        Files.createDirectory(versionRoot);
+    }
+
     @Override
     public boolean cancel() {
         return true;
     }
 
-    /// Returns an existing local jar with the same variant/build/channel as the selected remote row.
-    private static Path findReusableJar(XenonGameRepository repo, String newId,
-                                        VersionVariant variant,
-                                        MindustryRemoteVersion remote) {
+    /// Stages a matching local jar and returns its source only after digest verification.
+    private static Path copyReusableJar(XenonGameRepository repo, String newId, VersionVariant variant,
+                                        MindustryRemoteVersion remote, MindustryRemoteVersion.Artifact artifact,
+                                        Path target) {
+        if (artifact.isArchive() || artifact.getHash() == null) return null;
         repo.refresh();
         for (MindustryVersion candidate : repo.all()) {
             if (Objects.equals(candidate.getId(), newId)) continue;
@@ -292,8 +317,10 @@ public final class XenonInstallWizardProvider implements WizardProvider {
 
             Path root = repo.getVersionRoot(candidate);
             Path candidateJar = candidate.resolveJar(root);
-            if (Files.isRegularFile(candidateJar) && FileUtils.size(candidateJar) > 0) {
-                return candidateJar;
+            try {
+                if (MindustryDownloadPolicy.tryReuseJar(candidateJar, target, artifact)) return candidateJar;
+            } catch (IOException unreadable) {
+                LOG.warning("Could not reuse local game file, falling back to download", unreadable);
             }
         }
         return null;

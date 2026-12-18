@@ -133,8 +133,9 @@ public final class ServerRuntimeRegistry {
             if (runner != null && runner.isRunning()) {
                 return;
             }
-            ServerAutoRestartPolicy policy = new ServerAutoRestartPolicy(instance);
-            ServerSessionRunner newRunner = new ServerSessionRunner(instance, manager, policy);
+            ServerInstance latest = manager.get(instance.getId()).orElse(instance);
+            ServerAutoRestartPolicy policy = new ServerAutoRestartPolicy(latest);
+            ServerSessionRunner newRunner = new ServerSessionRunner(latest, manager, policy);
             runner = newRunner;
             updateState(ServerInstance.LifecycleState.STARTING, null, "Starting");
             newRunner.start(this::onEvent);
@@ -210,11 +211,8 @@ public final class ServerRuntimeRegistry {
             this.state = state;
             this.lastExitCode = exitCode;
             this.statusMessage = message;
-            instance.setLastLifecycleState(state);
-            instance.setLastExitCode(exitCode);
-            instance.setLastStatusMessage(message);
             try {
-                manager.save(instance);
+                manager.saveLifecycle(instance.getId(), state, exitCode, message);
             } catch (IOException ex) {
                 Logger.LOG.warning("Failed to persist server state for " + instance.getId() + ": " + ex.getMessage());
             }

@@ -147,7 +147,7 @@ public final class UpdateHandler {
     /// through the `.exe` asset.
     private static void startUpdate(RemoteVersion version) {
         RemoteVersion.Type type = selectArtifact(version);
-        if (type == null) {
+        if (type == null || !version.canAutoInstall(type)) {
             Controllers.dialog(i18n("fatal.apply_update_failure", Metadata.MANUAL_UPDATE_URL),
                     i18n("update.failed"), MessageType.ERROR);
             return;
@@ -172,9 +172,6 @@ public final class UpdateHandler {
                 boolean success = executor.test();
 
                 if (success) {
-                    // Self-integrity check skipped for non-official builds.
-                    // See UpdateChecker.checkUpdate() for rationale.
-
                     saveWindowStatesAndWait();
                     try {
                         requestUpdate(version, type, downloaded);
@@ -274,7 +271,6 @@ public final class UpdateHandler {
         LOG.info("Applying update to " + target);
 
         Path self = getCurrentLocation();
-        // Self-integrity check skipped for non-official builds.
         Path installed = installJar(self, target);
 
         startJava(installed);
@@ -671,7 +667,7 @@ public final class UpdateHandler {
         commandline.add("-jar");
         commandline.add(jar.toAbsolutePath().toString());
         commandline.addAll(Arrays.asList(appArgs));
-        LOG.info("Starting process: " + commandline);
+        LOG.info("Starting updated launcher (arguments omitted)");
         new ProcessBuilder(commandline)
                 .directory(Paths.get("").toAbsolutePath().toFile())
                 .inheritIO()

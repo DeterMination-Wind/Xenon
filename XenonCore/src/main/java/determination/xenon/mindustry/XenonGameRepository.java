@@ -22,7 +22,9 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import determination.xenon.mindustry.cloud.MindustryCloudSyncBaseline;
 import determination.xenon.mindustry.playtime.MindustryPlaytimeStore;
+import determination.xenon.mindustry.save.MindustryLaunchSaveService;
 import determination.xenon.util.io.FileUtils;
 import determination.xenon.util.logging.Logger;
 import determination.xenon.util.platform.OperatingSystem;
@@ -31,10 +33,12 @@ import org.jetbrains.annotations.Nullable;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -256,7 +260,17 @@ public final class XenonGameRepository {
         Path root = getVersionRoot(version);
         Files.createDirectories(root);
         Path json = root.resolve(VERSION_JSON);
-        Files.writeString(json, GSON.toJson(version), StandardCharsets.UTF_8);
+        Path staged = Files.createTempFile(root, "version-", ".tmp");
+        try {
+            Files.writeString(staged, GSON.toJson(version), StandardCharsets.UTF_8);
+            try {
+                Files.move(staged, json, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException unsupported) {
+                Files.move(staged, json, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(staged);
+        }
         versions.put(version.getId(), version);
         return root;
     }
@@ -363,6 +377,9 @@ public final class XenonGameRepository {
     /// shares the same data directory as the source. `settings.bin` is part of
     /// the data directory and is skipped when {@code copySettings} is false.
     ///
+    /// ZIP archives, their working trees and recovery copies are also instance
+    /// data. A copy always starts detached from the source cloud slot.
+    ///
     /// A `xenon-playtime.jsonl` playtime journal is treated as game data as
     /// well, so a copy without data starts with a fresh playtime history. An
     /// absolute external jar path is shared as-is (the source install must
@@ -415,13 +432,21 @@ public final class XenonGameRepository {
             // before matching the data-directory prefixes.
             Predicate<String> filter = entry -> {
                 String path = entry.replace('\\', '/');
-                if (!copyData) {
-                    if (path.equals(".data") || path.startsWith(".data/")) {
-                        return false;
-                    }
-                    return !path.equals(MindustryPlaytimeStore.FILE_NAME);
+                int slash = path.indexOf('/');
+                String first = slash < 0 ? path : path.substring(0, slash);
+                if (first.equalsIgnoreCase(MindustryCloudSyncBaseline.FILE_NAME)
+                        || first.equalsIgnoreCase(".cloud-baselines")) {
+                    return false;
                 }
-                return copySettings || !path.equals(".data/settings.bin");
+                boolean runtime = first.equalsIgnoreCase(MindustryLaunchSaveService.RUNTIMES_DIR);
+                if (!copyData) {
+                    return !runtime && !first.equalsIgnoreCase(".data")
+                            && !first.equalsIgnoreCase(MindustryLaunchSaveService.ARCHIVES_DIR)
+                            && !first.equalsIgnoreCase(MindustryLaunchSaveService.RUNTIME_BACKUPS_DIR)
+                            && !first.equalsIgnoreCase(MindustryPlaytimeStore.FILE_NAME);
+                }
+                return copySettings || !(path.equalsIgnoreCase(".data/settings.bin")
+                        || runtime && path.substring(path.lastIndexOf('/') + 1).equalsIgnoreCase("settings.bin"));
             };
             FileUtils.copyDirectory(sourceRoot, targetRoot, filter);
 
@@ -435,6 +460,11 @@ public final class XenonGameRepository {
             copy.setId(toId);
             copy.setName(toId);
             copy.setRepositoryRoot(versionsRoot);
+            if (!copyData) {
+                copy.setLaunchSaveFile(null);
+            }
+            copy.setCloudAutoSync(false);
+            copy.setCloudArchiveSlotId(null);
             // Keeps the default-named jar in sync with the new id; external
             // absolute jars are deliberately shared instead of copied.
             renameJarIfNeeded(targetRoot, copy, sourceId, toId);

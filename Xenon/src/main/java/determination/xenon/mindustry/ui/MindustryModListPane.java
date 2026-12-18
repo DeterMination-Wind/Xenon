@@ -954,7 +954,7 @@ public final class MindustryModListPane extends BorderPane implements PageAware 
     /// Whether a live client process owns this instance's data directory.
     private boolean isInstanceRunning() {
         return version != null
-                && MindustryClientRuntimeRegistry.shared().snapshot().containsKey(version.getId());
+                && MindustryClientRuntimeRegistry.shared().isDataDirRunning(dataDir);
     }
 
     /// Refuses a mod mutation while the game is running, mirroring the

@@ -20,6 +20,7 @@ package determination.xenon.mindustry.ui.server;
 import com.jfoenix.controls.JFXButton;
 import determination.xenon.mindustry.MindustryVersionDisplay;
 import determination.xenon.mindustry.VersionVariant;
+import determination.xenon.mindustry.XenonGameRepository;
 import determination.xenon.mindustry.download.MindustryRemoteVersion;
 import determination.xenon.mindustry.server.ServerInstance;
 import determination.xenon.mindustry.server.ServerInstanceManager;
@@ -44,7 +45,6 @@ import javafx.stage.FileChooser;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collection;
 import java.util.Comparator;
@@ -254,8 +254,13 @@ public final class MindustryServerListPane extends BorderPane {
         ok.getStyleClass().add("dialog-accept");
         ok.setOnAction(e -> {
             String id = idField.getText() == null ? "" : idField.getText().trim();
-            if (id.isBlank()) {
+            if (!XenonGameRepository.isValidId(id)) {
                 Controllers.dialog(i18n("xenon.mindustry.server.create.id.required"),
+                        i18n("message.warning"), MessageDialogPane.MessageType.WARNING);
+                return;
+            }
+            if (manager.get(id).isPresent()) {
+                Controllers.dialog(i18n("xenon.mindustry.import.id.duplicate"),
                         i18n("message.warning"), MessageDialogPane.MessageType.WARNING);
                 return;
             }
@@ -279,7 +284,7 @@ public final class MindustryServerListPane extends BorderPane {
             inst.setPort(port);
             Schedulers.io().execute(() -> {
                 try {
-                    manager.save(inst);
+                    manager.createNew(inst, null);
                     Platform.runLater(() -> {
                         layout.fireEvent(new determination.xenon.ui.construct.DialogCloseEvent());
                         Controllers.showToast(i18n("message.success"));
@@ -321,7 +326,7 @@ public final class MindustryServerListPane extends BorderPane {
         String suggestedId = sanitizeId(jar.getFileName().toString().replaceFirst("(?i)\\.jar$", ""));
         Controllers.prompt(i18n("xenon.mindustry.server.create.id"), (input, handler) -> {
             String id = input == null ? "" : input.trim();
-            if (id.isBlank()) {
+            if (!XenonGameRepository.isValidId(id)) {
                 handler.reject(i18n("xenon.mindustry.server.create.id.required"));
                 return;
             }
@@ -337,13 +342,9 @@ public final class MindustryServerListPane extends BorderPane {
     private void importLocalServerJar(Path jar, String id) {
         Schedulers.io().execute(() -> {
             try {
-                Path serverRoot = manager.getServerRoot(id);
-                Files.createDirectories(serverRoot);
-                Path target = serverRoot.resolve(jar.getFileName().toString());
-                Files.copy(jar, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                 ServerInstance instance = manager.createInstance(
-                        id, id, VersionVariant.CUSTOM, 0, "custom", "", target.getFileName().toString(), 17, 6567);
-                manager.save(instance);
+                        id, id, VersionVariant.CUSTOM, 0, "custom", "", jar.getFileName().toString(), 17, 6567);
+                manager.createNew(instance, jar);
                 Platform.runLater(this::reload);
             } catch (IOException ex) {
                 LOG.warning("Failed to import local server jar " + jar, ex);
@@ -421,7 +422,7 @@ public final class MindustryServerListPane extends BorderPane {
                 return;
             }
             String id = idField.getText() == null ? "" : idField.getText().trim();
-            if (id.isBlank()) {
+            if (!XenonGameRepository.isValidId(id)) {
                 Controllers.dialog(i18n("xenon.mindustry.server.create.id.required"),
                         i18n("message.warning"), MessageDialogPane.MessageType.WARNING);
                 return;
@@ -434,6 +435,7 @@ public final class MindustryServerListPane extends BorderPane {
             int port;
             try {
                 port = Integer.parseInt(portField.getText().trim());
+                if (port < 1 || port > 65535) throw new NumberFormatException();
             } catch (RuntimeException ex) {
                 Controllers.dialog(i18n("xenon.mindustry.server.create.port.invalid"),
                         i18n("message.warning"), MessageDialogPane.MessageType.WARNING);
@@ -488,13 +490,9 @@ public final class MindustryServerListPane extends BorderPane {
                                       MindustryRemoteVersion remoteVersion,
                                       com.jfoenix.controls.JFXDialogLayout layout) {
         determination.xenon.task.Task<ServerInstance> task =
-                determination.xenon.task.Task.supplyAsync(Schedulers.io(), () -> {
-                    ServerInstance instance = services.jarInstaller().installServer(id, remoteVersion, null);
-                    instance.setName(name);
-                    instance.setPort(port);
-                    manager.save(instance);
-                    return instance;
-                }).setName(i18n("xenon.install.task.title"));
+                determination.xenon.task.Task.supplyAsync(Schedulers.io(),
+                        () -> services.jarInstaller().installServer(id, name, port, remoteVersion, null))
+                        .setName(i18n("xenon.install.task.title"));
 
         determination.xenon.task.Task<Void> completion = task.whenComplete(Schedulers.javafx(), exception -> {
             if (exception == null) {

@@ -19,6 +19,7 @@ package determination.xenon.mindustry.community;
 
 import com.google.gson.Gson;
 import determination.xenon.util.logging.Logger;
+import determination.xenon.util.platform.OperatingSystem;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
@@ -29,9 +30,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Instant;
+import java.util.Base64;
 import java.util.Optional;
 
-/// Persists one MindAuth OAuth session as JSON.
+/// Persists a MindAuth session with per-user protection on Windows.
 ///
 /// Writes go through a sibling temp file and an atomic move so a crash cannot
 /// leave a half-written session behind. The store is deliberately separate
@@ -40,6 +42,8 @@ import java.util.Optional;
 public final class MdtbbsSessionStore {
     /// JSON reader and writer for the session entry.
     private static final Gson GSON = new Gson();
+    private static final String WINDOWS_PREFIX = "dpapi-v1:";
+    private static final boolean WINDOWS = OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS;
     /// Backing session file.
     private final Path file;
 
@@ -59,18 +63,33 @@ public final class MdtbbsSessionStore {
     public Optional<MdtbbsOauthSession> load() {
         if (!Files.isRegularFile(file)) return Optional.empty();
         try {
-            Entry entry = GSON.fromJson(Files.readString(file, StandardCharsets.UTF_8), Entry.class);
+            String stored = Files.readString(file, StandardCharsets.UTF_8);
+            boolean protectedFile = stored.startsWith(WINDOWS_PREFIX);
+            if (protectedFile) {
+                if (!WINDOWS) return Optional.empty();
+                byte[] payload = Base64.getDecoder().decode(stored.substring(WINDOWS_PREFIX.length()));
+                stored = new String(WindowsSessionProtection.transform(payload, false), StandardCharsets.UTF_8);
+            }
+            Entry entry = GSON.fromJson(stored, Entry.class);
             if (entry == null || entry.accessToken == null || entry.accessToken.isBlank()) {
                 return Optional.empty();
             }
-            return Optional.of(new MdtbbsOauthSession(
+            MdtbbsOauthSession session = new MdtbbsOauthSession(
                     entry.accessToken,
                     entry.refreshToken,
                     Instant.ofEpochMilli(entry.expiresAtEpochMillis),
                     entry.scope == null ? "" : entry.scope,
-                    entry.clientId == null ? "" : entry.clientId));
+                    entry.clientId == null ? "" : entry.clientId);
+            if (WINDOWS && !protectedFile) {
+                try {
+                    save(session);
+                } catch (IOException migrationFailure) {
+                    Logger.LOG.warning("Could not upgrade legacy session protection");
+                }
+            }
+            return Optional.of(session);
         } catch (IOException | RuntimeException e) {
-            Logger.LOG.warning("Ignoring unreadable MDTbbs session file: " + e.getMessage());
+            Logger.LOG.warning("Ignoring unreadable MDTbbs session file");
             return Optional.empty();
         }
     }
@@ -88,19 +107,21 @@ public final class MdtbbsSessionStore {
         entry.expiresAtEpochMillis = session.expiresAt().toEpochMilli();
         entry.scope = session.scope();
         entry.clientId = session.clientId();
-        Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
-        Files.writeString(tmp, GSON.toJson(entry), StandardCharsets.UTF_8);
-        try {
-            Files.setPosixFilePermissions(tmp,
-                    java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
-        } catch (UnsupportedOperationException | IOException ignored) {
-            // Non-POSIX filesystem (e.g. Windows).
+        String stored = GSON.toJson(entry);
+        if (WINDOWS) {
+            byte[] encrypted = WindowsSessionProtection.transform(stored.getBytes(StandardCharsets.UTF_8), true);
+            stored = WINDOWS_PREFIX + Base64.getEncoder().encodeToString(encrypted);
         }
+        Path tmp = Files.createTempFile(file.toAbsolutePath().getParent(), "mdtbbs-", ".tmp");
         try {
-            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE);
-        } catch (AtomicMoveNotSupportedException e) {
-            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+            Files.writeString(tmp, stored, StandardCharsets.UTF_8);
+            try {
+                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(tmp);
         }
     }
 

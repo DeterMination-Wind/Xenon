@@ -55,6 +55,7 @@ import static determination.xenon.util.logging.Logger.LOG;
 public final class MindustryServerConfigPane extends BorderPane {
 
     private final ServerInstance inst;
+    private final Runnable portSaved;
     private final ServerConfigManager configManager;
     private final Map<String, JFXTextField> textFields = new LinkedHashMap<>();
     private final Map<String, JFXCheckBox> checkBoxes = new LinkedHashMap<>();
@@ -62,6 +63,11 @@ public final class MindustryServerConfigPane extends BorderPane {
 
     /// Creates a config editor bound to one managed server instance.
     public MindustryServerConfigPane(ServerInstance inst, ServerInstanceManager manager) {
+        this(inst, manager, () -> {});
+    }
+
+    MindustryServerConfigPane(ServerInstance inst, ServerInstanceManager manager, Runnable portSaved) {
+        this.portSaved = portSaved;
         this.inst = inst;
         this.configManager = new ServerConfigManager(inst, manager);
 
@@ -130,6 +136,7 @@ public final class MindustryServerConfigPane extends BorderPane {
                 ServerConfig cfg = configManager.load();
                 Platform.runLater(() -> {
                     populate(cfg);
+                    refreshPort();
                     status.setText(i18n("xenon.mindustry.server.config.loaded"));
                 });
             } catch (IOException ex) {
@@ -160,6 +167,11 @@ public final class MindustryServerConfigPane extends BorderPane {
         }
     }
 
+    /// Keep this editor in sync after a successful save from either tab.
+    void refreshPort() {
+        textFields.get("port").setText(String.valueOf(inst.getPort()));
+    }
+
     private void save() {
         ServerConfig cfg = buildConfigFromForm();
         if (cfg == null) {
@@ -172,6 +184,7 @@ public final class MindustryServerConfigPane extends BorderPane {
                 configManager.save(cfg);
                 Platform.runLater(() -> {
                     status.setText(i18n("xenon.mindustry.server.config.saved"));
+                    portSaved.run();
                     Controllers.showToast(i18n("message.success"));
                 });
             } catch (IOException ex) {

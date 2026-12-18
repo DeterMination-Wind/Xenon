@@ -23,9 +23,10 @@ import determination.xenon.mindustry.download.GitHubReleaseClient;
 import determination.xenon.mindustry.download.MindustryRemoteVersion;
 import determination.xenon.mindustry.download.ProgressCallback;
 import determination.xenon.util.logging.Logger;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Objects;
 
@@ -39,6 +40,7 @@ import java.util.Objects;
  * uniform across vanilla / BE / MindustryX and matches the convention
  * used by Mindustry's own dedicated-server scripts.</p>
  */
+@NotNullByDefault
 public final class ServerJarInstaller {
 
     /** On-disk filename Xenon uses for every variant's server jar. */
@@ -65,7 +67,15 @@ public final class ServerJarInstaller {
      */
     public ServerInstance installServer(String id,
                                         MindustryRemoteVersion version,
-                                        ProgressCallback cb) throws IOException {
+                                        @Nullable ProgressCallback cb) throws IOException {
+        return installServer(id, id, 6567, version, cb);
+    }
+
+    /// Save the chosen name and port on first registration, even if the UI exits immediately.
+    public ServerInstance installServer(String id, String name, int port,
+                                        MindustryRemoteVersion version,
+                                        @Nullable ProgressCallback cb) throws IOException {
+        ServerInstanceManager.validatePort(port);
         if (id == null || id.isBlank()) {
             throw new IllegalArgumentException("server id must be set");
         }
@@ -75,12 +85,11 @@ public final class ServerJarInstaller {
         }
 
         Path serverRoot = serverMgr.getServerRoot(id);
-        Files.createDirectories(serverRoot);
         Path target = serverRoot.resolve(SERVER_JAR_NAME);
 
         // GitHubReleaseClient#downloadAsset only needs name/size/url to
         // stream a binary; a synthesized asset is enough here.
-        String sha256 = version.getSha256();
+        @Nullable String sha256 = version.getSha256();
         GitHubAsset asset = new GitHubAsset(
                 SERVER_JAR_NAME,
                 version.getSize(),
@@ -90,21 +99,12 @@ public final class ServerJarInstaller {
 
         Logger.LOG.info("Xenon downloading server " + id + " (" + version.getVariant()
                 + " build " + version.getBuild() + ") -> " + target);
-        client.downloadAsset(asset, target, cb);
-
-        ServerInstance inst = new ServerInstance();
-        inst.setId(id);
-        inst.setName(id);
-        inst.setVariant(version.getVariant());
-        inst.setBuild(version.getBuild());
-        inst.setBuildType(version.getBuildType());
-        inst.setUpstreamTag(version.getTagName());
-        inst.setJarPath(SERVER_JAR_NAME);
-        inst.setPort(6567);
-        inst.setJavaReq(version.getBuild() >= JAVA_17_MIN_BUILD ? 17 : 8);
+        ServerInstance inst = serverMgr.createInstance(id, name, version.getVariant(), version.getBuild(),
+                version.getBuildType(), version.getTagName(), SERVER_JAR_NAME,
+                version.getBuild() >= JAVA_17_MIN_BUILD ? 17 : 8, port);
         inst.setDataDirPolicy(DataDirectoryPolicy.ISOLATED);
 
-        serverMgr.save(inst);
+        serverMgr.stageNew(inst, staged -> client.downloadAsset(asset, staged, cb));
         Logger.LOG.info("Xenon registered server instance " + id);
         return inst;
     }

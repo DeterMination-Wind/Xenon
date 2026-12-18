@@ -832,7 +832,7 @@ public final class MindustrySettingsEditorPane extends BorderPane implements Pag
         if (versionId == null) {
             return false;
         }
-        return MindustryClientRuntimeRegistry.shared().snapshot().containsKey(versionId);
+        return MindustryClientRuntimeRegistry.shared().isDataDirRunning(dataDir);
     }
 
     /// Formats the modified time of one snapshot.

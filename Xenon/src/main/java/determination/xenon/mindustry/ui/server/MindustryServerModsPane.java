@@ -56,6 +56,7 @@ public final class MindustryServerModsPane extends BorderPane {
     private final ServerInstanceManager manager;
     private final JFXComboBox<MindustryVersion> clientBox = new JFXComboBox<>();
     private final MindustryModListPane modListPane;
+    private final JFXButton syncButton;
 
     public MindustryServerModsPane(ServerInstance instance, ServerInstanceManager manager) {
         this.instance = instance;
@@ -66,7 +67,7 @@ public final class MindustryServerModsPane extends BorderPane {
         setPadding(new Insets(12));
 
         Label label = new Label(i18n("xenon.mindustry.server.mods.sync_from_client"));
-        JFXButton syncButton = FXUtils.newRaisedButton(i18n("xenon.mindustry.server.mods.sync"));
+        syncButton = FXUtils.newRaisedButton(i18n("xenon.mindustry.server.mods.sync"));
         syncButton.setOnAction(e -> syncSelectedClient());
         HBox toolbar = new HBox(8, label, clientBox, syncButton);
         toolbar.setAlignment(Pos.CENTER_LEFT);
@@ -82,9 +83,7 @@ public final class MindustryServerModsPane extends BorderPane {
     private void reloadClientVersions() {
         clientBox.getItems().setAll(
                 MindustryImportFlow.visibleVersions(Profiles.getSelectedProfile()));
-        if (!clientBox.getItems().isEmpty()) {
-            clientBox.getSelectionModel().select(0);
-        }
+        clientBox.setPromptText(i18n("xenon.mindustry.server.mods.choose_client_first"));
         clientBox.setCellFactory(list -> new javafx.scene.control.ListCell<>() {
             @Override
             protected void updateItem(MindustryVersion item, boolean empty) {
@@ -110,16 +109,59 @@ public final class MindustryServerModsPane extends BorderPane {
         }
         XenonGameRepository repository = MindustryImportFlow.repositoryForVersion(selected);
         java.nio.file.Path versionRoot = repository.getVersionRoot(selected);
+        syncButton.setDisable(true);
         Schedulers.io().execute(() -> {
             try {
-                ServerModsBridge.syncFromClient(instance, manager, selected, versionRoot);
-                Platform.runLater(() -> Controllers.showToast(i18n("message.success")));
-            } catch (IOException ex) {
-                LOG.warning("Failed to sync mods from client " + selected.getId()
-                        + " to server " + instance.getId(), ex);
-                Platform.runLater(() -> Controllers.dialog(ex.getMessage(),
-                        i18n("message.error"), MessageDialogPane.MessageType.ERROR));
+                var plan = ServerModsBridge.previewSync(instance, manager, selected, versionRoot);
+                Platform.runLater(() -> confirmSync(plan));
+            } catch (IOException | RuntimeException ex) {
+                syncFailed(ex);
             }
+        });
+    }
+
+    /// Show the precise archive names and both paths before changing the server.
+    private void confirmSync(ServerModsBridge.SyncPlan plan) {
+        syncButton.setDisable(false);
+        StringBuilder diff = new StringBuilder();
+        plan.changes().writes().forEach(path -> diff.append("+ ").append(path.getFileName()).append('\n'));
+        plan.changes().backups().forEach(path -> diff.append("− ").append(path.getFileName()).append('\n'));
+        if (diff.isEmpty()) {
+            Controllers.showToast(i18n("xenon.mindustry.server.mods.sync_unchanged"));
+            return;
+        }
+        Controllers.confirm(i18n("xenon.mindustry.server.mods.sync_preview", plan.source(), plan.target(), diff),
+                i18n("xenon.mindustry.server.mods.sync_from_client"),
+                MessageDialogPane.MessageType.WARNING, () -> applySync(plan), null);
+    }
+
+    /// Copy and verify away from the FX thread, then refresh from disk.
+    private void applySync(ServerModsBridge.SyncPlan plan) {
+        syncButton.setDisable(true);
+        Schedulers.io().execute(() -> {
+            try {
+                var backup = ServerModsBridge.applySync(plan);
+                Platform.runLater(() -> {
+                    syncButton.setDisable(false);
+                    modListPane.refreshFromDisk();
+                    if (backup.isPresent()) {
+                        Controllers.dialog(i18n("xenon.mindustry.server.mods.sync_done", backup.get()),
+                                i18n("message.success"));
+                    } else {
+                        Controllers.showToast(i18n("message.success"));
+                    }
+                });
+            } catch (IOException | RuntimeException ex) {
+                syncFailed(ex);
+            }
+        });
+    }
+
+    private void syncFailed(Exception ex) {
+        LOG.warning("Failed to sync Mods to server " + instance.getId(), ex);
+        Platform.runLater(() -> {
+            syncButton.setDisable(false);
+            Controllers.dialog(ex.getMessage(), i18n("message.error"), MessageDialogPane.MessageType.ERROR);
         });
     }
 }

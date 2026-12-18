@@ -94,6 +94,32 @@ public final class XenonGameRepositoryCopyTest {
         assertTrue(Files.isRegularFile(targetRoot.resolve("version.json")));
     }
 
+    @Test
+    public void copyWithoutDataOmitsArchiveProgressAndCloudState(@TempDir Path root) throws IOException {
+        XenonGameRepository repository = repositoryWithSource(root, version -> {
+            version.setLaunchSaveFile("campaign.zip");
+            version.setCloudAutoSync(true);
+            version.setCloudArchiveSlotId("source-slot");
+        });
+        Path source = root.resolve(SOURCE_ID);
+        String[] dirs = {"save-archives", ".save-runtimes", ".save-runtime-backups", ".cloud-baselines"};
+        for (String dir : dirs) {
+            Files.writeString(Files.createDirectories(source.resolve(dir)).resolve("test"), "private");
+        }
+        Files.writeString(source.resolve("cloud-sync.json"), "{}");
+        MindustryVersion copy = repository.copyVersion(SOURCE_ID, TARGET_ID, false, true);
+        Path target = root.resolve(TARGET_ID);
+        for (String dir : dirs) {
+            assertFalse(Files.exists(target.resolve(dir)));
+            assertTrue(Files.exists(source.resolve(dir).resolve("test")));
+        }
+        assertFalse(Files.exists(target.resolve("cloud-sync.json")));
+        assertTrue(copy.getLaunchSaveFile() == null);
+        assertFalse(copy.isCloudAutoSync());
+        assertTrue(copy.getCloudArchiveSlotId().isEmpty());
+        assertTrue(repository.get(SOURCE_ID).orElseThrow().isCloudAutoSync());
+    }
+
     /// Copied data may omit `settings.bin` while keeping the rest of the data directory.
     @Test
     public void skipsSettingsBinWhenDisabled(@TempDir Path versionsRoot) throws IOException {

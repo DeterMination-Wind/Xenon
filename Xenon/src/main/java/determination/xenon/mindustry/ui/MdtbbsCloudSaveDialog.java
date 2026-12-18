@@ -35,6 +35,8 @@ import determination.xenon.mindustry.community.MindustryCloudSaveSync;
 import determination.xenon.mindustry.community.MindustryCloudSaveSync.CloudHead;
 import determination.xenon.mindustry.community.MindustryCloudSaveSync.SaveComparison;
 import determination.xenon.mindustry.community.MindustryCloudSaveSync.SaveIdentity;
+import determination.xenon.mindustry.save.MindustryLaunchSaveService;
+import determination.xenon.mindustry.save.SaveBackupService;
 import determination.xenon.mindustry.save.SaveFileReader;
 import determination.xenon.task.Schedulers;
 import determination.xenon.ui.Controllers;
@@ -82,9 +84,6 @@ import static determination.xenon.util.logging.Logger.LOG;
 /// downloads, and the prompt only offers explicit choices.
 @NotNullByDefault
 public final class MdtbbsCloudSaveDialog {
-    /// Timestamp format for backed-up local saves.
-    private static final DateTimeFormatter STAMP =
-            DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneId.systemDefault());
     /// Display format for snapshot timestamps.
     private static final DateTimeFormatter DATE =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault());
@@ -117,8 +116,19 @@ public final class MdtbbsCloudSaveDialog {
             Controllers.showToast(i18n("xenon.cloud.login"));
             return;
         }
-        new MdtbbsCloudSaveDialog(version, versionRoot,
-                version.resolveDataDir(versionRoot)).open();
+        Schedulers.io().execute(() -> {
+            try {
+                Path target = MindustryLaunchSaveService.ensureLaunchDataDir(versionRoot, version);
+                Platform.runLater(() -> {
+                    if (target.equals(MindustryLaunchSaveService.resolveLaunchDataDir(versionRoot, version))) {
+                        new MdtbbsCloudSaveDialog(version, versionRoot, target).open();
+                    }
+                });
+            } catch (IOException ex) {
+                Platform.runLater(() -> Controllers.dialog(messageOf(ex),
+                        i18n("message.error"), MessageDialogPane.MessageType.ERROR));
+            }
+        });
     }
 
     private MdtbbsCloudSaveDialog(MindustryVersion version, Path versionRoot, Path dataDir) {
@@ -448,11 +458,7 @@ public final class MdtbbsCloudSaveDialog {
         uploadFile(slot, file.toPath());
     }
 
-    /// Uploads one file into a slot after making room in the storage quota.
-    ///
-    /// The quota check runs first: when the account is full the oldest
-    /// unpinned snapshots are dropped (logged before each request) and the
-    /// upload proceeds only when enough room was actually reclaimed.
+    /// Uploads one file into a slot without implicitly deleting old snapshots.
     ///
     /// While the PUT runs, the dialog body and the tray menu show the same
     /// percentage; both are cleared when the upload settles.
@@ -727,11 +733,7 @@ public final class MdtbbsCloudSaveDialog {
                     client.download(slot.id(), snapshot.id(), temp, null);
                     SaveFileReader.readHeaderLenient(temp);
                     if (Files.exists(target)) {
-                        Path backups = savesDir.resolve("backups");
-                        Files.createDirectories(backups);
-                        String base = stripExtension(target.getFileName().toString());
-                        Files.copy(target, backups.resolve(base + "-" + STAMP.format(java.time.Instant.now())
-                                + ".msav"), StandardCopyOption.REPLACE_EXISTING);
+                        new SaveBackupService(savesDir).backupBeforeCloudReplace(target, target, false);
                     }
                     Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
                 } finally {
@@ -1002,11 +1004,13 @@ public final class MdtbbsCloudSaveDialog {
         Schedulers.io().execute(() -> {
             try {
                 // Preserve the cloud head locally before force-replacing it.
-                Path backups = savesDir.resolve("backups");
-                Files.createDirectories(backups);
-                Path backup = backups.resolve(stripExtension(comparison.fileName())
-                        + "-cloud-" + STAMP.format(java.time.Instant.now()) + ".msav");
-                client.download(slot.id(), ref.snapshotId(), backup, null);
+                Path temp = Files.createTempFile(savesDir, "xenon-cloud-", ".tmp");
+                try {
+                    client.download(slot.id(), ref.snapshotId(), temp, null);
+                    new SaveBackupService(savesDir).backupBeforeCloudReplace(temp, source, true);
+                } finally {
+                    Files.deleteIfExists(temp);
+                }
                 Platform.runLater(() -> uploadFile(slot, source,
                         optionsFor(source, ref.snapshotId(), "conflict",
                                 "force_replace_head", ref.snapshotId())));
@@ -1104,12 +1108,6 @@ public final class MdtbbsCloudSaveDialog {
         } catch (RuntimeException e) {
             return "";
         }
-    }
-
-    /// Strips the file extension from a name.
-    private static String stripExtension(String name) {
-        int dot = name.lastIndexOf('.');
-        return dot > 0 ? name.substring(0, dot) : name;
     }
 
     /// Returns a readable error message.

@@ -81,6 +81,6 @@ public final class MindustryPlayerLaunchHook {
                 "-D" + PROP_NAME + "=" + p.nickname
         );
 
-        Logger.LOG.info("Injected Mindustry player profile " + p.uuid + " (" + p.nickname + ")");
+        Logger.LOG.info("Applied the selected Mindustry player profile");
     }
 }

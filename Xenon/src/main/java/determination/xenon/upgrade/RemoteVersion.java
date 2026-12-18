@@ -21,15 +21,19 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
+import determination.xenon.mindustry.download.GitHubAsset;
 import determination.xenon.task.FileDownloadTask.IntegrityCheck;
 import determination.xenon.util.gson.JsonUtils;
-import determination.xenon.util.io.NetworkUtils;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.util.Locale;
-import java.util.Optional;
 
 /// One release offered by the update endpoint.
 ///
@@ -41,7 +45,42 @@ import java.util.Optional;
 public record RemoteVersion(UpdateChannel channel, String version,
                             @Nullable String jarUrl, @Nullable String executableUrl,
                             @Nullable String body, @Nullable IntegrityCheck integrityCheck,
-                            boolean preview, boolean force) {
+                            boolean preview, boolean force, @Nullable IntegrityCheck executableCheck) {
+
+    /// Compatibility constructor for releases with a jar checksum only.
+    public RemoteVersion(UpdateChannel channel, String version, @Nullable String jarUrl,
+                         @Nullable String executableUrl, @Nullable String body,
+                         @Nullable IntegrityCheck integrityCheck, boolean preview, boolean force) {
+        this(channel, version, jarUrl, executableUrl, body, integrityCheck, preview, force, null);
+    }
+
+    /// Never use a jar checksum for the Windows executable.
+    public @Nullable IntegrityCheck integrityFor(Type type) {
+        return type == Type.JAR ? integrityCheck : executableCheck;
+    }
+
+    /// Legacy endpoints can still announce versions for manual download.
+    public boolean canAutoInstall(Type type) {
+        IntegrityCheck expected = integrityFor(type);
+        return expected != null && "SHA-256".equalsIgnoreCase(expected.algorithm())
+                && expected.checksum().matches("[0-9a-fA-F]{64}") && isSecure(assetUrl(type));
+    }
+
+    static boolean isSecure(@Nullable String url) {
+        if (url == null) return false;
+        try {
+            URI uri = URI.create(url);
+            return "https".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null && uri.getUserInfo() == null;
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+
+    private static @Nullable IntegrityCheck digestOf(JsonObject asset) {
+        String digest = asset.has("digest") && asset.get("digest").isJsonPrimitive()
+                ? GitHubAsset.parseSha256Digest(asset.get("digest").getAsString()) : null;
+        return digest == null ? null : new IntegrityCheck("SHA-256", digest);
+    }
 
     /// Downloads and parses the update endpoint response.
     ///
@@ -51,12 +90,33 @@ public record RemoteVersion(UpdateChannel channel, String version,
     /// @return the parsed release
     /// @throws IOException when the endpoint is unreachable or its payload is invalid
     public static RemoteVersion fetch(UpdateChannel channel, boolean preview, String url) throws IOException {
+        if (!isSecure(url)) throw new IOException("Update metadata requires HTTPS");
         try {
-            JsonObject response = JsonUtils.fromNonNullJson(NetworkUtils.doGet(url), JsonObject.class);
-            return parse(channel, preview, response);
-        } catch (JsonParseException e) {
+            HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                    .timeout(Duration.ofSeconds(20)).header("Accept", "application/json").GET().build();
+            HttpResponse<String> response = HttpClient.newBuilder()
+                    .connectTimeout(Duration.ofSeconds(10))
+                    .followRedirects(HttpClient.Redirect.NORMAL).build()
+                    .send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() != 200) throw new IOException("Update metadata HTTP " + response.statusCode());
+            return parse(channel, preview, JsonUtils.fromNonNullJson(response.body(), JsonObject.class));
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Update check interrupted", interrupted);
+        } catch (JsonParseException | IllegalArgumentException | IllegalStateException e) {
             throw new IOException("Malformed response", e);
         }
+    }
+
+    private static @Nullable String text(JsonObject object, String key) {
+        JsonElement value = object.get(key);
+        return value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()
+                ? value.getAsString() : null;
+    }
+
+    private static boolean flag(JsonObject object, String key) {
+        JsonElement value = object.get(key);
+        return value != null && value.isJsonPrimitive() && value.getAsBoolean();
     }
 
     /// Parses one update endpoint payload.
@@ -72,51 +132,45 @@ public record RemoteVersion(UpdateChannel channel, String version,
     /// @throws IOException when the payload does not describe a usable release
     static RemoteVersion parse(UpdateChannel channel, boolean preview, JsonObject response) throws IOException {
         // Xenon native schema (custom server): {"version":"...","jar":"...","jarsha1":"...","force":bool}
-        JsonElement versionEl = response.get("version");
-        JsonElement jarEl = response.get("jar");
-        if (versionEl != null && jarEl != null) {
-            String version = versionEl.getAsString();
-            String jarUrl = jarEl.getAsString();
-            String jarHash = Optional.ofNullable(response.get("jarsha1")).map(JsonElement::getAsString).orElse(null);
-            boolean force = Optional.ofNullable(response.get("force")).map(JsonElement::getAsBoolean).orElse(false);
-            if (jarHash == null) {
-                throw new IOException("Missing jarsha1 in custom update response");
-            }
-            return new RemoteVersion(channel, version, jarUrl, null, null,
-                    new IntegrityCheck("SHA-1", jarHash), preview, force);
+        String customVersion = text(response, "version");
+        String customJar = text(response, "jar");
+        if (customVersion != null && !customVersion.isBlank() && customJar != null && !customJar.isBlank()) {
+            boolean sha256 = response.has("jarsha256");
+            String hash = text(response, sha256 ? "jarsha256" : "jarsha1");
+            IntegrityCheck check = hash == null ? null : new IntegrityCheck(sha256 ? "SHA-256" : "SHA-1", hash);
+            return new RemoteVersion(channel, customVersion, customJar, null, null,
+                    check, preview, flag(response, "force"));
         }
 
-        // GitHub Release JSON: tag_name + assets[*].browser_download_url
-        JsonElement tagEl = response.get("tag_name");
-        JsonElement assetsEl = response.get("assets");
-        if (tagEl != null && assetsEl instanceof JsonArray assets) {
-            String tag = tagEl.getAsString();
+        String tag = text(response, "tag_name");
+        if (tag != null && response.get("assets") instanceof JsonArray assets) {
             String version = tag.startsWith("v") ? tag.substring(1) : tag;
-            boolean isPrerelease = Optional.ofNullable(response.get("prerelease"))
-                    .map(JsonElement::getAsBoolean).orElse(false);
-            String body = Optional.ofNullable(response.get("body")).map(JsonElement::getAsString).orElse(null);
+            if (version.isBlank()) throw new IOException("Missing release version");
+            boolean isPrerelease = flag(response, "prerelease");
+            String body = text(response, "body");
 
             String jarUrl = null;
             String executableUrl = null;
+            IntegrityCheck jarDigest = null;
+            IntegrityCheck exeDigest = null;
             for (JsonElement el : assets) {
-                JsonObject asset = el.getAsJsonObject();
-                String name = Optional.ofNullable(asset.get("name")).map(JsonElement::getAsString).orElse("");
-                String downloadUrl = Optional.ofNullable(asset.get("browser_download_url"))
-                        .map(JsonElement::getAsString).orElse(null);
-                if (downloadUrl == null) {
-                    continue;
-                }
+                if (!(el instanceof JsonObject asset)) continue;
+                String name = text(asset, "name");
+                String downloadUrl = text(asset, "browser_download_url");
+                if (name == null || downloadUrl == null || downloadUrl.isBlank()) continue;
                 String lowerName = name.toLowerCase(Locale.ROOT);
                 if (jarUrl == null && lowerName.endsWith(".jar")) {
                     jarUrl = downloadUrl;
+                    jarDigest = digestOf(asset);
                 } else if (executableUrl == null && lowerName.endsWith(".exe")) {
                     executableUrl = downloadUrl;
+                    exeDigest = digestOf(asset);
                 }
             }
 
             if (jarUrl != null || executableUrl != null) {
-                // No SHA-1 from GitHub directly; integrity check is skipped (null).
-                return new RemoteVersion(channel, version, jarUrl, executableUrl, body, null, isPrerelease, false);
+                return new RemoteVersion(channel, version, jarUrl, executableUrl, body,
+                        jarDigest, isPrerelease, false, exeDigest);
             }
             throw new IOException("No .jar or .exe asset in GitHub release " + tag);
         }

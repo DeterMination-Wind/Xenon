@@ -86,6 +86,42 @@ public final class MindustryCloudArchiveTest {
         assertEquals(List.of("test-mod"), restored.missingMods());
     }
 
+    /// Missing entries and wrong versions/digests need a warning even after an id-based install.
+    @Test
+    public void verifiesRestoredModContents(@TempDir Path dir) throws Exception {
+        Path data = dataDir(dir.resolve("data"));
+        var manifest = MindustryCloudArchivePacker.pack(data, dir.resolve("instance.zip"),
+                new MindustryCloudArchivePacker.Options("v157", 157, Set.of("test-mod")), null, null)
+                .manifest();
+        assertTrue(MindustryCloudArchiveInstaller.unmatchedMods(data, manifest).isEmpty());
+        var differentVersion = new MindustryCloudArchiveManifest.ModEntry("test-mod",
+                "Test Mod", "0.9", "", false, "", true);
+        var versionOnly = new MindustryCloudArchiveManifest(manifest.schema(), manifest.gameVersion(),
+                manifest.build(), manifest.createdAt(), List.of(differentVersion), List.of());
+        assertEquals(List.of("test-mod"), MindustryCloudArchiveInstaller.unmatchedMods(data, versionOnly));
+
+        // Same Mod id and descriptor, different bytes.
+        try (var zip = java.nio.file.FileSystems.newFileSystem(data.resolve("mods/test-mod.zip"))) {
+            Files.writeString(zip.getPath("extra.txt"), "different content");
+        }
+        assertEquals(List.of("test-mod"), MindustryCloudArchiveInstaller.unmatchedMods(data, manifest));
+    }
+
+    /// Absent disabled Mods must not trigger an automatic installation, but
+    /// an unexpected enabled copy on the target does require user attention.
+    @Test
+    public void verifiesEnabledStateWithoutInstallingDisabledMods(@TempDir Path dir) throws Exception {
+        var disabled = new MindustryCloudArchiveManifest.ModEntry("test-mod", "Test Mod",
+                "", "", false, "", false);
+        var manifest = new MindustryCloudArchiveManifest(MindustryCloudArchiveManifest.SCHEMA,
+                "v157", 157, Instant.EPOCH, List.of(disabled), List.of());
+        Path clean = Files.createDirectories(dir.resolve("clean"));
+        assertTrue(MindustryCloudArchiveInstaller.missingMods(clean, manifest).isEmpty());
+        assertTrue(MindustryCloudArchiveInstaller.unmatchedMods(clean, manifest).isEmpty());
+        Path enabled = dataDir(dir.resolve("enabled"));
+        assertEquals(List.of("test-mod"), MindustryCloudArchiveInstaller.unmatchedMods(enabled, manifest));
+    }
+
     /// Existing data is backed up before the restore replaces it.
     @Test
     public void backsUpExistingData(@TempDir Path dir) throws Exception {
@@ -96,9 +132,14 @@ public final class MindustryCloudArchiveTest {
 
         Path target = dataDir(dir.resolve("target"));
         Files.writeString(target.resolve("saves/world.msav"), "old-wave");
+        Path history = Files.createDirectories(target.resolve("saves/backups"));
+        Files.writeString(history.resolve("prior.msav"), "earlier");
+        Files.writeString(history.resolve("backup-notes.json"), "note");
         MindustryCloudArchiveInstaller.install(archive, target, dir.resolve("backups"));
 
         assertEquals("wave-7", Files.readString(target.resolve("saves/world.msav")));
+        assertEquals("earlier", Files.readString(history.resolve("prior.msav")));
+        assertEquals("note", Files.readString(history.resolve("backup-notes.json")));
         Path backups = dir.resolve("backups");
         try (var stream = Files.walk(backups)) {
             assertTrue(stream.anyMatch(path -> path.toString().endsWith("world.msav")));

@@ -30,7 +30,7 @@ import static determination.xenon.util.logging.Logger.LOG;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -129,9 +129,7 @@ public final class MindustryLaunchService {
         }
 
         Path versionRoot = repo.getVersionRoot(id);
-        Files.createDirectories(versionRoot);
         Path targetJar = versionRoot.resolve(id + ".jar");
-        Files.copy(jar, targetJar, StandardCopyOption.REPLACE_EXISTING);
 
         MindustryVersion v = template != null ? template : new MindustryVersion();
         v.setId(id);
@@ -148,13 +146,33 @@ public final class MindustryLaunchService {
             v.setBuildType(buildType);
         }
         if (v.getJarPath() == null || v.getJarPath().isBlank()) v.setJarPath(id + ".jar");
-        if (v.getJavaReq() <= 0) v.setJavaReq(v.getBuild() > 0 && v.getBuild() < 140 ? 8 : 17);
+        if (template == null || v.getJavaReq() <= 0) v.setJavaReq(v.getBuild() > 0 && v.getBuild() < 140 ? 8 : 17);
 
-        ImportFingerprint fingerprint = ImportFingerprint.forJar(jar);
-        v.setImportSourceSha256(fingerprint.sourceSha256());
-        v.setImportCoreFingerprint(fingerprint.coreFingerprint());
-
-        repo.save(v);
+        // A non-Mindustry or damaged manifest is invisible to repo.has().
+        // Reserve the directory atomically and only clean files we created.
+        Files.createDirectories(versionRoot.getParent());
+        Files.createDirectory(versionRoot);
+        boolean createdJar = false;
+        try {
+            try (var out = Files.newOutputStream(targetJar, StandardOpenOption.CREATE_NEW)) {
+                createdJar = true;
+                Files.copy(jar, out);
+            }
+            ImportFingerprint fingerprint = ImportFingerprint.forJar(targetJar);
+            v.setImportSourceSha256(fingerprint.sourceSha256());
+            v.setImportCoreFingerprint(fingerprint.coreFingerprint());
+            repo.save(v);
+        } catch (IOException | RuntimeException failure) {
+            try {
+                if (createdJar) {
+                    Files.deleteIfExists(targetJar);
+                }
+                Files.deleteIfExists(versionRoot);
+            } catch (IOException cleanup) {
+                failure.addSuppressed(cleanup);
+            }
+            throw failure;
+        }
         LOG.info("Imported " + metadata.describe() + " as " + id);
         return v;
     }

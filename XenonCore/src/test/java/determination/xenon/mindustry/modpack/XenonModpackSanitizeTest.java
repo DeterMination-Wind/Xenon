@@ -20,6 +20,7 @@ package determination.xenon.mindustry.modpack;
 import determination.xenon.mindustry.DataDirectoryPolicy;
 import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.mindustry.XenonGameRepository;
+import determination.xenon.mindustry.save.MindustryLaunchSaveService;
 import determination.xenon.mindustry.uuid.MindustrySettingsBin;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.junit.jupiter.api.Test;
@@ -32,19 +33,100 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /// Tests that `.xenon` exports strip the exporter's identity and private server
 /// lists by default.
 @NotNullByDefault
 public final class XenonModpackSanitizeTest {
+
+    @Test
+    public void cancelledOverwriteRetainsOldArchive(@TempDir Path dir) throws IOException {
+        Fixture f = fixture(dir);
+        Path target = Files.writeString(dir.resolve("keep.xenon"), "previous release");
+        var cancelled = new XenonModpackPacker.ExportMonitor() {
+            @Override
+            public boolean isCancelled() {
+                return true;
+            }
+        };
+        assertThrows(CancellationException.class,
+                () -> XenonModpackPacker.pack(f.repo(), f.version(), target, cancelled));
+        assertEquals("previous release", Files.readString(target));
+    }
+
+    @Test
+    public void publicArchiveOmitsServerKeysAndNestedPrivatePacks(@TempDir Path dir) throws IOException {
+        Fixture f = fixture(dir);
+        Path maps = Files.createDirectories(f.dataDir().resolve("maps"));
+        Files.writeString(maps.resolve("private.XENON"), "private");
+        Path target = maps.resolve("shared.xenon");
+        XenonModpackPacker.pack(f.repo(), f.version(), target);
+        XenonModpackPacker.pack(f.repo(), f.version(), target);
+        try (ZipFile zip = new ZipFile(target.toFile())) {
+            String json = new String(zip.getInputStream(zip.getEntry(XenonModpackPacker.MANIFEST)).readAllBytes(),
+                    StandardCharsets.UTF_8);
+            assertFalse(json.contains("1.2.3.4"));
+            assertTrue(json.contains("usid-*"));
+            assertNull(zip.getEntry("maps/private.XENON"));
+            assertNull(zip.getEntry("maps/shared.xenon"));
+        }
+    }
+
+    @Test
+    public void refusesToOverwriteGameData(@TempDir Path dir) throws IOException {
+        Fixture f = fixture(dir);
+        Path save = Files.createDirectories(f.dataDir().resolve("saves")).resolve("world.msav");
+        Files.writeString(save, "my progress");
+        assertThrows(IOException.class, () -> XenonModpackPacker.pack(f.repo(), f.version(), save));
+        assertEquals("my progress", Files.readString(save));
+    }
+
+    @Test
+    public void existingDirectorySurvivesInstallAndFreshPackRoundTrips(@TempDir Path dir) throws IOException {
+        Fixture f = fixture(dir);
+        Path pack = dir.resolve("demo.xenon");
+        XenonModpackPacker.pack(f.repo(), f.version(), pack);
+        Path old = Files.createDirectories(f.repo().getVersionRoot("existing")).resolve("existing.jar");
+        Files.writeString(old, "keep");
+        assertThrows(IOException.class, () -> XenonModpackInstaller.install(f.repo(), pack, "existing"));
+        assertEquals("keep", Files.readString(old));
+        assertFalse(f.repo().has("existing"));
+        assertEquals("fresh", XenonModpackInstaller.install(f.repo(), pack, "fresh").getId());
+        assertTrue(f.repo().has("fresh"));
+    }
+
+    @Test
+    public void failedVerificationLeavesNoPartialInstall(@TempDir Path dir) throws IOException {
+        Fixture f = fixture(dir);
+        Path pack = dir.resolve("bad.xenon");
+        try (var zip = new ZipOutputStream(Files.newOutputStream(pack))) {
+            zip.putNextEntry(new ZipEntry(XenonModpackPacker.GAME_JAR));
+            zip.write(new byte[]{1, 2, 3});
+            zip.closeEntry();
+            zip.putNextEntry(new ZipEntry(XenonModpackPacker.MANIFEST));
+            zip.write("""
+                    {"files":[{"path":"game.jar","size":3,"sha1":"wrong","source":"bundled"}]}
+                    """.getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
+        assertThrows(IOException.class, () -> XenonModpackInstaller.install(f.repo(), pack, "incomplete"));
+        assertFalse(f.repo().has("incomplete"));
+        assertFalse(Files.exists(f.repo().getVersionRoot("incomplete")));
+        try (var list = Files.list(f.repo().getVersionsRoot())) {
+            assertEquals(1L, list.count());
+        }
+    }
 
     /// The default export drops uuid / usid / ip / servers / nickname but keeps
     /// gameplay settings.
@@ -167,6 +249,54 @@ public final class XenonModpackSanitizeTest {
             try (InputStream in = zip.getInputStream(rootEntry)) {
                 assertEquals(privatePayload, new String(in.readAllBytes(), StandardCharsets.UTF_8));
             }
+        }
+    }
+
+    /// Sharing never discloses backup filenames, notes or history; private transfers keep them.
+    @Test
+    public void sharesActiveSavesWithoutHistory(@TempDir Path tempDir) throws IOException {
+        Fixture fixture = fixture(tempDir);
+        Path saves = fixture.dataDir().resolve("saves");
+        Path history = Files.createDirectories(saves.resolve("backups"));
+        Files.writeString(saves.resolve("live.msav"), "live");
+        Files.writeString(history.resolve("private.msav"), "backup");
+        Files.writeString(history.resolve("backup-notes.json"), "private note");
+        Path shared = tempDir.resolve("shared.xenon");
+        Path privateCopy = tempDir.resolve("migration.xenon");
+        XenonModpackPacker.pack(fixture.repo(), fixture.version(), shared);
+        XenonModpackPacker.pack(fixture.repo(), fixture.version(), privateCopy,
+                XenonModpackPacker.ExportMonitor.NONE, false);
+        try (ZipFile zip = new ZipFile(shared.toFile()); ZipFile raw = new ZipFile(privateCopy.toFile())) {
+            assertNotNull(zip.getEntry("saves/live.msav"));
+            assertNull(zip.getEntry("saves/backups/private.msav"));
+            assertNull(zip.getEntry("saves/backups/backup-notes.json"));
+            assertNotNull(raw.getEntry("saves/backups/private.msav"));
+            assertNotNull(raw.getEntry("saves/backups/backup-notes.json"));
+        }
+    }
+
+    /// Export prepares an unplayed selection and later exports the runtime's latest progress.
+    @Test
+    public void exportsSelectedArchiveInsteadOfBase(@TempDir Path tempDir) throws IOException {
+        Fixture fixture = fixture(tempDir);
+        Path root = fixture.repo().getVersionRoot(fixture.version());
+        Path zip = Files.createDirectories(MindustryLaunchSaveService.archivesDir(root)).resolve("world.zip");
+        try (ZipOutputStream output = new ZipOutputStream(Files.newOutputStream(zip))) {
+            output.putNextEntry(new ZipEntry("saves/world.msav"));
+            output.write("seed".getBytes(StandardCharsets.UTF_8));
+            output.closeEntry();
+        }
+        fixture.version().setLaunchSaveFile("world.zip");
+        Path output = tempDir.resolve("export.xenon");
+        XenonModpackPacker.pack(fixture.repo(), fixture.version(), output);
+        Path runtime = MindustryLaunchSaveService.resolveLaunchDataDir(root, fixture.version());
+        assertEquals("seed", Files.readString(runtime.resolve("saves/world.msav")));
+        Files.writeString(runtime.resolve("saves/world.msav"), "latest");
+        XenonModpackPacker.pack(fixture.repo(), fixture.version(), output);
+        try (ZipFile pack = new ZipFile(output.toFile());
+             InputStream in = pack.getInputStream(pack.getEntry("saves/world.msav"))) {
+            assertEquals("latest", new String(in.readAllBytes(), StandardCharsets.UTF_8));
+            assertNull(pack.getEntry("settings.bin"));
         }
     }
 

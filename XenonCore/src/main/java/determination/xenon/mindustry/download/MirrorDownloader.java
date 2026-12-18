@@ -247,7 +247,16 @@ public final class MirrorDownloader {
             return;
         }
 
-        if (!preferOfficial) {
+        if (preferOfficial && allowDirect) {
+            try {
+                downloadDirect(githubUrl, target, expectedSize, expectedSha256, progress);
+                return;
+            } catch (IOException failedOrigin) {
+                if (Thread.currentThread().isInterrupted()) throw failedOrigin;
+                Logger.LOG.info("Official download failed; trying allowed mirrors");
+            }
+        }
+        if (!preferOfficial && mirrors.equals(MIRRORS)) {
             // 像素工厂文件站 is the first mirror. Use it when the manifest lists this asset.
             // A "prefer official" tier skips this shortcut so the official
             // origin is genuinely attempted before any domestic route.
@@ -302,7 +311,8 @@ public final class MirrorDownloader {
                     for (int i = 0; i < survivors.size(); i++) {
                         if (survivors.get(i).label.equals("mirror:" + preferred)) {
                             Probe p = survivors.remove(i);
-                            survivors.add(0, p);
+                            survivors.add(preferOfficial && !survivors.isEmpty()
+                                && "direct".equals(survivors.get(0).label) ? 1 : 0, p);
                             Logger.LOG.info("MirrorDownloader: cached preferred mirror "
                                     + preferred + " (latency=" + p.latencyMs + "ms) reused");
                             break;
@@ -416,7 +426,7 @@ public final class MirrorDownloader {
             // Ordered by route preference, then latency: "prefer official"
             // puts the origin in front, "prefer domestic" puts the file
             // station and the mirror pool in front.
-            if (!preferOfficial) {
+            if (!preferOfficial && mirrors.equals(MIRRORS)) {
                 // 像素工厂文件站 first: it is the fastest source in mainland China.
                 @Nullable String fileStation = MdtbbsFileMirror.lookup(githubUrl);
                 if (fileStation != null) {
@@ -424,37 +434,17 @@ public final class MirrorDownloader {
                 }
             }
             List<Probe> survivors = probeAll(githubUrl);
+            String preferred = readPreferredMirror();
             survivors.sort(Comparator
-                    .comparingInt((Probe p) -> routeRank(p, preferOfficial))
+                    .comparingInt((Probe p) -> preferred != null && p.label.equals("mirror:" + preferred) ? 0 : 1)
                     .thenComparingLong(p -> p.latencyMs));
-            @Nullable String preferred = readPreferredMirror();
-            if (preferred != null) {
-                for (int i = 0; i < survivors.size(); i++) {
-                    if (survivors.get(i).label.equals("mirror:" + preferred)) {
-                        Probe p = survivors.remove(i);
-                        // Keep the preferred mirror inside its own route band:
-                        // promoting it past a higher-ranked origin would undo
-                        // the tier's ordering.
-                        int insertAt = 0;
-                        while (insertAt < survivors.size()
-                                && routeRank(survivors.get(insertAt), preferOfficial)
-                                        <= routeRank(p, preferOfficial)) {
-                            insertAt++;
-                        }
-                        survivors.add(insertAt, p);
-                        Logger.LOG.info("MirrorDownloader: cached preferred mirror "
-                                + preferred + " promoted for resumable download");
-                        break;
-                    }
-                }
-            }
             for (Probe p : survivors) {
                 String base = p.label.startsWith("mirror:")
                         ? p.label.substring("mirror:".length()) : null;
                 candidates.add(new Candidate(p.label, p.url, base));
             }
             if (allowDirect) {
-                candidates.add(new Candidate("direct", githubUrl, null));
+                candidates.add(directIndex(source, candidates.size()), new Candidate("direct", githubUrl, null));
             }
         } else {
             candidates.add(new Candidate("direct", githubUrl, null));
@@ -489,6 +479,11 @@ public final class MirrorDownloader {
     // ------------------------------------------------------------------
     // Probing
     // ------------------------------------------------------------------
+
+    /// Positions the allowed origin relative to the already ranked mirror list.
+    static int directIndex(MindustryDownloadSource tier, int mirrorCount) {
+        return tier.artifactRoutes().preferred() == MindustryDownloadSource.Route.OFFICIAL ? 0 : mirrorCount;
+    }
 
     /// Ranks a probe by how well it matches the preferred route family.
     ///

@@ -84,12 +84,6 @@ public final class UpdateChecker {
     }
 
     private static RemoteVersion checkUpdate(UpdateChannel channel, boolean preview) throws IOException {
-        // Self-integrity check removed for non-official builds.
-        // The public-key signature verification required a properly signed
-        // JAR distributed from official CI, which is not the case for local
-        // or third-party builds. UpdateHandler still verifies the downloaded
-        // update JAR before applying it.
-
         var query = new LinkedHashMap<String, String>();
         query.put("version", Metadata.VERSION);
         query.put("channel", preview ? channel.channelName + "-preview" : channel.channelName);

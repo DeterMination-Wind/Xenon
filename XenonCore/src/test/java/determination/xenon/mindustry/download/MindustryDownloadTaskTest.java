@@ -17,10 +17,7 @@
  */
 package determination.xenon.mindustry.download;
 
-import determination.xenon.JavaFXLauncher;
 import org.jetbrains.annotations.NotNullByDefault;
-import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -28,33 +25,30 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/// Tests Mindustry-specific download source selection and local reuse.
+/// Tests the verified local-copy stage used before starting a download task.
 @NotNullByDefault
 public final class MindustryDownloadTaskTest {
-    /// Starts the JavaFX toolkit because `Task` progress updates use `Platform.runLater`.
-    @BeforeAll
-    public static void startJavaFx() {
-        JavaFXLauncher.start();
-    }
-
-    /// Ensures a matching local jar is copied before the network downloader runs.
     @Test
-    @Disabled("MindustryDownloadTask no longer accepts local reusable-jar candidates.")
     public void copiesReusableJarBeforeNetwork(@TempDir Path tempDir) throws Exception {
         byte[] content = "local".getBytes(java.nio.charset.StandardCharsets.UTF_8);
         Path source = tempDir.resolve("source.jar");
         Path target = tempDir.resolve("target.jar");
         Files.write(source, content);
 
-        MindustryDownloadTask task = new MindustryDownloadTask(
-                "https://example.invalid/should-not-be-requested.jar",
-                target,
-                content.length,
-                tempDir);
-
-        task.run();
-
+        String hash = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(content));
+        MindustryRemoteVersion.Artifact artifact = new MindustryRemoteVersion.Artifact(
+                "universal", "https://example.invalid/game.jar", content.length, "game.jar", false, null, hash);
+        assertTrue(MindustryDownloadPolicy.tryReuseJar(source, target, artifact));
+        Files.writeString(source, "other");
+        assertFalse(MindustryDownloadPolicy.tryReuseJar(source, target, artifact));
+        assertFalse(MindustryDownloadPolicy.tryReuseJar(source, target, new MindustryRemoteVersion.Artifact(
+                "universal", artifact.getDownloadUrl(), content.length, "game.jar", false)));
+        assertFalse(MindustryDownloadPolicy.tryReuseJar(source, target, new MindustryRemoteVersion.Artifact(
+                "universal", artifact.getDownloadUrl(), content.length, "game.zip", true, null, hash)));
         assertArrayEquals(content, Files.readAllBytes(target));
     }
 }

@@ -18,22 +18,28 @@
 package determination.xenon.mindustry.modpack;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonParseException;
 import determination.xenon.mindustry.ImportFingerprint;
 import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.mindustry.XenonGameRepository;
+import determination.xenon.util.DigestUtils;
+import determination.xenon.util.io.FileUtils;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
+import java.security.DigestInputStream;
+import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
-
-import static determination.xenon.util.logging.Logger.LOG;
 
 /// Replay a [XenonModpackPacker]-produced zip onto a fresh Mindustry version
 /// directory. Manifest-listed files are extracted verbatim; the launcher hands
@@ -60,45 +66,92 @@ public final class XenonModpackInstaller {
         ImportFingerprint fingerprint = ImportFingerprint.forModpack(zipFile);
 
         Path versionRoot = repo.getVersionRoot(targetId);
-        Files.createDirectories(versionRoot);
+        Files.createDirectories(versionRoot.getParent());
+        if (Files.exists(versionRoot, LinkOption.NOFOLLOW_LINKS) || repo.has(targetId)) {
+            throw new IOException("Instance directory already exists: " + targetId);
+        }
+        Path stage = Files.createTempDirectory(versionRoot.getParent(), ".import-");
+        boolean published = false;
+        try {
+            MindustryVersion version = extract(zipFile, targetId, stage, fingerprint);
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+            // A competing import may have claimed this id during extraction.
+            Files.move(stage, versionRoot);
+            published = true;
+            repo.save(version);
+            return version;
+        } catch (IOException | RuntimeException failure) {
+            try {
+                FileUtils.deleteDirectory(published ? versionRoot : stage);
+            } catch (IOException cleanup) {
+                failure.addSuppressed(cleanup);
+            }
+            throw failure;
+        }
+    }
+
+    /// Validate the archive in a private directory before registering the instance.
+    private static MindustryVersion extract(Path zipFile, String targetId, Path versionRoot,
+                                            ImportFingerprint fingerprint) throws IOException {
         Path dataDir = versionRoot.resolve(".data");
         Files.createDirectories(dataDir);
 
         @Nullable XenonModpackPacker.XenonModpackManifest manifest = null;
-        boolean hasGameJar = false;
         Path targetJar = versionRoot.resolve(targetId + ".jar");
+        var actual = new HashMap<String, XenonModpackPacker.XenonModpackManifest.Entry>();
 
-        try (InputStream is = Files.newInputStream(zipFile);
+        try (ZipFile archive = new ZipFile(zipFile.toFile());
+             InputStream is = Files.newInputStream(zipFile);
              ZipInputStream zip = new ZipInputStream(is)) {
+            if (archive.getEntry(XenonModpackPacker.MANIFEST) == null) {
+                throw new IOException("Missing archive manifest");
+            }
             ZipEntry e;
+            boolean sawManifest = false;
             while ((e = zip.getNextEntry()) != null) {
+                if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
                 String name = e.getName();
                 if (e.isDirectory()) continue;
                 if (name.equals(XenonModpackPacker.MANIFEST)) {
+                    if (sawManifest) throw new IOException("Duplicate archive manifest");
+                    sawManifest = true;
                     String json = new String(zip.readAllBytes(), StandardCharsets.UTF_8);
                     manifest = GSON.fromJson(json, XenonModpackPacker.XenonModpackManifest.class);
                     continue;
                 }
-                if (name.equals(XenonModpackPacker.GAME_JAR)) {
-                    Files.copy(zip, targetJar, StandardCopyOption.REPLACE_EXISTING);
-                    hasGameJar = true;
-                    continue;
-                }
                 Path dst = dataDir.resolve(name).normalize();
-                if (!dst.startsWith(dataDir)) {
-                    LOG.warning("Skipping zip-slip entry: " + name);
-                    continue;
+                if (!dst.startsWith(dataDir) || dst.equals(dataDir)) {
+                    throw new IOException("Invalid modpack entry: " + name);
                 }
+                if (name.equals(XenonModpackPacker.GAME_JAR)) dst = targetJar;
                 Files.createDirectories(dst.getParent());
-                Files.copy(zip, dst, StandardCopyOption.REPLACE_EXISTING);
+                var digest = DigestUtils.getDigest("SHA-1");
+                long size = Files.copy(new DigestInputStream(zip, digest), dst);
+                actual.put(name, new XenonModpackPacker.XenonModpackManifest.Entry(
+                        name, size, HexFormat.of().formatHex(digest.digest()), "bundled"));
             }
+        } catch (JsonParseException | IllegalArgumentException malformed) {
+            throw new IOException("Invalid modpack archive", malformed);
         }
 
         if (manifest == null) {
             throw new IOException("Modpack missing " + XenonModpackPacker.MANIFEST);
         }
-        if (!hasGameJar || !Files.isRegularFile(targetJar)) {
+        if (!Files.isRegularFile(targetJar) || Files.size(targetJar) == 0) {
             throw new IOException("Modpack missing bundled Mindustry client jar");
+        }
+
+        // Older packs supplied no file list. When present, validate every bundled entry.
+        if (manifest.files != null && !manifest.files.isEmpty()) {
+            for (var expected : manifest.files) {
+                if (expected == null || expected.path == null) throw new IOException("Invalid manifest entry");
+                if (!"bundled".equals(expected.source)) continue;
+                var entry = actual.remove(expected.path);
+                if (entry == null || entry.size != expected.size || entry.sha1 == null
+                        || !entry.sha1.equalsIgnoreCase(expected.sha1)) {
+                    throw new IOException("Modpack content mismatch: " + expected.path);
+                }
+            }
         }
 
         MindustryVersion v = new MindustryVersion();
@@ -111,7 +164,6 @@ public final class XenonModpackInstaller {
         v.setJavaReq(manifest.minBuild > 0 && manifest.minBuild < 140 ? 8 : 17);
         v.setImportSourceSha256(fingerprint.sourceSha256());
         v.setImportCoreFingerprint(fingerprint.coreFingerprint());
-        repo.save(v);
         return v;
     }
 }

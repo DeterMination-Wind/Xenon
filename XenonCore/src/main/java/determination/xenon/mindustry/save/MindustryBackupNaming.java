@@ -52,7 +52,7 @@ public final class MindustryBackupNaming {
     /// Matches the trailing backup stamp, with its optional cloud marker and
     /// same-second collision counter.
     private static final Pattern STAMP_SUFFIX = Pattern.compile(
-            "-((?:cloud-)?)(\\d{8}-\\d{6})(?:-(\\d+))?$");
+            "-((?:cloud-)?)(\\d{8}-\\d{6})(?:-(\\d+))?(-local)?$");
 
     /// Parses the stamp itself, in the system time zone used when it was written.
     private static final DateTimeFormatter STAMP_FORMAT =
@@ -81,6 +81,13 @@ public final class MindustryBackupNaming {
         }
         Matcher matcher = STAMP_SUFFIX.matcher(stem);
         if (matcher.find()) {
+            // Local slots ending in "-cloud" otherwise look like the remote
+            // head of another slot. Older automatic copies still have a marker.
+            if (matcher.group(4) != null || (!matcher.group(1).isEmpty() && backupFile != null
+                    && Files.isRegularFile(SaveBackupService.automaticMarker(backupFile)))) {
+                String local = stem.substring(0, matcher.start(2) - 1);
+                return local.isBlank() ? null : local;
+            }
             stem = stem.substring(0, matcher.start());
         }
         stem = stem.trim();

@@ -19,7 +19,7 @@ package determination.xenon.mindustry.save;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
-import com.google.gson.JsonSyntaxException;
+import com.google.gson.JsonParseException;
 import com.google.gson.reflect.TypeToken;
 import determination.xenon.util.logging.Logger;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -75,15 +75,28 @@ public final class SaveBackupNotes {
     /// @return a mutable copy of the stored notes; empty when the document is
     ///     missing or unreadable
     public Map<String, String> load() {
-        if (!Files.isRegularFile(file)) {
+        try {
+            return loadForMutation();
+        } catch (IOException e) {
+            Logger.LOG.warning("Cannot read " + file + ": " + e.getMessage());
+            return new LinkedHashMap<>();
+        }
+    }
+
+    /// Parsing failures are fatal to note writes and retention. An unreadable
+    /// document must never be interpreted as permission to delete a backup.
+    Map<String, String> loadForMutation() throws IOException {
+        if (Files.notExists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
             return new LinkedHashMap<>();
         }
         try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
             @Nullable LinkedHashMap<String, String> parsed = GSON.fromJson(reader, MAP_TYPE);
-            return parsed == null ? new LinkedHashMap<>() : new LinkedHashMap<>(parsed);
-        } catch (IOException | JsonSyntaxException e) {
-            Logger.LOG.warning("Cannot read " + file + ": " + e.getMessage());
-            return new LinkedHashMap<>();
+            if (parsed == null) {
+                throw new IOException("Invalid backup notes in " + file);
+            }
+            return new LinkedHashMap<>(parsed);
+        } catch (JsonParseException e) {
+            throw new IOException("Cannot parse backup notes in " + file, e);
         }
     }
 
@@ -106,17 +119,19 @@ public final class SaveBackupNotes {
     /// @throws IOException when the document cannot be written
     public void put(String backupFileName, @Nullable String note) throws IOException {
         Objects.requireNonNull(backupFileName, "backupFileName");
-        Map<String, String> notes = load();
-        @Nullable String trimmed = note == null ? null : note.trim();
-        if (trimmed == null || trimmed.isEmpty()) {
-            notes.remove(backupFileName);
-        } else {
-            notes.put(backupFileName,
-                    trimmed.length() > MAX_NOTE_LENGTH
-                            ? trimmed.substring(0, MAX_NOTE_LENGTH)
-                            : trimmed);
+        synchronized (SaveBackupService.lockFor(file.getParent())) {
+            Map<String, String> notes = loadForMutation();
+            @Nullable String trimmed = note == null ? null : note.trim();
+            if (trimmed == null || trimmed.isEmpty()) {
+                notes.remove(backupFileName);
+            } else {
+                notes.put(backupFileName,
+                        trimmed.length() > MAX_NOTE_LENGTH
+                                ? trimmed.substring(0, MAX_NOTE_LENGTH)
+                                : trimmed);
+            }
+            save(notes);
         }
-        save(notes);
     }
 
     /// Drops the note of one backup file, ignoring a missing entry.
@@ -127,9 +142,17 @@ public final class SaveBackupNotes {
         if (backupFileName == null || backupFileName.isBlank()) {
             return;
         }
-        Map<String, String> notes = load();
-        if (notes.remove(backupFileName) != null) {
-            save(notes);
+        Path dir = file.getParent();
+        synchronized (SaveBackupService.lockFor(dir)) {
+            Path backup = dir.resolve(backupFileName).normalize();
+            if (dir.equals(backup.getParent()) && Files.notExists(backup)
+                    && backupFileName.endsWith(SaveBackupService.MSAV_EXT)) {
+                Files.deleteIfExists(SaveBackupService.automaticMarker(backup));
+            }
+            Map<String, String> notes = loadForMutation();
+            if (notes.remove(backupFileName) != null) {
+                save(notes);
+            }
         }
     }
 

@@ -35,9 +35,11 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
@@ -203,6 +205,10 @@ public final class MindustryCloudArchiveInstaller {
             throw new IOException("cloud archive entry is unsafe: " + name);
         }
         validateSegments(name);
+        if (name.equalsIgnoreCase("saves/backups")
+                || name.regionMatches(true, 0, "saves/backups/", 0, "saves/backups/".length())) {
+            throw new IOException("Local backup history cannot be restored from the cloud");
+        }
         if (MindustryCloudArchiveManifest.ENTRY_NAME.equals(name)) {
             return;
         }
@@ -337,25 +343,62 @@ public final class MindustryCloudArchiveInstaller {
         }
     }
 
-    /// Replaces the restored trees in the data directory.
+    /// Prepare all merges before moving live data. The enclosing installer has
+    /// already verified staging and taken a persistent protection snapshot.
     static void replaceTrees(Path staging, Path dataDir) throws IOException {
-        for (String directory : List.of("saves", "maps", "schematics")) {
-            Path source = staging.resolve(directory);
-            Path target = dataDir.resolve(directory);
-            if (!Files.isDirectory(source)) {
-                continue;
-            }
-            deleteTree(target);
-            copyTree(source, target);
-        }
-        Path settings = staging.resolve("settings.bin");
-        if (Files.isRegularFile(settings)) {
-            Files.copy(settings, dataDir.resolve("settings.bin"),
-                    StandardCopyOption.REPLACE_EXISTING);
+        Path saves = staging.resolve("saves");
+        Path backups = dataDir.resolve("saves/backups");
+        if (Files.isDirectory(saves) && Files.isDirectory(backups)) {
+            copyTree(backups, saves.resolve("backups"));
         }
         Path mods = staging.resolve("mods");
-        if (Files.isDirectory(mods)) {
-            copyTree(mods, dataDir.resolve("mods"));
+        if (Files.isDirectory(mods) && Files.isDirectory(dataDir.resolve("mods"))) {
+            // The cloud only includes some Mod binaries. Keep local files that
+            // have no replacement and overlay the verified snapshot on top.
+            Path merged = Files.createTempDirectory(staging, ".merged-");
+            copyTree(dataDir.resolve("mods"), merged);
+            copyTree(mods, merged);
+            deleteTree(mods);
+            Files.move(merged, mods);
+        }
+        Path previous = Files.createTempDirectory(dataDir, ".xenon-cloud-previous-");
+        List<String> moved = new ArrayList<>();
+        try {
+            for (String name : List.of("saves", "maps", "schematics", "settings.bin", "mods")) {
+                Path source = staging.resolve(name);
+                if (!Files.exists(source)) continue;
+                Path target = dataDir.resolve(name);
+                if (Files.exists(target)) {
+                    Files.move(target, previous.resolve(name));
+                }
+                moved.add(name);
+                Files.move(source, target);
+            }
+        } catch (IOException | RuntimeException failed) {
+            for (int index = moved.size() - 1; index >= 0; index--) {
+                String name = moved.get(index);
+                Path target = dataDir.resolve(name);
+                try {
+                    if (Files.exists(target)) {
+                        Files.move(target, staging.resolve(name));
+                    }
+                    if (Files.exists(previous.resolve(name))) {
+                        Files.move(previous.resolve(name), target);
+                    }
+                } catch (IOException | RuntimeException rollback) {
+                    failed.addSuppressed(rollback);
+                }
+            }
+            if (failed.getSuppressed().length > 0) {
+                throw new IOException("Incomplete cloud rollback; original files retained at " + previous, failed);
+            }
+            Files.deleteIfExists(previous);
+            throw failed;
+        }
+        try {
+            deleteTree(previous);
+        } catch (IOException cleanup) {
+            Logger.LOG.warning("Cannot remove previous cloud data " + previous, cleanup);
         }
     }
 
@@ -374,7 +417,7 @@ public final class MindustryCloudArchiveInstaller {
         }
         List<String> missing = new ArrayList<>();
         for (ModEntry mod : manifest.mods()) {
-            if (mod.packed()) {
+            if (mod.packed() || !mod.enabled()) {
                 continue;
             }
             if (!installed.contains(mod.id().toLowerCase(Locale.ROOT))) {
@@ -382,6 +425,54 @@ public final class MindustryCloudArchiveInstaller {
             }
         }
         return missing;
+    }
+
+    /// Recheck missing and auto-filled Mods after installation. A matching id
+    /// alone is insufficient when a snapshot also records a version or digest.
+    public static List<String> unmatchedMods(Path dataDir, MindustryCloudArchiveManifest manifest) {
+        Map<String, MindustryLocalMod> actual = new HashMap<>();
+        try {
+            for (MindustryLocalMod mod : new MindustryModManager(dataDir.resolve("mods"), dataDir).scanAll()) {
+                if (mod.isEnabled() && !mod.isUnparsable() && !mod.isIgnoredByDuplicate()) {
+                    actual.put(mod.getInternalName().toLowerCase(Locale.ROOT), mod);
+                }
+            }
+        } catch (RuntimeException ex) {
+            Logger.LOG.warning("Unable to verify restored Mods", ex);
+        }
+        // A disabled entry should not be installed or activated. An enabled
+        // copy with the same id in the snapshot takes precedence over duplicates.
+        Set<String> enabled = new HashSet<>();
+        for (ModEntry entry : manifest.mods()) {
+            if (entry.enabled()) {
+                enabled.add(entry.id().toLowerCase(Locale.ROOT));
+            }
+        }
+        List<String> unmatched = new ArrayList<>();
+        for (ModEntry expected : manifest.mods()) {
+            String id = expected.id().toLowerCase(Locale.ROOT);
+            MindustryLocalMod mod = actual.get(id);
+            if (!expected.enabled()) {
+                if (mod != null && !enabled.contains(id)) {
+                    unmatched.add(expected.id());
+                }
+                continue;
+            }
+            if (mod == null || (!expected.version().isBlank() && !expected.version().equals(mod.getVersion()))) {
+                unmatched.add(expected.id());
+            } else if (!expected.sha256().isBlank()) {
+                try {
+                    if (!Files.isRegularFile(mod.getFile())
+                            || !expected.sha256().equalsIgnoreCase(sha256(mod.getFile()))) {
+                        unmatched.add(expected.id());
+                    }
+                } catch (IOException ex) {
+                    unmatched.add(expected.id());
+                    Logger.LOG.warning("Cannot verify restored Mod " + expected.id(), ex);
+                }
+            }
+        }
+        return List.copyOf(unmatched);
     }
 
     /// Copies a tree, replacing files with the same name.

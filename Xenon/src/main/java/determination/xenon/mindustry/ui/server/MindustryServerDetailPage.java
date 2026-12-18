@@ -58,10 +58,10 @@ public final class MindustryServerDetailPage extends DecoratorAnimatedPage imple
 
     public MindustryServerDetailPage(ServerInstance inst, ServerInstanceManager manager) {
         consoleTab.setNodeSupplier(() -> new MindustryServerConsolePane(inst, manager));
-        configTab.setNodeSupplier(() -> new MindustryServerConfigPane(inst, manager));
+        configTab.setNodeSupplier(() -> new MindustryServerConfigPane(inst, manager, this::refreshPorts));
         mapsTab.setNodeSupplier(() -> new MindustryServerMapsPane(inst, manager));
         modsTab.setNodeSupplier(() -> new MindustryServerModsPane(inst, manager));
-        settingsTab.setNodeSupplier(() -> new MindustryServerSettingsPane(inst, manager));
+        settingsTab.setNodeSupplier(() -> new MindustryServerSettingsPane(inst, manager, this::refreshPorts));
         scriptAgentTab.setNodeSupplier(() -> new MindustryServerScriptAgentPane(inst, manager));
 
         tab = new TabHeader(transitionPane, consoleTab, configTab, mapsTab, modsTab, settingsTab, scriptAgentTab);
@@ -87,6 +87,12 @@ public final class MindustryServerDetailPage extends DecoratorAnimatedPage imple
         setCenter(transitionPane);
 
         state.set(State.fromTitle(i18n("xenon.mindustry.server.detail.title", inst.getName()), -1));
+    }
+
+    /// Both editors share the same persisted port even if one tab is hidden.
+    private void refreshPorts() {
+        if (settingsTab.isInitialized()) settingsTab.getNode().refreshPort();
+        if (configTab.isInitialized()) configTab.getNode().refreshPort();
     }
 
     @Override

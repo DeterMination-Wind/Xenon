@@ -18,8 +18,10 @@
 package determination.xenon.upgrade;
 
 import determination.xenon.task.FileDownloadTask;
+import determination.xenon.util.DigestUtils;
 
 import java.io.IOException;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
@@ -29,6 +31,7 @@ final class XenonDownloadTask extends FileDownloadTask {
 
     /// Artifact kind expected at the target path.
     private final RemoteVersion.Type type;
+    private final String expectedSha256;
 
     /// Creates a download task for the given release artifact.
     ///
@@ -37,17 +40,32 @@ final class XenonDownloadTask extends FileDownloadTask {
     /// @param target  file the artifact is written to
     /// @throws IllegalArgumentException when the release has no such artifact
     public XenonDownloadTask(RemoteVersion version, RemoteVersion.Type type, Path target) {
-        super(requireUrl(version, type), target, version.integrityCheck());
+        super(requireUrl(version, type), target, version.integrityFor(type));
         this.type = type;
+        this.expectedSha256 = java.util.Objects.requireNonNull(version.integrityFor(type)).checksum();
     }
 
     /// Resolves the download URL of one artifact.
     private static String requireUrl(RemoteVersion version, RemoteVersion.Type type) {
         String url = version.assetUrl(type);
-        if (url == null) {
-            throw new IllegalArgumentException("Release " + version.version() + " has no " + type + " asset");
+        if (url == null || !version.canAutoInstall(type)) {
+            throw new IllegalArgumentException("Release " + version.version() + " lacks a verified HTTPS " + type + " asset");
         }
         return url;
+    }
+
+    @Override
+    protected boolean allowRedirect(URI target) {
+        return RemoteVersion.isSecure(target.toString());
+    }
+
+    /// Cache hits bypass the streaming checksum in the base downloader.
+    @Override
+    protected void useCachedResult(Path cachedFile) throws IOException {
+        if (!expectedSha256.equalsIgnoreCase(DigestUtils.digestToString("SHA-256", cachedFile))) {
+            throw new IOException("Cached launcher checksum mismatch");
+        }
+        super.useCachedResult(cachedFile);
     }
 
     @Override

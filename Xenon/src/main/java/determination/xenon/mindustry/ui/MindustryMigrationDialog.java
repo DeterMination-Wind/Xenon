@@ -25,6 +25,7 @@ import determination.xenon.mindustry.MindustryImportFlow;
 import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.mindustry.XenonGameRepository;
 import determination.xenon.mindustry.migrate.InstanceDataMigration;
+import determination.xenon.mindustry.save.MindustryLaunchSaveService;
 import determination.xenon.task.Schedulers;
 import determination.xenon.ui.Controllers;
 import determination.xenon.ui.construct.DialogCloseEvent;
@@ -171,15 +172,14 @@ public final class MindustryMigrationDialog extends JFXDialogLayout {
         }
         Path targetRoot = repository.getVersionRoot(target);
         Path sourceRoot = repository.getVersionRoot(source);
-        Path targetData = target.resolveDataDir(targetRoot);
-        Path sourceData = source.resolveDataDir(sourceRoot);
-
-        InstanceDataMigration.Request request = new InstanceDataMigration.Request(
-                sourceRoot, sourceData, targetRoot, targetData, categories, overwrite);
         run.setDisable(true);
         status.setText(i18n("message.doing"));
         Schedulers.io().execute(() -> {
             try {
+                Path targetData = MindustryLaunchSaveService.ensureLaunchDataDir(targetRoot, target);
+                Path sourceData = MindustryLaunchSaveService.ensureLaunchDataDir(sourceRoot, source);
+                InstanceDataMigration.Request request = new InstanceDataMigration.Request(
+                        sourceRoot, sourceData, targetRoot, targetData, categories, overwrite);
                 InstanceDataMigration.Result result = InstanceDataMigration.run(request, null);
                 Platform.runLater(() -> {
                     Controllers.showToast(i18n("xenon.mindustry.migrate.done",

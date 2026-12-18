@@ -22,8 +22,6 @@ import com.posthog.server.PostHogCaptureOptions;
 import com.posthog.server.PostHogConfig;
 import com.posthog.server.PostHogInterface;
 import determination.xenon.Metadata;
-import determination.xenon.mindustry.CurrentPlayerProfile;
-import determination.xenon.mindustry.uuid.UuidProfile;
 import determination.xenon.setting.ConfigHolder;
 import determination.xenon.setting.GlobalConfig;
 import determination.xenon.util.DataSizeUnit;
@@ -36,8 +34,6 @@ import determination.xenon.util.platform.hardware.CentralProcessor;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
-import java.io.PrintWriter;
-import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -133,8 +129,8 @@ public final class XenonAnalytics {
                 return;
             }
             try {
-                PlayerIdentity identity = resolvePlayerIdentity();
-                captureCrashWithClient(local, thread, throwable, identity, SystemSnapshot.current());
+                String installId = resolveInstallId();
+                captureCrashWithClient(local, throwable, installId, SystemSnapshot.current());
             } catch (Throwable ex) {
                 LOG.warning("[Xenon/PostHog] crash capture failed", ex);
             }
@@ -232,14 +228,13 @@ public final class XenonAnalytics {
         double usageMinutes = clamped ? MAX_REPORTED_MINUTES : rawMinutes;
 
         boolean firstLaunch = !config.isAnalyticsFirstLaunchSent();
-        PlayerIdentity identity = resolvePlayerIdentity();
+        String installId = resolveInstallId();
         Map<String, Object> properties = buildUsageProperties(
-                identity,
                 usageMinutes,
                 clamped ? rawMinutes : null,
                 firstLaunch,
                 SystemSnapshot.current());
-        local.capture(identity.distinctId(), EVENT_USAGE, properties);
+        local.capture(installId, EVENT_USAGE, properties);
         local.flush();
         timer.markReported(now);
         if (firstLaunch) {
@@ -371,7 +366,6 @@ public final class XenonAnalytics {
 
     /// Builds the regular usage event payload.
     ///
-    /// @param identity the resolved player identity
     /// @param usageMinutes the reported usage delta in minutes, already clamped
     ///                     to {@link #MAX_REPORTED_MINUTES}
     /// @param rawMinutes the pre-clamp delta when it was clamped, otherwise
@@ -380,7 +374,6 @@ public final class XenonAnalytics {
     /// @param system the system context snapshot
     /// @return the ordered PostHog property map
     static Map<String, Object> buildUsageProperties(
-            PlayerIdentity identity,
             double usageMinutes,
             @Nullable Double rawMinutes,
             boolean firstLaunch,
@@ -392,11 +385,6 @@ public final class XenonAnalytics {
             properties.put("usage_raw_minutes", rawMinutes);
         }
         properties.put("mod_version", Metadata.VERSION);
-        properties.put("player_name", identity.playerName());
-        properties.put("player_id", identity.playerId());
-        if (identity.playerNickname() != null) {
-            properties.put("player_nickname", identity.playerNickname());
-        }
         properties.put("os_name", system.osName());
         properties.put("memory_mb", system.memoryMb());
         properties.put("java_version", system.javaVersion());
@@ -404,73 +392,33 @@ public final class XenonAnalytics {
         properties.put("cpu_cores", system.cpuCores());
         properties.put("locale", system.locale());
         properties.put("is_first_launch", firstLaunch);
-        properties.put("xenon_install_id", identity.installId());
-        properties.put("identity_source", identity.source());
         properties.put("build_channel", Metadata.BUILD_CHANNEL);
         return properties;
     }
 
     static Map<String, Object> buildCrashProperties(
             Throwable throwable,
-            String threadName,
-            PlayerIdentity identity,
             SystemSnapshot system) {
         Map<String, Object> properties = new LinkedHashMap<>();
-        properties.put("error_message", throwable.getMessage() != null
-                ? throwable.getMessage()
-                : throwable.toString());
         properties.put("error_type", throwable.getClass().getSimpleName());
-        properties.put("stack_trace", stackTrace(throwable));
         properties.put("mod_version", Metadata.VERSION);
         properties.put("java_version", system.javaVersion());
         properties.put("os_name", system.osName());
         properties.put("cpu_arch", system.cpuArch());
-        properties.put("player_id", identity.playerId());
-        properties.put("player_name", identity.playerName());
-        if (identity.playerNickname() != null) {
-            properties.put("player_nickname", identity.playerNickname());
-        }
-        properties.put("xenon_install_id", identity.installId());
-        properties.put("identity_source", identity.source());
-        properties.put("thread_name", threadName);
         properties.put("build_channel", Metadata.BUILD_CHANNEL);
         return properties;
     }
 
     static void captureCrashWithClient(
             AnalyticsClient local,
-            Thread thread,
             Throwable throwable,
-            PlayerIdentity identity,
+            String installId,
             SystemSnapshot system) {
         Map<String, Object> properties = buildCrashProperties(
                 throwable,
-                thread.getName(),
-                identity,
                 system);
-        local.capture(identity.distinctId(), EVENT_CRASH, properties);
+        local.capture(installId, EVENT_CRASH, properties);
         local.flush();
-    }
-
-    private static String stackTrace(Throwable throwable) {
-        StringWriter writer = new StringWriter();
-        throwable.printStackTrace(new PrintWriter(writer));
-        return writer.toString();
-    }
-
-    static PlayerIdentity resolvePlayerIdentity() {
-        String installId = resolveInstallId();
-        try {
-            UuidProfile profile = CurrentPlayerProfile.current();
-            if (profile != null && !StringUtils.isBlank(profile.uuid)) {
-                String playerId = hashAnalyticsId(profile.uuid.trim());
-                String nickname = StringUtils.isBlank(profile.nickname) ? null : profile.nickname.trim();
-                return new PlayerIdentity(playerId, playerId, playerId, nickname, installId, "player_profile");
-            }
-        } catch (Throwable ex) {
-            LOG.warning("[Xenon/PostHog] failed to resolve selected player profile", ex);
-        }
-        return new PlayerIdentity(installId, installId, installId, null, installId, "install_id");
     }
 
     private static String resolveInstallId() {
@@ -608,16 +556,6 @@ public final class XenonAnalytics {
         void markReported(Instant now) {
             lastReportedAt = now;
         }
-    }
-
-    /// Resolved player identity used for PostHog distinct_id and event properties.
-    record PlayerIdentity(
-            String distinctId,
-            String playerId,
-            String playerName,
-            @Nullable String playerNickname,
-            String installId,
-            String source) {
     }
 
     /// System context attached to every analytics event.

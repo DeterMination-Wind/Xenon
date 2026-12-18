@@ -111,15 +111,13 @@ public final class MindustryVersionPage extends DecoratorAnimatedPage implements
         saveTab.setNodeSupplier(() -> new MindustrySaveListPane(repo, version, versionRoot,
                 this::onLaunchTargetChanged));
         mapTab.setNodeSupplier(() -> new MindustryMapListPane(launchDataDir, repo.getVersionsRoot().getParent()));
-        schematicTab.setNodeSupplier(() -> new MindustrySchematicListPane(dataDir));
+        schematicTab.setNodeSupplier(() -> new MindustrySchematicListPane(launchDataDir));
         crashTab.setNodeSupplier(() -> new MindustryCrashListPane(launchDataDir, versionRoot, version.getVariant()));
         // The health report audits the same directory the next launch reads:
         // with a save archive selected that is the runtime copy, not `dataDir`.
         healthTab.setNodeSupplier(() -> new MindustryHealthPane(version, versionRoot, launchDataDir));
-        @Nullable String launchSaveFile = version.getLaunchSaveFile();
-        boolean archiveRuntime = launchSaveFile != null && !launchSaveFile.isBlank();
-        settingsTab.setNodeSupplier(() ->
-                new MindustrySettingsEditorPane(launchDataDir, version.getId(), archiveRuntime, repo));
+        settingsTab.setNodeSupplier(() -> new MindustrySettingsEditorPane(
+                launchDataDir, version.getId(), !launchDataDir.equals(dataDir), repo));
         devTab.setNodeSupplier(() -> new MindustryDevPane(version, launchDataDir));
 
         tab = new TabHeader(transitionPane, modTab, saveTab, mapTab, schematicTab, crashTab, healthTab,
@@ -229,6 +227,7 @@ public final class MindustryVersionPage extends DecoratorAnimatedPage implements
                 versionRoot, dataDir, version.getLaunchSaveFile());
         invalidateTabNode(modTab);
         invalidateTabNode(mapTab);
+        invalidateTabNode(schematicTab);
         invalidateTabNode(crashTab);
         invalidateTabNode(healthTab);
         invalidateTabNode(settingsTab);

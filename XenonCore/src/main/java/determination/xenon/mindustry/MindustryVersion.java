@@ -161,7 +161,7 @@ public final class MindustryVersion {
 
     /** Resolve the effective data directory for this version. */
     public Path resolveDataDir(Path versionRoot) {
-        switch (dataDirPolicy) {
+        switch (getDataDirPolicy()) {
             case ISOLATED:
                 return versionRoot.resolve(".data");
             case GLOBAL:

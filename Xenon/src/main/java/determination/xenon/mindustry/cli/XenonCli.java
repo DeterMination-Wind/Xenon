@@ -34,6 +34,7 @@ import determination.xenon.mindustry.download.MindustryVersionList;
 import determination.xenon.mindustry.install.VersionListFactory;
 import determination.xenon.mindustry.modpack.XenonModpackPacker;
 import determination.xenon.mindustry.save.MindustryBackupNaming;
+import determination.xenon.mindustry.save.MindustryLaunchSaveService;
 import determination.xenon.mindustry.save.SaveBackupService;
 import determination.xenon.mindustry.save.SaveFileReader;
 import determination.xenon.setting.ConfigHolder;
@@ -47,7 +48,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
@@ -285,8 +285,16 @@ public final class XenonCli {
         builder.directory(options.getWorkingDirectory().toFile());
         builder.environment().put("MINDUSTRY_DATA_DIR",
                 options.getDataDir().toAbsolutePath().toString());
+        long started = System.nanoTime();
         Process process = builder.start();
-        return process.waitFor();
+        int exit = process.waitFor();
+        try {
+            SaveBackupService.backupAfterExit(version, options.getDataDir(),
+                    java.time.Duration.ofNanos(System.nanoTime() - started));
+        } catch (IOException | RuntimeException failure) {
+            System.err.println("xenon: save backup failed: " + failure.getMessage());
+        }
+        return exit;
     }
 
     /// Exports one instance as a Xenon modpack.
@@ -298,16 +306,12 @@ public final class XenonCli {
     ///     `args[2]` the output file
     /// @return [`#OK`], [`#NOT_FOUND`], [`#USAGE`] or [`#EXPORT_FAILED`]
     private static int export(String[] args) {
-        if (args.length < 3) {
-            System.err.println("xenon: --export needs an instance and an output file");
+        if (args.length < 3 || args.length > 4 || "--keep-personal".equals(args[1])
+                || "--keep-personal".equals(args[2]) || (args.length == 4 && !"--keep-personal".equals(args[3]))) {
+            System.err.println("xenon: expected --export <instance> <output> [--keep-personal]");
             return USAGE;
         }
-        boolean keepPersonal = false;
-        for (String arg : args) {
-            if ("--keep-personal".equals(arg)) {
-                keepPersonal = true;
-            }
-        }
+        boolean keepPersonal = args.length == 4;
         try {
             XenonGameRepository repo = repository();
             MindustryVersion version = find(repo, args[1]);
@@ -436,19 +440,12 @@ public final class XenonCli {
         String id = requestedId == null
                 ? MindustryImportFlow.uniqueId(repo, jarFileName(jar))
                 : requestedId;
-        if (repo.has(id)) {
+        if (repo.has(id) || Files.exists(repo.getVersionRoot(id))) {
             System.err.println("xenon: instance already exists: " + id + " (not overwritten)");
             return IMPORT_FAILED;
         }
-        MindustryVersion template = new MindustryVersion();
-        if (request.name() != null && !request.name().isBlank()) {
-            template.setName(request.name().trim());
-        }
-        if (variant != null) {
-            template.setVariant(variant);
-        }
         try {
-            MindustryVersion version = MindustryLaunchService.importLocalJar(repo, jar, id, template);
+            MindustryVersion version = MindustryLaunchService.importLocalJar(repo, jar, id, null);
             boolean changed = false;
             String requestedName = request.name() == null ? null : request.name().trim();
             if (requestedName != null && !requestedName.isBlank()
@@ -712,7 +709,7 @@ public final class XenonCli {
     /// @param query the reference the user supplied
     /// @return [`#NOT_FOUND`]
     private static int notFound(String query) {
-        System.err.println("xenon: instance not found: " + query);
+        System.err.println("xenon: instance not found or ambiguous, specify the exact id: " + query);
         return NOT_FOUND;
     }
 
@@ -764,19 +761,28 @@ public final class XenonCli {
     /// @param repo  repository to search
     /// @param query user supplied reference
     /// @return the matching instance, or `null`
-    private static @Nullable MindustryVersion find(XenonGameRepository repo, String query) {
-        MindustryVersion byId = repo.get(query).orElse(null);
+    static @Nullable MindustryVersion find(XenonGameRepository repo, String query) {
+        String trimmed = query.trim();
+        MindustryVersion byId = repo.get(trimmed).orElse(null);
         if (byId != null) {
             return byId;
         }
-        return repo.all().stream()
-                .filter(version -> MindustryInstanceName.matches(version, query))
-                .findFirst().orElse(null);
+        // A normalized name never takes precedence over an exact match.
+        // Ambiguities must not be resolved by filesystem enumeration order.
+        List<MindustryVersion> matches = repo.all().stream()
+                .filter(version -> MindustryInstanceName.matches(version, trimmed))
+                .toList();
+        if (matches.size() == 1) {
+            return matches.get(0);
+        }
+        List<MindustryVersion> exact = matches.stream()
+                .filter(version -> trimmed.equals(version.getName())).toList();
+        return exact.size() == 1 ? exact.get(0) : null;
     }
 
     /// Opens the repository selected by the current profile.
     private static XenonGameRepository repository() throws IOException {
-        XenonGameRepository repo = new XenonGameRepository(versionsRoot());
+        XenonGameRepository repo = new XenonGameRepository(versionsRoot(ConfigHolder.locateConfig()));
         repo.refresh();
         return repo;
     }
@@ -788,43 +794,17 @@ public final class XenonCli {
     /// @return absolute backups directory
     private static Path backupsDirectory(XenonGameRepository repo, MindustryVersion version) {
         Path versionRoot = repo.getVersionRoot(version);
-        Path dataDir = version.resolveDataDir(versionRoot);
+        Path dataDir = MindustryLaunchSaveService.resolveLaunchDataDir(versionRoot, version);
         return new SaveBackupService(dataDir.resolve("saves")).getBackupsDir();
     }
 
-    /// Lists backup files newest first, falling back to the modification time
-    /// for names that carry no parsable stamp.
-    ///
-    /// @param backupsDir directory to scan
-    /// @return backup files, sorted newest first
-    private static List<Path> listBackupFiles(Path backupsDir) throws IOException {
+    /// Use the same timestamp and numeric collision ordering as automatic rotation.
+    static List<Path> listBackupFiles(Path backupsDir) throws IOException {
         if (!Files.isDirectory(backupsDir)) {
             return List.of();
         }
-        try (var stream = Files.list(backupsDir)) {
-            return stream.filter(Files::isRegularFile)
-                    .filter(path -> path.getFileName().toString()
-                            .toLowerCase(Locale.ROOT)
-                            .endsWith(SaveBackupService.MSAV_EXT))
-                    .sorted(Comparator.comparingLong(XenonCli::backupSortKey).reversed())
-                    .toList();
-        }
-    }
-
-    /// Sort key of one backup: its encoded stamp, else its file modification time.
-    ///
-    /// @param backup backup file
-    /// @return milliseconds since the epoch
-    private static long backupSortKey(Path backup) {
-        Instant stamp = MindustryBackupNaming.timestamp(backup);
-        if (stamp != null) {
-            return stamp.toEpochMilli();
-        }
-        try {
-            return Files.getLastModifiedTime(backup).toMillis();
-        } catch (IOException ignored) {
-            return 0L;
-        }
+        return new SaveBackupService(backupsDir.getParent()).listBackups().stream()
+                .map(backup -> backup.file()).toList();
     }
 
     /// Resolves a backup selector (file name, timestamp fragment or latest).
@@ -966,47 +946,33 @@ public final class XenonCli {
         return message == null || message.isBlank() ? error.toString() : message;
     }
 
-    /// Resolves the versions root from the minimal config reader.
-    private static Path versionsRoot() {
-        Path config = configFile();
-        if (config != null && Files.isRegularFile(config)) {
-            try {
-                JsonObject root = JsonParser.parseString(
-                        Files.readString(config, StandardCharsets.UTF_8)).getAsJsonObject();
-                String selected = stringOf(root, "last");
-                if (selected.isBlank()) {
-                    selected = stringOf(root, "selectedProfile");
-                }
-                JsonObject configurations = root.has("configurations")
-                        && root.get("configurations").isJsonObject()
-                        ? root.getAsJsonObject("configurations") : null;
-                if (configurations != null && !selected.isBlank()
-                        && configurations.has(selected)
-                        && configurations.get(selected).isJsonObject()) {
-                    String gameDir = stringOf(
-                            configurations.getAsJsonObject(selected), "gameDir");
-                    if (!gameDir.isBlank()) {
-                        return Path.of(gameDir).resolve("versions");
-                    }
-                }
-            } catch (IOException | RuntimeException ignored) {
-                // Fall back to the global versions directory.
-            }
+    /// Use Home only when no profile is configured. A damaged profile
+    /// must not redirect a command such as --delete-version to Home.
+    static Path versionsRoot(Path config) throws IOException {
+        if (Files.notExists(config)) {
+            return Metadata.getVersionsDirectory();
         }
-        return Metadata.getVersionsDirectory();
-    }
-
-    /// Locates the launcher config file.
-    private static @Nullable Path configFile() {
-        for (Path dir : List.of(Metadata.XENON_CURRENT_DIRECTORY, Metadata.XENON_GLOBAL_DIRECTORY)) {
-            for (String name : List.of("xenon.json", ".xenon.json")) {
-                Path candidate = dir.resolve(name);
-                if (Files.isRegularFile(candidate)) {
-                    return candidate;
+        try {
+            JsonObject root = JsonParser.parseString(
+                    Files.readString(config, StandardCharsets.UTF_8)).getAsJsonObject();
+            String selected = stringOf(root, "last");
+            if (selected.isBlank()) {
+                selected = stringOf(root, "selectedProfile");
+            }
+            JsonObject configurations = root.getAsJsonObject("configurations");
+            if (selected.isBlank() && (configurations == null || configurations.size() == 0)) {
+                return Metadata.getVersionsDirectory();
+            }
+            if (configurations != null && !selected.isBlank() && configurations.has(selected)) {
+                String gameDir = stringOf(configurations.getAsJsonObject(selected), "gameDir");
+                if (!gameDir.isBlank()) {
+                    return Path.of(gameDir).toAbsolutePath().normalize().resolve("versions");
                 }
             }
+            throw new IOException("Cannot resolve the selected profile in " + config);
+        } catch (RuntimeException invalid) {
+            throw new IOException("Cannot read launcher profiles from " + config, invalid);
         }
-        return null;
     }
 
     /// Reads a string field.

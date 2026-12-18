@@ -48,6 +48,11 @@ internal static class XenonBootstrap
         }
         catch (Exception exception)
         {
+            if (!Environment.UserInteractive || ContainsArgument(args, ExtractOnlyArgument))
+            {
+                Console.Error.WriteLine(exception.ToString());
+                return 1;
+            }
             MessageBox.Show(
                 exception.Message,
                 "Xenon Bootstrap",
@@ -141,7 +146,7 @@ internal static class XenonBootstrap
                     throw new IOException("Timed out while waiting for the Xenon bundle lock.");
                 }
 
-                if (!IsBundleValid(bundleDirectory, launcherPath, footer.PayloadHashHex))
+                if (!IsBundleValid(executablePath, footer, bundleDirectory))
                 {
                     ExtractBundle(executablePath, footer, bundleDirectory);
                 }
@@ -163,27 +168,88 @@ internal static class XenonBootstrap
         return launcherPath;
     }
 
-    private static bool IsBundleValid(string bundleDirectory, string launcherPath, string expectedHash)
+    // A matching stamp only identifies the release. Also check the extracted
+    // files against its payload so that partial copies can heal on next launch.
+    private static bool IsBundleValid(string executablePath, PayloadFooter footer, string bundleDirectory)
     {
-        if (!Directory.Exists(bundleDirectory) || !File.Exists(launcherPath))
-        {
-            return false;
-        }
-
         string stampPath = Path.Combine(bundleDirectory, PayloadStampFileName);
         if (!File.Exists(stampPath))
         {
             return false;
         }
 
-        string actualHash = File.ReadAllText(stampPath, PayloadEncoding).Trim();
-        return string.Equals(actualHash, expectedHash, StringComparison.OrdinalIgnoreCase);
+        try
+        {
+            string actualHash = File.ReadAllText(stampPath, PayloadEncoding).Trim();
+            if (!string.Equals(actualHash, footer.PayloadHashHex, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            using (FileStream file = File.OpenRead(executablePath))
+            using (BoundedStream payload = new BoundedStream(file, footer.PayloadOffset, footer.PayloadLength))
+            using (ZipArchive archive = new ZipArchive(payload, ZipArchiveMode.Read))
+            using (SHA256 sha = SHA256.Create())
+            {
+                ZipArchiveEntry index = archive.GetEntry("Xenon/.app-sha256");
+                if (index == null) return false;
+                Dictionary<string, string> hashes = new Dictionary<string, string>(StringComparer.Ordinal);
+                using (StreamReader reader = new StreamReader(index.Open(), Encoding.UTF8))
+                {
+                    string line;
+                    while ((line = reader.ReadLine()) != null)
+                    {
+                        if (line.Length <= 66) return false;
+                        hashes[line.Substring(66)] = line.Substring(0, 64);
+                    }
+                }
+                foreach (ZipArchiveEntry entry in archive.Entries)
+                {
+                    if (string.IsNullOrEmpty(entry.Name))
+                    {
+                        continue;
+                    }
+                    string name = entry.FullName.Replace('\\', '/');
+                    string cached = ResolveEntryPath(entry, bundleDirectory);
+                    FileInfo info = new FileInfo(cached);
+                    if (!info.Exists || info.Length != entry.Length)
+                    {
+                        return false;
+                    }
+
+                    // Compare application files byte-for-byte by digest. For the
+                    // much larger runtime image, only check presence and size.
+                    if (name.StartsWith("Xenon/app/", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(name, "Xenon/Xenon.exe", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string expected;
+                        if (!hashes.TryGetValue(name, out expected)) return false;
+                        using (Stream local = new FileStream(cached, FileMode.Open, FileAccess.Read,
+                            FileShare.ReadWrite | FileShare.Delete))
+                        {
+                            string digest = BitConverter.ToString(sha.ComputeHash(local)).Replace("-", "");
+                            if (!string.Equals(expected, digest, StringComparison.OrdinalIgnoreCase))
+                            {
+                                return false;
+                            }
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
     }
 
     private static void ExtractBundle(string executablePath, PayloadFooter footer, string bundleDirectory)
     {
         string temporaryDirectory = bundleDirectory + ".tmp-" + Guid.NewGuid().ToString("N");
-        string backupDirectory = bundleDirectory + ".old";
+        // Never remove an unrelated .old folder or overwrite a previous recovery copy.
+        string backupDirectory = bundleDirectory + ".old-" + Guid.NewGuid().ToString("N");
+        List<string> migrated = new List<string>();
 
         Directory.CreateDirectory(temporaryDirectory);
         try
@@ -210,28 +276,46 @@ internal static class XenonBootstrap
                 }
             }
 
-            File.WriteAllText(Path.Combine(temporaryDirectory, PayloadStampFileName), footer.PayloadHashHex, PayloadEncoding);
-
-            if (Directory.Exists(backupDirectory))
-            {
-                Directory.Delete(backupDirectory, true);
-            }
-
             if (Directory.Exists(bundleDirectory))
             {
                 MoveDirectoryWithRetry(bundleDirectory, backupDirectory);
+                // Keep local settings and portable player data live through an upgrade.
+                // Unknown user files stay in the recovery directory for manual retrieval.
+                foreach (string name in new string[] {
+                    @"Xenon\.xenon", @"Xenon\XenonData", @"Xenon\Xenon.portable",
+                    @"Xenon\app\.xenon", @"Xenon\app\XenonData", @"Xenon\app\Xenon.portable"
+                })
+                {
+                    if (MoveLocalData(backupDirectory, temporaryDirectory, name))
+                    {
+                        migrated.Add(name);
+                    }
+                }
             }
-
-            Directory.Move(temporaryDirectory, bundleDirectory);
-
-            if (Directory.Exists(backupDirectory))
-            {
-                Directory.Delete(backupDirectory, true);
-            }
+            File.WriteAllText(Path.Combine(temporaryDirectory, PayloadStampFileName), footer.PayloadHashHex, PayloadEncoding);
+            MoveDirectoryWithRetry(temporaryDirectory, bundleDirectory);
         }
         catch
         {
-            TryDeleteDirectory(temporaryDirectory);
+            bool restored = true;
+            for (int i = migrated.Count - 1; i >= 0; --i)
+            {
+                try
+                {
+                    if (!MoveLocalData(temporaryDirectory, backupDirectory, migrated[i]))
+                    {
+                        restored = false;
+                    }
+                }
+                catch
+                {
+                    restored = false;
+                }
+            }
+            if (restored)
+            {
+                TryDeleteDirectory(temporaryDirectory);
+            }
 
             if (!Directory.Exists(bundleDirectory) && Directory.Exists(backupDirectory))
             {
@@ -247,6 +331,23 @@ internal static class XenonBootstrap
 
             throw;
         }
+    }
+
+    private static bool MoveLocalData(string from, string to, string name)
+    {
+        string source = Path.Combine(from, name);
+        string target = Path.Combine(to, name);
+        if (Directory.Exists(source))
+        {
+            MoveDirectoryWithRetry(source, target);
+            return true;
+        }
+        if (File.Exists(source))
+        {
+            File.Move(source, target);
+            return true;
+        }
+        return false;
     }
 
     private static void MoveDirectoryWithRetry(string source, string destination)
@@ -283,7 +384,7 @@ internal static class XenonBootstrap
         }
     }
 
-    private static void ExtractEntry(ZipArchiveEntry entry, string rootDirectory)
+    private static string ResolveEntryPath(ZipArchiveEntry entry, string rootDirectory)
     {
         string rootFullPath = Path.GetFullPath(rootDirectory);
         if (!rootFullPath.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal))
@@ -297,6 +398,12 @@ internal static class XenonBootstrap
             throw new IOException("Zip entry escapes extraction directory: " + entry.FullName);
         }
 
+        return destinationPath;
+    }
+
+    private static void ExtractEntry(ZipArchiveEntry entry, string rootDirectory)
+    {
+        string destinationPath = ResolveEntryPath(entry, rootDirectory);
         bool isDirectory = entry.FullName.EndsWith("/", StringComparison.Ordinal) ||
                            entry.FullName.EndsWith("\\", StringComparison.Ordinal);
 

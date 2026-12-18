@@ -31,7 +31,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.OffsetDateTime;
-import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
@@ -79,10 +78,10 @@ public final class XenonLauncher {
 
         @Nullable LaunchLogWriter log = LaunchLogWriter.open(options.getLaunchLogFile());
         if (log != null) {
-            log.writeHeader(options.buildCommandLine());
+            log.writeHeader();
         }
 
-        Logger.LOG.info("Xenon launching: " + String.join(" ", options.buildCommandLine()));
+        Logger.LOG.info("Launching Mindustry (arguments omitted)");
         Process process;
         try {
             process = pb.start();
@@ -173,9 +172,9 @@ public final class XenonLauncher {
         }
 
         /// Writes the capture header describing the spawned command line.
-        private synchronized void writeHeader(List<String> commandLine) {
+        private synchronized void writeHeader() {
             writeRaw("# Xenon launcher capture — " + OffsetDateTime.now());
-            writeRaw("# Command: " + String.join(" ", commandLine));
+            writeRaw("# Command: java [arguments omitted]");
         }
 
         /// Appends one output line, flushing immediately.

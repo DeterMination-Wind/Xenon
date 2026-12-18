@@ -348,7 +348,8 @@ public final class ModAndSettingsInvariantsPropertyTest {
 
     private static MindustryLocalMod mod(String name, List<String> dependencies) {
         return new MindustryLocalMod(
-                Path.of(name.replace('/', '_') + ".zip"),
+                // Keep the graph label intact, but use a portable dummy file name.
+                Path.of(name.replace('/', '_').replace('>', '_') + ".zip"),
                 name, name, "author", "1.0", "desc", "", 146, false, dependencies);
     }
 

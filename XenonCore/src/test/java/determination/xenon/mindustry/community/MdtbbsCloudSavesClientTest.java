@@ -285,6 +285,17 @@ public final class MdtbbsCloudSavesClientTest {
         }
     }
 
+    /// A full account must not trigger destructive requests in the upload path.
+    @Test
+    public void quotaPreflightDoesNotSpendHistoricalSnapshots() throws Exception {
+        try (CloudServer server = CloudServer.start()) {
+            var full = MindustryCloudSaveSync.enforceQuota(server.client(), "slot1", 9001L);
+            assertFalse(full.sufficient());
+            assertTrue(full.isEmpty());
+            assertTrue(MindustryCloudSaveSync.enforceQuota(server.client(), "slot1", 9000L).sufficient());
+        }
+    }
+
     /// Slot metadata parses the current head and snapshot display fields.
     @Test
     public void parsesHeadAndSnapshotMetadata() throws Exception {

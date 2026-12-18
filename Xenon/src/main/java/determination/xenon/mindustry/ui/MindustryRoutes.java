@@ -30,8 +30,6 @@ import determination.xenon.mindustry.modpack.XenonModpackPacker;
 import determination.xenon.mindustry.playtime.MindustryPlaytimeStore;
 import determination.xenon.mindustry.save.MindustryLaunchSaveService;
 import determination.xenon.mindustry.save.SaveBackupService;
-import determination.xenon.mindustry.save.SaveFileReader;
-import determination.xenon.mindustry.save.SaveSummary;
 import determination.xenon.mindustry.ui.MindustryCloudArchiveService.Outcome;
 import determination.xenon.setting.ConfigHolder;
 import determination.xenon.setting.Profile;
@@ -54,9 +52,12 @@ import org.jetbrains.annotations.Nullable;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -81,24 +82,24 @@ public final class MindustryRoutes {
     private static final Map<String, CopyOnWriteArrayList<Runnable>> MOD_PANE_REFRESH_LISTENERS =
             new ConcurrentHashMap<>();
 
-    /// Live playtime sessions of this launcher process, keyed by instance id
-    /// and valued by the pid that started the session. Reload relaunches keep
-    /// the original pid so the recorded session spans the whole play run.
-    private static final Map<String, Long> ACTIVE_SESSIONS = new ConcurrentHashMap<>();
+    /// Reloads retain the original pid and timer. Instance roots distinguish
+    /// same-named installations in different profiles.
+    private static final Map<Path, SessionStart> ACTIVE_SESSIONS = new ConcurrentHashMap<>();
 
-    /// Start time of each live instance, used by the automatic save backup.
-    private static final Map<String, java.time.Instant> LAUNCH_STARTED =
-            new ConcurrentHashMap<>();
+    /// Restrict a development restart to the process that requested it.
+    private static final Map<Path, PendingRestart> DEV_RESTARTS = new ConcurrentHashMap<>();
 
-    /// Instance ids whose current process is being restarted by the dev workflow.
-    private static final java.util.Set<String> DEV_RESTARTS =
-            java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /// Cover IO before and after the runtime registry owns a live child process.
+    private static final Set<Path> PREPARING = ConcurrentHashMap.newKeySet();
+    private static final Set<Path> FINISHING = ConcurrentHashMap.newKeySet();
 
-    /// Instance ids whose process the user ended from the "no window yet"
-    /// dialog. The upcoming non-zero exit is expected, so the abnormal-exit
-    /// dialog is skipped while the normal session cleanup still runs.
-    private static final java.util.Set<String> USER_TERMINATED =
-            java.util.concurrent.ConcurrentHashMap.newKeySet();
+    @NotNullByDefault
+    private record SessionStart(long pid, Instant time) {
+    }
+
+    @NotNullByDefault
+    private record PendingRestart(long pid, XenonGameRepository repository, MindustryVersion version) {
+    }
 
     private MindustryRoutes() {}
 
@@ -133,6 +134,14 @@ public final class MindustryRoutes {
 
     /** Export one Mindustry instance as a .xenon zip containing the game jar and data files. */
     public static void exportModpack(MindustryVersion version) {
+        XenonGameRepository repo = MindustryImportFlow.repositoryForVersion(version);
+        Path dataDir = MindustryLaunchSaveService.resolveLaunchDataDir(repo.getVersionRoot(version), version);
+        Controllers.confirm(i18n("modpack.export.scope", dataDir),
+                i18n("modpack.export"), MessageDialogPane.MessageType.WARNING,
+                () -> chooseModpackTarget(repo, version, dataDir), () -> {});
+    }
+
+    private static void chooseModpackTarget(XenonGameRepository repo, MindustryVersion version, Path dataDir) {
         FileChooser chooser = new FileChooser();
         chooser.setTitle(i18n("modpack.export"));
         chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter(i18n("modpack"), "*.xenon"));
@@ -166,9 +175,11 @@ public final class MindustryRoutes {
                                         return cancelled.getAsBoolean();
                                     }
                                 };
-                        setResult(XenonModpackPacker.pack(
-                                MindustryImportFlow.repositoryForVersion(version),
-                                version, output, monitor, true));
+                        if (!dataDir.equals(MindustryLaunchSaveService.resolveLaunchDataDir(
+                                repo.getVersionRoot(version), version))) {
+                            throw new IllegalStateException(i18n("xenon.mindustry.launch.data_busy"));
+                        }
+                        setResult(XenonModpackPacker.pack(repo, version, output, monitor, true));
                     }
                 }.setName(i18n("modpack.export"));
         Task<?> export = exportTask.whenComplete(Schedulers.javafx(), (manifest, exception) -> {
@@ -242,16 +253,25 @@ public final class MindustryRoutes {
             handler.resolve();
 
             Task<?> rename = Task.supplyAsync(Schedulers.io(), () -> {
-                if (!repo.renameVersion(currentId, targetId)) {
-                    throw new IOException("Unable to rename Mindustry instance " + currentId);
+                Path root = repo.getVersionRoot(currentId);
+                Path data = MindustryLaunchSaveService.resolveLaunchDataDir(root, version);
+                if (!reserveEdit(root, data)) {
+                    throw new IOException(i18n("xenon.mindustry.launch.data_busy"));
                 }
-                return targetId;
+                try {
+                    if (!repo.renameVersion(currentId, targetId)) {
+                        throw new IOException("Unable to rename Mindustry instance " + currentId);
+                    }
+                    return targetId;
+                } finally {
+                    finishPreparation(root, data);
+                }
             }).setName(i18n("version.manage.rename"));
 
             rename.whenComplete(Schedulers.javafx(), (result, exception) -> {
                 if (exception != null) {
                     LOG.warning("Failed to rename Mindustry instance " + currentId + " to " + targetId, exception);
-                    Controllers.dialog(i18n("version.manage.rename.fail"),
+                    Controllers.dialog(i18n("version.manage.rename.fail") + "\n" + messageOf(exception),
                             i18n("message.error"), MessageDialogPane.MessageType.ERROR);
                     return;
                 }
@@ -325,7 +345,7 @@ public final class MindustryRoutes {
 
             Runnable startCopy = () -> startDuplicateTask(
                     profile, repo, currentId, targetId, copyData);
-            if (copyData && ACTIVE_SESSIONS.containsKey(currentId)) {
+            if (copyData && ACTIVE_SESSIONS.containsKey(versionRoot)) {
                 // Mindustry rewrites saves and settings while it runs, so copying
                 // a live instance can produce a half-written duplicate.
                 Controllers.confirm(i18n("xenon.mindustry.instance.duplicate.running"),
@@ -424,23 +444,27 @@ public final class MindustryRoutes {
     /// @param version              instance to launch
     /// @param directConnectAddress optional server address (`host:port`), or `null`
     public static void launch(MindustryVersion version, @Nullable String directConnectAddress) {
+        XenonGameRepository repo = MindustryImportFlow.repositoryForVersion(version);
         Schedulers.io().execute(() -> {
             try {
-                XenonGameRepository repo = MindustryImportFlow.repositoryForVersion(version);
                 Path versionRoot = repo.getVersionRoot(version);
-                Path effectiveDataDir = MindustryLaunchSaveService.resolveLaunchDataDir(versionRoot,
-                        version.resolveDataDir(versionRoot), version.getLaunchSaveFile());
-                syncCloudArchiveBeforeLaunch(version, versionRoot);
-                if (MindustryCrashRecovery.pending(effectiveDataDir)) {
-                    // The previous run died before mod init completed; let the
-                    // user decide between launcher-side safe mode and the raw
-                    // configuration instead of letting the game silently
-                    // disable every mod on startup.
-                    Platform.runLater(() -> confirmCrashRecoveryLaunch(repo, version, versionRoot,
-                            effectiveDataDir, directConnectAddress));
+                Path effectiveDataDir = MindustryLaunchSaveService.resolveLaunchDataDir(versionRoot, version);
+                if (!beginPreparation(versionRoot, effectiveDataDir)) {
                     return;
                 }
-                spawnClient(repo, version, versionRoot, directConnectAddress);
+                try {
+                    if (!syncCloudArchiveBeforeLaunch(version, versionRoot)) {
+                        return;
+                    }
+                    if (MindustryCrashRecovery.pending(effectiveDataDir)) {
+                        Platform.runLater(() -> confirmCrashRecoveryLaunch(repo, version, versionRoot,
+                                effectiveDataDir, directConnectAddress));
+                        return;
+                    }
+                    spawnClient(repo, version, versionRoot, directConnectAddress);
+                } finally {
+                    finishPreparation(versionRoot, effectiveDataDir);
+                }
             } catch (Throwable ex) {
                 LOG.warning("Mindustry launch failed", ex);
                 Platform.runLater(() -> {
@@ -455,6 +479,51 @@ public final class MindustryRoutes {
         });
     }
 
+    /// The registry covers live processes, the set covers IO before launch.
+    /// Reserve both paths so two different instances sharing data cannot
+    /// restore over each other while starting.
+    private static boolean beginPreparation(Path root, Path dataDir) {
+        if (reservePaths(root, dataDir, false)) {
+            return true;
+        }
+        boolean busy = isReserved(root, dataDir);
+        Platform.runLater(() -> Controllers.showToast(i18n(busy
+                ? "xenon.mindustry.launch.data_busy" : "xenon.mindustry.launch.already_running")));
+        return false;
+    }
+
+    /// A rename or delete cannot race a launch, a development restart, or
+    /// a backup that may still be writing to the original instance folder.
+    static boolean reserveEdit(Path root, Path dataDir) {
+        return reservePaths(root, dataDir, true);
+    }
+
+    private static boolean isReserved(Path root, Path dataDir) {
+        return PREPARING.contains(root) || PREPARING.contains(dataDir)
+                || FINISHING.contains(root) || FINISHING.contains(dataDir);
+    }
+
+    private static boolean reservePaths(Path root, Path dataDir, boolean editing) {
+        MindustryClientRuntimeRegistry registry = MindustryClientRuntimeRegistry.shared();
+        synchronized (registry) {
+            if (isReserved(root, dataDir) || (editing && ACTIVE_SESSIONS.containsKey(root))
+                    || registry.handleFor(root) != null || registry.isDataDirRunning(dataDir)) {
+                return false;
+            }
+            PREPARING.add(root);
+            PREPARING.add(dataDir);
+            return true;
+        }
+    }
+
+    /// Releases the reservation on failures and after a process takes ownership.
+    static void finishPreparation(Path root, Path dataDir) {
+        synchronized (MindustryClientRuntimeRegistry.shared()) {
+            PREPARING.remove(root);
+            PREPARING.remove(dataDir);
+        }
+    }
+
     /// Restarts an instance for the development workflow.
     ///
     /// A live process is destroyed and relaunched on exit; a stopped instance
@@ -467,19 +536,39 @@ public final class MindustryRoutes {
         if (id == null || id.isBlank()) {
             return;
         }
-        MindustryClientRuntimeRegistry.RuntimeHandle handle =
-                MindustryClientRuntimeRegistry.shared().snapshot().get(id);
-        if (handle != null && handle.isAlive()) {
-            DEV_RESTARTS.add(id);
-            handle.destroy();
-            return;
+        XenonGameRepository repo = MindustryImportFlow.repositoryForVersion(version);
+        Path versionRoot = repo.getVersionRoot(version);
+        MindustryClientRuntimeRegistry registry = MindustryClientRuntimeRegistry.shared();
+        synchronized (registry) {
+            MindustryClientRuntimeRegistry.RuntimeHandle handle = registry.handleFor(versionRoot);
+            if (handle != null) {
+                if (DEV_RESTARTS.putIfAbsent(versionRoot, new PendingRestart(handle.pid(), repo, version)) == null) {
+                    handle.destroy();
+                }
+                return;
+            }
         }
+        startDevelopmentClient(repo, version, versionRoot);
+    }
+
+    /// A failed restart ends the still-open session and its backup timer.
+    private static void startDevelopmentClient(XenonGameRepository repo, MindustryVersion version, Path root) {
         Schedulers.io().execute(() -> {
             try {
-                XenonGameRepository repo = MindustryImportFlow.repositoryForVersion(version);
-                Path versionRoot = repo.getVersionRoot(version);
-                spawnClient(repo, version, versionRoot, null);
+                Path dataDir = MindustryLaunchSaveService.resolveLaunchDataDir(root, version);
+                if (!beginPreparation(root, dataDir)) {
+                    if (MindustryClientRuntimeRegistry.shared().handleFor(root) == null) {
+                        closePlaytimeSession(root, version.getId());
+                    }
+                    return;
+                }
+                try {
+                    spawnClient(repo, version, root, null);
+                } finally {
+                    finishPreparation(root, dataDir);
+                }
             } catch (Throwable ex) {
+                closePlaytimeSession(root, version.getId());
                 LOG.warning("Development restart failed", ex);
                 reportDevRestartFailure(ex);
             }
@@ -509,91 +598,77 @@ public final class MindustryRoutes {
     /// @param id instance id
     /// @return whether the next exit belongs to a development restart
     public static boolean isDevRestarting(String id) {
-        return id != null && DEV_RESTARTS.contains(id);
+        return id != null && DEV_RESTARTS.values().stream()
+                .anyMatch(pending -> id.equals(pending.version().getId()));
     }
 
-    /// Creates an automatic save backup when the session was long enough.
-    ///
-    /// The threshold and retention count are per instance. Only live `.msav`
-    /// files are backed up; the `backups/` directory itself is never copied and
-    /// old automatic copies beyond the retention count are pruned.
-    private static void autoBackupAfterExit(String id, Path versionRoot, Path dataDir) {
-        java.time.Instant startedAt = LAUNCH_STARTED.remove(id);
-        MindustryVersion version = get(id).orElse(null);
-        if (version == null || !version.isAutoBackupEnabled() || startedAt == null) {
+    /// Capture only the fields used for exit processing. A profile switch or
+    /// an edit to the selected ZIP must not redirect a running session.
+    static MindustryVersion exitPolicy(MindustryVersion version, Path versionRoot) {
+        MindustryVersion copy = new MindustryVersion();
+        copy.setId(version.getId());
+        copy.setName(version.getName());
+        copy.setBuild(version.getBuild());
+        copy.setRepositoryRoot(versionRoot.getParent());
+        copy.setDataDirPolicy(version.getDataDirPolicy());
+        copy.setCustomDataDir(version.getCustomDataDir());
+        copy.setLaunchSaveFile(version.getLaunchSaveFile());
+        copy.setCloudMode(version.getCloudMode());
+        copy.setCloudAutoSync(version.isCloudAutoSync());
+        copy.setCloudArchiveSlotId(version.getCloudArchiveSlotId());
+        copy.setAutoBackupEnabled(version.isAutoBackupEnabled());
+        copy.setAutoBackupMinMinutes(version.getAutoBackupMinMinutes());
+        copy.setAutoBackupKeep(version.getAutoBackupKeep());
+        return copy;
+    }
+
+    /// Keep both paths reserved until the backup and any automatic upload
+    /// finish. A rapid relaunch must not restore over a running upload.
+    private static void finishGameData(MindustryVersion policy, Path root, Instant startedAt,
+                                       MindustryClientRuntimeRegistry.Exited exit) {
+        Duration elapsed = Duration.between(startedAt, Instant.now());
+        Path dataDir = exit.dataDir().toAbsolutePath().normalize();
+        boolean upload = canUpload(policy, root, exit);
+        if (!upload && (!policy.isAutoBackupEnabled() || elapsed.toMinutes() < policy.getAutoBackupMinMinutes())) {
             return;
         }
-        long minutes = java.time.Duration.between(startedAt, java.time.Instant.now()).toMinutes();
-        if (minutes < version.getAutoBackupMinMinutes()) {
-            return;
-        }
-        Schedulers.io().execute(() -> {
+        FINISHING.add(root);
+        FINISHING.add(dataDir);
+        CompletableFuture.runAsync(() -> {
             try {
-                Path saves = dataDir.resolve("saves");
-                if (!java.nio.file.Files.isDirectory(saves)) {
-                    return;
-                }
-                SaveBackupService service = new SaveBackupService(saves);
-                try (var stream = java.nio.file.Files.list(saves)) {
-                    for (Path save : stream.filter(path -> path.getFileName().toString()
-                            .toLowerCase(java.util.Locale.ROOT).endsWith(".msav")).toList()) {
-                        try {
-                            SaveSummary summary = SaveFileReader.readHeaderLenient(save);
-                            service.backup(summary);
-                        } catch (IOException e) {
-                            LOG.info("Auto backup skipped for " + save.getFileName()
-                                    + ": " + e.getMessage());
-                        }
-                    }
-                }
-                pruneAutoBackups(saves.resolve(SaveBackupService.BACKUPS_SUBDIR),
-                        version.getAutoBackupKeep());
-                LOG.info("Automatic save backup completed for " + id);
+                SaveBackupService.backupAfterExit(policy, dataDir, elapsed);
             } catch (IOException e) {
-                LOG.warning("Automatic save backup failed for " + id, e);
+                LOG.warning("Automatic save backup failed for " + policy.getId(), e);
+            }
+            if (upload) {
+                syncCloudArchiveAfterExit(policy, root);
+            }
+        }, Schedulers.io()).whenComplete((unused, error) -> {
+            FINISHING.remove(root);
+            FINISHING.remove(dataDir);
+            if (error != null) {
+                LOG.warning("Post-exit tasks failed for " + policy.getId(), error);
             }
         });
     }
 
-    /// Keeps only the newest automatic copies of each base save name.
-    private static void pruneAutoBackups(Path backups, int keep) throws IOException {
-        if (!java.nio.file.Files.isDirectory(backups)) {
-            return;
-        }
-        Map<String, java.util.List<Path>> byBase = new java.util.HashMap<>();
-        try (var stream = java.nio.file.Files.list(backups)) {
-            for (Path path : stream.filter(java.nio.file.Files::isRegularFile).toList()) {
-                String name = path.getFileName().toString();
-                String base = name.replaceFirst("-\\d{8}-\\d{6}\\.msav$", "");
-                byBase.computeIfAbsent(base, ignored -> new java.util.ArrayList<>()).add(path);
-            }
-        }
-        for (java.util.List<Path> copies : byBase.values()) {
-            copies.sort(java.util.Comparator.comparing(
-                    path -> path.getFileName().toString(), java.util.Comparator.reverseOrder()));
-            for (int index = keep; index < copies.size(); index++) {
-                try {
-                    java.nio.file.Files.deleteIfExists(copies.get(index));
-                } catch (IOException e) {
-                    LOG.info("Cannot prune backup " + copies.get(index) + ": " + e.getMessage());
-                }
-            }
-        }
-    }
-
-    /// Pulls a newer cloud archive before the game starts.
-    ///
-    /// Runs on the launch IO thread, so a failure never blocks the game: the
-    /// error is reported as a toast and the local instance starts unchanged.
-    private static void syncCloudArchiveBeforeLaunch(MindustryVersion version, Path versionRoot) {
-        if (!version.isCloudAutoSync() || isDevRestarting(version.getId())) {
-            return;
+    /// Missing Mods after a restore require explicit attention before playing.
+    /// A network outage still permits an offline launch.
+    private static boolean syncCloudArchiveBeforeLaunch(MindustryVersion version, Path versionRoot) {
+        if (!version.isCloudAutoSync() || DEV_RESTARTS.containsKey(versionRoot)) {
+            return true;
         }
         try {
             MindustryCloudArchiveService service = new MindustryCloudArchiveService(
                     CommunityServices.cloudSaves(), version, versionRoot);
             var result = service.preLaunch();
             if (result.outcome() == Outcome.RESTORED) {
+                if (!result.missingMods().isEmpty()) {
+                    Platform.runLater(() -> Controllers.dialog(
+                            i18n("xenon.cloud.archive.missing", String.join(", ", result.missingMods())),
+                            i18n("message.warning"), MessageDialogPane.MessageType.WARNING));
+                    return false;
+                }
                 Platform.runLater(() -> Controllers.showToast(
                         i18n("xenon.cloud.archive.restored")));
             } else if (result.outcome() == Outcome.CONFLICT) {
@@ -605,32 +680,40 @@ public final class MindustryRoutes {
             Platform.runLater(() -> Controllers.showToast(
                     i18n("xenon.cloud.archive.failed", MdtbbsMessages.describe(e))));
         }
+        return true;
+    }
+
+    /// Only upload from the same directory used by the exiting process.
+    static boolean canUpload(MindustryVersion version, Path versionRoot,
+                             MindustryClientRuntimeRegistry.Exited exit) {
+        return exit.allowsCloudUpload() && version.isCloudAutoSync()
+                && version.getCloudMode() == MindustryVersion.CloudMode.INSTANCE_ARCHIVE
+                && !version.getCloudArchiveSlotId().isBlank()
+                && MindustryCloudArchiveService.supportsArchive(version)
+                && exit.id().equals(version.getId())
+                && versionRoot.toAbsolutePath().normalize().getParent().equals(version.getRepositoryRoot())
+                && MindustryLaunchSaveService.resolveLaunchDataDir(versionRoot, version)
+                        .toAbsolutePath().normalize().equals(exit.dataDir().toAbsolutePath().normalize());
     }
 
     /// Uploads the instance archive after a normal exit.
-    private static void syncCloudArchiveAfterExit(String id, Path versionRoot) {
-        MindustryVersion version = get(id).orElse(null);
-        if (version == null || !version.isCloudAutoSync()) {
-            return;
-        }
-        Schedulers.io().execute(() -> {
-            try {
-                MindustryCloudArchiveService service = new MindustryCloudArchiveService(
-                        CommunityServices.cloudSaves(), version, versionRoot);
-                var result = service.postExit();
-                if (result.outcome() == Outcome.UPLOADED) {
-                    Platform.runLater(() -> Controllers.showToast(
-                            i18n("xenon.cloud.archive.uploaded")));
-                } else if (result.outcome() == Outcome.CONFLICT) {
-                    Platform.runLater(() -> Controllers.showToast(
-                            i18n("xenon.cloud.archive.conflict")));
-                }
-            } catch (IOException e) {
-                LOG.warning("Cloud archive post-exit sync failed", e);
+    private static void syncCloudArchiveAfterExit(MindustryVersion version, Path versionRoot) {
+        try {
+            MindustryCloudArchiveService service = new MindustryCloudArchiveService(
+                    CommunityServices.cloudSaves(), version, versionRoot);
+            var result = service.postExit();
+            if (result.outcome() == Outcome.UPLOADED) {
                 Platform.runLater(() -> Controllers.showToast(
-                        i18n("xenon.cloud.archive.failed", MdtbbsMessages.describe(e))));
+                        i18n("xenon.cloud.archive.uploaded")));
+            } else if (result.outcome() == Outcome.CONFLICT) {
+                Platform.runLater(() -> Controllers.showToast(
+                        i18n("xenon.cloud.archive.conflict")));
             }
-        });
+        } catch (IOException e) {
+            LOG.warning("Cloud archive post-exit sync failed", e);
+            Platform.runLater(() -> Controllers.showToast(
+                    i18n("xenon.cloud.archive.failed", MdtbbsMessages.describe(e))));
+        }
     }
 
     /// Builds launch options, materializing the save runtime as a side effect.
@@ -666,8 +749,9 @@ public final class MindustryRoutes {
     private static void startClientProcess(MindustryVersion version, Path versionRoot,
                                            LaunchOptions opts) throws Exception {
         String id = version.getId();
-        MindustryClientRuntimeRegistry.shared().launch(id, opts,
-                event -> onClientEvent(versionRoot, event),
+        MindustryVersion policy = exitPolicy(version, versionRoot);
+        MindustryClientRuntimeRegistry.shared().launch(versionRoot, id, opts,
+                event -> onClientEvent(versionRoot, policy, event),
                 line -> LOG.info("[mindustry] " + line),
                 line -> LOG.warning("[mindustry] " + line));
     }
@@ -698,7 +782,7 @@ public final class MindustryRoutes {
                         () -> startSafeModeLaunch(repo, version, versionRoot, effectiveDataDir,
                                 directConnectAddress))
                 .addAction(i18n("xenon.mindustry.modlist.crash.asis"),
-                        () -> startRawLaunch(version, versionRoot, effectiveDataDir,
+                        () -> startRawLaunch(repo, version, versionRoot, effectiveDataDir,
                                 directConnectAddress))
                 .addCancel(null)
                 .build());
@@ -710,6 +794,13 @@ public final class MindustryRoutes {
                                             Path versionRoot, Path effectiveDataDir,
                                             @Nullable String directConnectAddress) {
         Schedulers.io().execute(() -> {
+            if (!effectiveDataDir.equals(MindustryLaunchSaveService.resolveLaunchDataDir(versionRoot, version))) {
+                Platform.runLater(() -> Controllers.showToast(i18n("xenon.mindustry.launch.data_busy")));
+                return;
+            }
+            if (!beginPreparation(versionRoot, effectiveDataDir)) {
+                return;
+            }
             try {
                 // Materialize the runtime before writing state: prepare() may
                 // rebuild the data directory, which would discard a snapshot
@@ -729,22 +820,29 @@ public final class MindustryRoutes {
                             i18n("xenon.mindustry.modlist.crash.safe.failed") + "\n\n" + ex.getMessage(),
                             i18n("message.error"), MessageDialogPane.MessageType.ERROR);
                 });
+            } finally {
+                finishPreparation(versionRoot, effectiveDataDir);
             }
         });
     }
 
     /// Launches with the current configuration after clearing the failed-launch
     /// marker, so the game does not mass-disable mods behind the user's back.
-    private static void startRawLaunch(MindustryVersion version, Path versionRoot,
+    private static void startRawLaunch(XenonGameRepository repo, MindustryVersion version, Path versionRoot,
                                        Path effectiveDataDir,
                                        @Nullable String directConnectAddress) {
         Schedulers.io().execute(() -> {
+            if (!effectiveDataDir.equals(MindustryLaunchSaveService.resolveLaunchDataDir(versionRoot, version))) {
+                Platform.runLater(() -> Controllers.showToast(i18n("xenon.mindustry.launch.data_busy")));
+                return;
+            }
+            if (!beginPreparation(versionRoot, effectiveDataDir)) {
+                return;
+            }
             try {
                 // Build first so a runtime rebuild cannot resurrect the
                 // archive's launchid.dat after the marker was cleared.
-                LaunchOptions opts = buildClientOptions(
-                        MindustryImportFlow.repositoryForVersion(version), version,
-                        directConnectAddress);
+                LaunchOptions opts = buildClientOptions(repo, version, directConnectAddress);
                 Files.deleteIfExists(effectiveDataDir.resolve(MindustryCrashRecovery.LAUNCH_MARKER_NAME));
                 startClientProcess(version, versionRoot, opts);
             } catch (Throwable ex) {
@@ -757,16 +855,18 @@ public final class MindustryRoutes {
                             i18n("xenon.mindustry.launch.failed") + "\n\n" + ex.getMessage(),
                             i18n("message.error"), MessageDialogPane.MessageType.ERROR);
                 });
+            } finally {
+                finishPreparation(versionRoot, effectiveDataDir);
             }
         });
     }
 
-    private static void onClientEvent(Path versionRoot, MindustryClientRuntimeRegistry.ClientEvent event) {
+    private static void onClientEvent(Path versionRoot, MindustryVersion policy,
+                                      MindustryClientRuntimeRegistry.ClientEvent event) {
         if (event instanceof MindustryClientRuntimeRegistry.Started started) {
             LOG.info("Mindustry process started: id=" + started.id() + ", pid=" + started.pid());
             CommunityServices.presence().publishPlaying(started.id(), null, null);
-            if (ACTIVE_SESSIONS.putIfAbsent(started.id(), started.pid()) == null) {
-                LAUNCH_STARTED.putIfAbsent(started.id(), java.time.Instant.now());
+            if (ACTIVE_SESSIONS.putIfAbsent(versionRoot, new SessionStart(started.pid(), Instant.now())) == null) {
                 openPlaytimeSession(versionRoot, started.id(), started.pid());
             }
         } else if (event instanceof MindustryClientRuntimeRegistry.AlreadyRunning alreadyRunning) {
@@ -776,37 +876,20 @@ public final class MindustryRoutes {
         } else if (event instanceof MindustryClientRuntimeRegistry.Exited exited) {
             LOG.info("Mindustry process exited: id=" + exited.id() + ", pid=" + exited.pid()
                     + ", code=" + exited.exitCode());
-            if (DEV_RESTARTS.remove(exited.id())) {
-                LAUNCH_STARTED.remove(exited.id());
-                // A development rebuild asked for this exit: keep the playtime
-                // session and presence alive, skip cloud/backup processing, and
-                // spawn the replacement without user-facing error dialogs.
-                MindustryVersion version = get(exited.id()).orElse(null);
-                if (version != null) {
-                    Schedulers.io().execute(() -> {
-                        try {
-                            XenonGameRepository repo =
-                                    MindustryImportFlow.repositoryForVersion(version);
-                            spawnClient(repo, version, repo.getVersionRoot(version));
-                        } catch (Throwable ex) {
-                            LOG.warning("Development restart failed", ex);
-                            reportDevRestartFailure(ex);
-                        }
-                    });
-                }
+            PendingRestart restart = DEV_RESTARTS.remove(versionRoot);
+            if (restart != null && restart.pid() == exited.pid()) {
+                startDevelopmentClient(restart.repository(), restart.version(), versionRoot);
                 return;
             }
-            if (!exited.reloadExit()) {
-                // Mindustry restarts itself after mod changes; the session stays
-                // open until the replacement process exits for good.
-                closePlaytimeSession(versionRoot, exited.id());
-                autoBackupAfterExit(exited.id(), versionRoot, exited.dataDir());
-                syncCloudArchiveAfterExit(exited.id(), versionRoot);
+            if (exited.reloadExit()) {
+                return;
             }
-            CommunityServices.presence().clearPlaying();
+            SessionStart session = closePlaytimeSession(versionRoot, exited.id());
+            if (session != null) {
+                finishGameData(policy, versionRoot, session.time(), exited);
+            }
             refreshOpenModPanes(exited.id());
-            boolean userTerminated = USER_TERMINATED.remove(exited.id());
-            if (exited.exitCode() != 0 && !userTerminated) {
+            if (exited.exitCode() != 0 && !exited.terminationRequested()) {
                 Platform.runLater(() -> Controllers.dialog(new MessageDialogPane.Builder(
                                 i18n("xenon.mindustry.launch.exited_abnormally", exited.exitCode())
                                         + formatRecentLines(exited.recentLines()),
@@ -819,6 +902,7 @@ public final class MindustryRoutes {
         } else if (event instanceof MindustryClientRuntimeRegistry.WindowlessProcessTerminated terminated) {
             LOG.warning("Terminated windowless Mindustry process: id=" + terminated.id()
                     + ", pid=" + terminated.pid());
+            DEV_RESTARTS.remove(versionRoot);
             if (!terminated.relaunching()) {
                 closePlaytimeSession(versionRoot, terminated.id());
             }
@@ -836,7 +920,7 @@ public final class MindustryRoutes {
                     + ", pid=" + noWindow.pid());
             Platform.runLater(() -> {
                 MindustryClientRuntimeRegistry.RuntimeHandle handle =
-                        MindustryClientRuntimeRegistry.shared().snapshot().get(noWindow.id());
+                        MindustryClientRuntimeRegistry.shared().handleFor(versionRoot);
                 MessageDialogPane.Builder builder = new MessageDialogPane.Builder(
                         i18n("xenon.mindustry.launch.no_window")
                                 + formatRecentLines(noWindow.recentLines()),
@@ -844,11 +928,8 @@ public final class MindustryRoutes {
                         MessageDialogPane.MessageType.WARNING)
                         .addAction(i18n("xenon.mindustry.launch.open_log"),
                                 () -> openLastLog(noWindow.dataDir(), noWindow.launchLogFile()));
-                if (handle != null && handle.isAlive()) {
-                    builder.addAction(i18n("xenon.mindustry.launch.end_process"), () -> {
-                        USER_TERMINATED.add(noWindow.id());
-                        handle.forceDestroy();
-                    });
+                if (handle != null && handle.isAlive() && handle.pid() == noWindow.pid()) {
+                    builder.addAction(i18n("xenon.mindustry.launch.end_process"), handle::forceDestroy);
                 }
                 builder.ok(null);
                 Controllers.dialog(builder.build());
@@ -891,19 +972,23 @@ public final class MindustryRoutes {
     ///
     /// @param versionRoot instance root that owns the playtime log
     /// @param id Mindustry instance id whose session is closed
-    private static void closePlaytimeSession(Path versionRoot, String id) {
-        Long sessionPid = ACTIVE_SESSIONS.remove(id);
-        if (sessionPid == null) {
-            return;
+    private static @Nullable SessionStart closePlaytimeSession(Path versionRoot, String id) {
+        SessionStart session = ACTIVE_SESSIONS.remove(versionRoot);
+        if (session == null) {
+            return null;
+        }
+        if (ACTIVE_SESSIONS.isEmpty()) {
+            CommunityServices.presence().clearPlaying();
         }
         Schedulers.io().execute(() -> {
             try {
                 new MindustryPlaytimeStore(versionRoot)
-                        .recordEnd(sessionPid, System.currentTimeMillis());
+                        .recordEnd(session.pid(), System.currentTimeMillis());
             } catch (IOException ex) {
                 LOG.warning("Failed to record Mindustry playtime end for " + id, ex);
             }
         });
+        return session;
     }
 
     private static void refreshOpenModPanes(String id) {
@@ -970,11 +1055,22 @@ public final class MindustryRoutes {
     /// @param profile the profile whose list is refreshed
     /// @param version the instance to delete
     public static void deleteVersion(Profile profile, MindustryVersion version) {
+        XenonGameRepository repo = MindustryImportFlow.repositoryForVersion(version);
+        String id = version.getId();
         JFXButton confirm = new JFXButton(i18n("button.delete"));
         confirm.getStyleClass().add("dialog-error");
         confirm.setOnAction(e -> Schedulers.io().execute(() -> {
             try {
-                MindustryImportFlow.repositoryForVersion(version).delete(version.getId());
+                Path root = repo.getVersionRoot(id);
+                Path data = MindustryLaunchSaveService.resolveLaunchDataDir(root, version);
+                if (!reserveEdit(root, data)) {
+                    throw new IOException(i18n("xenon.mindustry.launch.data_busy"));
+                }
+                try {
+                    repo.delete(id);
+                } finally {
+                    finishPreparation(root, data);
+                }
                 Platform.runLater(() -> {
                     Controllers.showToast(i18n("message.success"));
                     Profiles.notifyVersionsChanged(profile);

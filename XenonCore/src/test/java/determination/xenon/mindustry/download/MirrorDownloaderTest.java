@@ -190,4 +190,11 @@ public final class MirrorDownloaderTest {
             executor.shutdownNow();
         }
     }
+
+    @Test
+    public void directCandidateRespectsBothPreferenceTiers() {
+        assertEquals(0, MirrorDownloader.directIndex(MindustryDownloadSource.PREFER_OFFICIAL, 2));
+        assertEquals(2, MirrorDownloader.directIndex(MindustryDownloadSource.PREFER_DOMESTIC, 2));
+        assertEquals(0, MirrorDownloader.directIndex(MindustryDownloadSource.PREFER_DOMESTIC, 0));
+    }
 }

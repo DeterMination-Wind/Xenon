@@ -170,7 +170,7 @@ public final class MindustryCloudSyncService {
     /// Whether a path must be excluded from the fingerprint.
     private static boolean isExcluded(Path dataDir, Path path) {
         String relative = dataDir.relativize(path).toString().replace('\\', '/');
-        return relative.startsWith("saves/backups/")
+        return relative.regionMatches(true, 0, "saves/backups/", 0, "saves/backups/".length())
                 || relative.startsWith(".xenon-cloud-staging-")
                 || relative.equals(MindustryCloudSyncBaseline.FILE_NAME);
     }

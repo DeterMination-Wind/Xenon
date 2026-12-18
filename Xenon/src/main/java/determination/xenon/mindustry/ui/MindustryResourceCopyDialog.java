@@ -61,7 +61,15 @@ import static determination.xenon.util.logging.Logger.LOG;
 @NotNullByDefault
 public final class MindustryResourceCopyDialog {
 
-    private record TargetOption(MindustryVersion version, Path targetDir, Path trashRoot) {
+    private record TargetOption(MindustryVersion version, Path versionRoot, Path targetDir, Path trashRoot) {
+        /// Plan against the actual ZIP contents so Fill / Update can see existing resources.
+        void ensureActive(ResourceKind kind) throws IOException {
+            Path dataDir = MindustryLaunchSaveService.ensureLaunchDataDir(versionRoot, version);
+            if (!kind.resolveDir(dataDir).toAbsolutePath().normalize().equals(targetDir)) {
+                throw new IOException("The target archive changed during resource copy");
+            }
+        }
+
         String displayLabel() {
             String build = version.getBuild() > 0 ? " (v" + version.getBuild() + ")" : "";
             return version.getName() + build;
@@ -185,6 +193,7 @@ public final class MindustryResourceCopyDialog {
             int gen = planGen.incrementAndGet();
             Schedulers.io().execute(() -> {
                 try {
+                    target.ensureActive(kind);
                     CopyPlan plan = CrossInstanceResourceCopyService.plan(
                             normSource, target.targetDir(), kind, filesCopy, mode);
                     Platform.runLater(() -> {
@@ -228,6 +237,7 @@ public final class MindustryResourceCopyDialog {
 
             Schedulers.io().execute(() -> {
                 try {
+                    target.ensureActive(kind);
                     CopyResult result = CrossInstanceResourceCopyService.execute(plan, target.trashRoot());
                     Platform.runLater(() -> {
                         layout.fireEvent(new DialogCloseEvent());
@@ -267,7 +277,6 @@ public final class MindustryResourceCopyDialog {
                 targetBox.setItems(FXCollections.observableArrayList(options));
                 targetBox.setDisable(false);
                 targetBox.getSelectionModel().selectFirst();
-                recomputePlan.run();
             });
         });
     }
@@ -279,16 +288,12 @@ public final class MindustryResourceCopyDialog {
             try {
                 XenonGameRepository repo = MindustryImportFlow.repositoryForVersion(v);
                 Path versionRoot = repo.getVersionRoot(v);
-                Path baseDataDir = v.resolveDataDir(versionRoot);
-                Path effectiveDataDir = kind == ResourceKind.SAVES
-                        ? baseDataDir
-                        : MindustryLaunchSaveService.resolveLaunchDataDir(
-                                versionRoot, baseDataDir, v.getLaunchSaveFile());
+                Path effectiveDataDir = MindustryLaunchSaveService.resolveLaunchDataDir(versionRoot, v);
                 Path candidateDir = kind.resolveDir(effectiveDataDir).toAbsolutePath().normalize();
                 if (isSameDirQuietly(normSource, candidateDir)) {
                     continue;
                 }
-                options.add(new TargetOption(v, candidateDir, repo.getVersionsRoot().getParent()));
+                options.add(new TargetOption(v, versionRoot, candidateDir, repo.getVersionsRoot().getParent()));
             } catch (Exception ex) {
                 LOG.warning("Skipping candidate target instance " + v.getId() + ": " + ex.getMessage());
             }

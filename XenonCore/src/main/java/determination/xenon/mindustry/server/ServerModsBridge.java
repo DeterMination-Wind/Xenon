@@ -20,17 +20,25 @@ package determination.xenon.mindustry.server;
 import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.mindustry.mod.MindustryLocalMod;
 import determination.xenon.mindustry.mod.MindustryModManager;
+import determination.xenon.mindustry.mod.ModInstallPlan;
+import determination.xenon.mindustry.save.MindustryLaunchSaveService;
 import determination.xenon.util.logging.Logger;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.UnmodifiableView;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
 
 /**
  * Adapter that hands the existing W5.1 {@link MindustryModManager} a
@@ -43,6 +51,7 @@ import java.util.Objects;
  * fresh manager pointed at it. Each call returns a new manager
  * instance — the manager itself holds no state worth caching.</p>
  */
+@NotNullByDefault
 public final class ServerModsBridge {
 
     private ServerModsBridge() {
@@ -72,44 +81,63 @@ public final class ServerModsBridge {
         return new MindustryModManager(modsDir);
     }
 
-    /// Copy the current mod set from a client instance into `inst`.
-    ///
-    /// Existing files in the target `mods/` directory are removed first so the
-    /// server ends up mirroring the chosen client instance as closely as the
-    /// on-disk archive set allows.
+    /// The source, destination and precise changes the user is being asked to approve.
+    public record SyncPlan(Path source, Path target, ModInstallPlan changes) {
+    }
+
+    /// Inspect the active client (including selected save runtimes) without
+    /// creating or removing server files. Reject a missing or empty selection
+    /// instead of interpreting it as authorization to erase the server.
+    public static SyncPlan previewSync(ServerInstance inst, ServerInstanceManager mgr,
+                                       MindustryVersion clientVersion, Path clientVersionRoot) throws IOException {
+        Path source = MindustryLaunchSaveService.ensureLaunchDataDir(clientVersionRoot, clientVersion)
+                .resolve("mods").toAbsolutePath().normalize();
+        Path target = inst.resolveDataDir(mgr.getServerRoot(inst.getId()))
+                .resolve("mods").toAbsolutePath().normalize();
+        checkDirectories(source, target);
+
+        Map<Path, String> incoming = new LinkedHashMap<>();
+        Set<String> ids = new HashSet<>();
+        // scanAll places enabled entries first and marks the game's duplicate losers.
+        for (MindustryLocalMod mod : new MindustryModManager(source).scanAll()) {
+            if (mod.isUnparsable() || mod.getInternalName().isBlank()) {
+                throw new IOException("Unreadable client Mod: " + mod.getFile());
+            }
+            if (mod.isIgnoredByDuplicate() || !ids.add(mod.getInternalName())) continue;
+            String name = mod.getFile().getFileName().toString();
+            if (!mod.isEnabled() && !name.toLowerCase(Locale.ROOT).endsWith(".disabled")) {
+                name += ".disabled";
+            }
+            incoming.put(mod.getFile(), name);
+        }
+        if (incoming.isEmpty()) {
+            throw new IOException("No client Mods to sync from " + source);
+        }
+        return new SyncPlan(source, target, ModInstallPlan.prepare(target, incoming));
+    }
+
+    /// Validate both paths again after the confirmation dialog.
+    private static void checkDirectories(Path source, Path target) throws IOException {
+        if (!Files.isDirectory(source) || !Files.isReadable(source)) {
+            throw new IOException("Cannot read client Mods directory: " + source);
+        }
+        if (source.equals(target) || (Files.exists(target) && Files.isSameFile(source, target))) {
+            throw new IOException("Client and server use the same Mods directory: " + source);
+        }
+    }
+
+    /// Apply only the approved changes, retaining displaced archives for recovery.
+    public static Optional<Path> applySync(SyncPlan plan) throws IOException {
+        checkDirectories(plan.source(), plan.target());
+        return plan.changes().commit();
+    }
+
+    /// Merge client Mods into the server. Unrelated plugins and files stay untouched.
     public static void syncFromClient(ServerInstance inst,
                                       ServerInstanceManager mgr,
                                       MindustryVersion clientVersion,
                                       Path clientVersionRoot) throws IOException {
-        Objects.requireNonNull(inst, "inst");
-        Objects.requireNonNull(mgr, "mgr");
-        Objects.requireNonNull(clientVersion, "clientVersion");
-        Objects.requireNonNull(clientVersionRoot, "clientVersionRoot");
-
-        Path sourceModsDir = clientVersion.resolveDataDir(clientVersionRoot).resolve("mods");
-        Path targetModsDir = inst.resolveDataDir(mgr.getServerRoot(inst.getId())).resolve("mods");
-        Files.createDirectories(targetModsDir);
-
-        try (var stream = Files.list(targetModsDir)) {
-            for (Path file : stream.toList()) {
-                if (Files.isRegularFile(file)) {
-                    Files.deleteIfExists(file);
-                }
-            }
-        }
-
-        if (!Files.isDirectory(sourceModsDir)) {
-            return;
-        }
-        try (var stream = Files.list(sourceModsDir)) {
-            for (Path file : stream.toList()) {
-                if (!Files.isRegularFile(file)) {
-                    continue;
-                }
-                Files.copy(file, targetModsDir.resolve(file.getFileName().toString()),
-                        StandardCopyOption.REPLACE_EXISTING);
-            }
-        }
+        applySync(previewSync(inst, mgr, clientVersion, clientVersionRoot));
     }
 
     /// Snapshot of local mods currently installed for `inst`.

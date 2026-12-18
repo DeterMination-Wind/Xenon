@@ -20,7 +20,9 @@ package determination.xenon.mindustry.install;
 import determination.xenon.mindustry.DataDirectoryPolicy;
 import determination.xenon.mindustry.MindustryImportFlow;
 import determination.xenon.mindustry.MindustryVersion;
+import determination.xenon.mindustry.XenonGameRepository;
 import determination.xenon.mindustry.download.MindustryRemoteVersion;
+import determination.xenon.ui.Controllers;
 import determination.xenon.ui.wizard.WizardController;
 import determination.xenon.ui.wizard.WizardPage;
 import determination.xenon.util.SettingsMap;
@@ -37,6 +39,8 @@ import javafx.scene.layout.VBox;
 import javafx.util.StringConverter;
 import org.jetbrains.annotations.Nullable;
 
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.util.Locale;
 
 import static determination.xenon.util.i18n.I18n.i18n;
@@ -108,15 +112,16 @@ public final class IsolationPage extends VBox implements WizardPage {
         next.setDefaultButton(true);
         next.setOnAction(e -> {
             String id = idField.getText() == null ? "" : idField.getText().trim();
-            if (id.isEmpty() || !id.matches("[A-Za-z0-9._-]+")) {
+            if (!XenonGameRepository.isValidId(id)) {
+                Controllers.showToast(i18n("install.new_game.malformed"));
                 idField.requestFocus();
                 return;
             }
             determination.xenon.mindustry.XenonGameRepository repository =
                     MindustryImportFlow.currentRepository();
             repository.refresh();
-            if (repository.has(id)
-                    && Boolean.FALSE.equals(controller.getSettings().get(WizardKeys.OVERRIDE_EXISTING))) {
+            if (repository.has(id) || Files.exists(repository.getVersionRoot(id), LinkOption.NOFOLLOW_LINKS)) {
+                Controllers.showToast(i18n("install.new_game.already_exists"));
                 idField.requestFocus();
                 return;
             }

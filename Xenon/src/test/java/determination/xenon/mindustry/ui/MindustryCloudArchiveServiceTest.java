@@ -30,6 +30,7 @@ import determination.xenon.mindustry.cloud.MindustryCloudManifestPlan;
 import determination.xenon.mindustry.community.MdtbbsApiClient;
 import determination.xenon.mindustry.community.MdtbbsApiException;
 import determination.xenon.mindustry.community.MdtbbsCloudSavesClient;
+import determination.xenon.mindustry.save.MindustryLaunchSaveService;
 import determination.xenon.mindustry.ui.MindustryCloudArchiveService.Outcome;
 import determination.xenon.mindustry.ui.MindustryCloudArchiveService.Result;
 import determination.xenon.setting.ConfigHolder;
@@ -101,6 +102,62 @@ public final class MindustryCloudArchiveServiceTest {
             System.clearProperty(MindustryCloudManifestPlan.DELTA_PROPERTY);
         } else {
             System.setProperty(MindustryCloudManifestPlan.DELTA_PROPERTY, delta);
+        }
+    }
+
+    /// First-use upload and restore work on the selected ZIP and never replace the base.
+    @Test
+    public void syncsSelectedArchiveAndKeepsItsOwnBaseline(@TempDir Path root) throws Exception {
+        MindustryVersion version = version();
+        Path base = version.resolveDataDir(root);
+        write(base.resolve("saves/base.msav"), "base".getBytes(StandardCharsets.UTF_8));
+        Path zip = Files.createDirectories(MindustryLaunchSaveService.archivesDir(root)).resolve("world.zip");
+        try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(zip))) {
+            out.putNextEntry(new ZipEntry("saves/selected.msav"));
+            out.write("from-archive".getBytes(StandardCharsets.UTF_8));
+            out.closeEntry();
+        }
+        try (CloudServer server = CloudServer.start()) {
+            server.formats = List.of("manifest");
+            server.archiveHasSnapshot = true;
+            Path baseLine = new MindustryCloudArchiveService(server.client(), version, root).baselineFile();
+            version.setLaunchSaveFile("world.zip");
+            var service = new MindustryCloudArchiveService(server.client(), version, root);
+            assertFalse(baseLine.equals(service.baselineFile()));
+            assertEquals(Outcome.UPLOADED, service.uploadNow("manual").outcome());
+            assertTrue(server.lastManifestBody().contains("saves/selected.msav"));
+            assertFalse(server.lastManifestBody().contains("saves/base.msav"));
+            assertFalse(Files.exists(baseLine));
+            assertTrue(Files.isRegularFile(service.baselineFile()));
+
+            Path runtime = MindustryLaunchSaveService.resolveLaunchDataDir(root, version);
+            Path history = Files.createDirectories(runtime.resolve("saves/backups"));
+            Files.writeString(history.resolve("old.msav"), "previous");
+            byte[] restored = "from-cloud".getBytes(StandardCharsets.UTF_8);
+            server.archiveFiles = List.of(new FixtureFile("saves/selected.msav", restored));
+            assertEquals(Outcome.RESTORED, service.restoreNow().outcome());
+            MindustryLaunchSaveService.prepare(root, base, "world.zip");
+            assertArrayEquals(restored, Files.readAllBytes(runtime.resolve("saves/selected.msav")));
+            assertEquals("previous", Files.readString(history.resolve("old.msav")));
+            assertEquals("base", Files.readString(base.resolve("saves/base.msav")));
+            version.setLaunchSaveFile("another.zip");
+            assertFalse(service.baselineFile().equals(
+                    new MindustryCloudArchiveService(server.client(), version, root).baselineFile()));
+            assertEquals(Outcome.SKIPPED, service.postExit().outcome());
+        }
+    }
+
+    /// A missing archive must fail before any upload or slot mutation.
+    @Test
+    public void refusesEmptyUploadForMissingArchive(@TempDir Path root) throws Exception {
+        MindustryVersion version = version();
+        version.setLaunchSaveFile("missing.zip");
+        try (CloudServer server = CloudServer.start()) {
+            var service = new MindustryCloudArchiveService(server.client(), version, root);
+            Files.createDirectories(MindustryLaunchSaveService.resolveLaunchDataDir(root, version).resolve("mods"));
+            assertEquals(Outcome.SKIPPED, service.postExit().outcome());
+            assertThrows(IOException.class, () -> service.uploadNow("manual"));
+            assertTrue(server.requests().isEmpty());
         }
     }
 

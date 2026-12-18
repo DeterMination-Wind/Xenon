@@ -21,6 +21,7 @@ import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXCheckBox;
 import com.jfoenix.controls.JFXTextField;
 import determination.xenon.mindustry.server.PortChecker;
+import determination.xenon.mindustry.server.ServerConfig;
 import determination.xenon.mindustry.server.ServerInstance;
 import determination.xenon.mindustry.server.ServerInstanceManager;
 import determination.xenon.task.Schedulers;
@@ -57,6 +58,7 @@ import static determination.xenon.util.logging.Logger.LOG;
 public final class MindustryServerSettingsPane extends BorderPane {
 
     private final ServerInstance inst;
+    private final Runnable portSaved;
     private final ServerInstanceManager manager;
 
     private final JFXTextField nameField = new JFXTextField();
@@ -73,6 +75,11 @@ public final class MindustryServerSettingsPane extends BorderPane {
     private final Label status = new Label();
 
     public MindustryServerSettingsPane(ServerInstance inst, ServerInstanceManager manager) {
+        this(inst, manager, () -> {});
+    }
+
+    MindustryServerSettingsPane(ServerInstance inst, ServerInstanceManager manager, Runnable portSaved) {
+        this.portSaved = portSaved;
         this.inst = inst;
         this.manager = manager;
         setPadding(new Insets(12));
@@ -134,7 +141,7 @@ public final class MindustryServerSettingsPane extends BorderPane {
     private void populate() {
         nameField.setText(inst.getName());
         jarField.setText(nullToEmpty(inst.getJarPath()));
-        portField.setText(String.valueOf(inst.getPort()));
+        refreshPort();
         javaHomeField.setText(nullToEmpty(inst.getJavaHome()));
         javaReqField.setText(String.valueOf(inst.getJavaReq()));
         jvmArgsField.setText(inst.getJvmArgs());
@@ -145,11 +152,21 @@ public final class MindustryServerSettingsPane extends BorderPane {
         status.setText("");
     }
 
+    /// Keep this editor in sync after a successful save from either tab.
+    void refreshPort() {
+        portField.setText(String.valueOf(inst.getPort()));
+    }
+
     private void save() {
+        int port = parseIntOrDefault(portField.getText(), -1);
+        if (port < 1 || port > 65535) {
+            Controllers.dialog(i18n("xenon.mindustry.server.create.port.invalid"),
+                    i18n("message.warning"), MessageDialogPane.MessageType.WARNING);
+            return;
+        }
         try {
             inst.setName(nameField.getText().trim());
             inst.setJarPath(emptyToNull(jarField.getText()));
-            inst.setPort(parseIntOrDefault(portField.getText(), 6567));
             inst.setJavaHome(emptyToNull(javaHomeField.getText()));
             inst.setJavaReq(parseIntOrDefault(javaReqField.getText(), 17));
             inst.setJvmArgs(jvmArgsField.getText() == null ? "" : jvmArgsField.getText().trim());
@@ -164,9 +181,12 @@ public final class MindustryServerSettingsPane extends BorderPane {
         }
         Schedulers.io().execute(() -> {
             try {
-                manager.save(inst);
+                ServerConfig update = new ServerConfig();
+                update.set("port", port);
+                manager.save(inst, update);
                 Platform.runLater(() -> {
                     status.setText(i18n("xenon.mindustry.server.settings.saved"));
+                    portSaved.run();
                     Controllers.showToast(i18n("message.success"));
                 });
             } catch (IOException ex) {
@@ -186,7 +206,7 @@ public final class MindustryServerSettingsPane extends BorderPane {
      */
     private void checkPortFree() {
         int port = parseIntOrDefault(portField.getText(), -1);
-        if (port < 1) {
+        if (port < 1 || port > 65535) {
             status.setText(i18n("xenon.mindustry.server.create.port.invalid"));
             return;
         }

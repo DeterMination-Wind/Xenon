@@ -35,6 +35,7 @@ import java.util.zip.ZipOutputStream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /// Verifies Profile-scoped Mindustry repositories and local jar imports.
@@ -80,6 +81,27 @@ public final class MindustryProfileRepositoryTest {
         assertEquals(secondRoot.toAbsolutePath().normalize(),
                 MindustryImportFlow.findVersion(second, "shared").orElseThrow()
                         .getRepositoryRoot().resolve("shared"));
+    }
+
+    /// Importing over another game's folder must never replace its manifest or jar.
+    @Test
+    public void localJarImportRefusesAnUnregisteredDirectory(@TempDir Path tempDir) throws IOException {
+        XenonGameRepository repo = new XenonGameRepository(tempDir.resolve("versions"));
+        Path existing = Files.createDirectories(repo.getVersionRoot("shared"));
+        Path manifest = Files.writeString(existing.resolve("version.json"), "{}");
+        Path original = Files.writeString(existing.resolve("shared.jar"), "unrelated");
+        Path source = tempDir.resolve("build-158.jar");
+        writeJar(source, "build=135");
+        repo.refresh();
+        assertFalse(repo.has("shared"));
+        assertThrows(IOException.class, () -> MindustryLaunchService.importLocalJar(repo, source, "shared", null));
+        assertEquals("unrelated", Files.readString(original));
+        assertEquals("{}", Files.readString(manifest));
+
+        String freeId = MindustryImportFlow.uniqueId(repo, "shared");
+        assertEquals("shared-2", freeId);
+        MindustryVersion version = MindustryLaunchService.importLocalJar(repo, source, freeId, null);
+        assertEquals(8, version.getJavaReq());
     }
 
     /// A Minecraft version manifest in a shared HMCL directory is not a Mindustry instance.

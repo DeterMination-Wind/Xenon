@@ -375,6 +375,12 @@ val packageWindowsAppImage by tasks.registering(JPackageTask::class) {
     description = "Build the Windows app-image consumed by the single-file bootstrapper"
     dependsOn(collectJpackageInput)
     val dest = windowsAppImageDir.get().asFile
+    // Reuse the platform-specific modules selected by JavaFXUtils. The plain
+    // unclassified jars on the compile classpath contain no Windows natives.
+    val fxModules = configurations.compileClasspath.get().filter {
+        it.name.matches(Regex("""javafx-(base|graphics|controls)-.+-win(?:-x86)?\.jar"""))
+    }
+    inputs.files(fxModules)
     doFirst {
         if (!System.getProperty("os.name").lowercase().contains("win"))
             throw GradleException("packageWindowsAppImage requires running on Windows")
@@ -386,7 +392,31 @@ val packageWindowsAppImage by tasks.registering(JPackageTask::class) {
         dest.mkdirs()
         val args = commonJPackageArgs(shadowJarFile.get().asFile.name, dest)
         args.addAll(listOf("--type", "app-image"))
+        if (!fxModules.isEmpty) {
+            require(fxModules.files.size == 3) { "Expected the three Windows JavaFX modules" }
+            args.addAll(listOf(
+                "--java-options", "--module-path=\$APPDIR/openjfx",
+                "--java-options", "--add-modules=javafx.controls",
+            ))
+        }
         commandLine(listOf(executable!!) + args)
+    }
+    doLast {
+        if (executionResult.get().exitValue != 0) throw GradleException("Windows app-image packaging failed")
+        // Copy after jpackage so the modular jars are not also put on the classpath.
+        val target = dest.resolve("Xenon/app/openjfx")
+        fxModules.forEach { jar ->
+            target.mkdirs()
+            jar.copyTo(target.resolve(jar.name), overwrite = true)
+        }
+        // Keep the expected application hashes inside the payload. Cache
+        // verification should never decompress all the JARs on every launch.
+        val image = dest.resolve("Xenon")
+        val entries = image.resolve("app").walkTopDown().filter { it.isFile }.toList() + image.resolve("Xenon.exe")
+        image.resolve(".app-sha256").writeText(entries.sortedBy { it.path }.joinToString("\n") { file ->
+            val digest = digestFile("SHA-256", file).joinToString("") { "%02x".format(it) }
+            "$digest  ${file.relativeTo(dest).invariantSeparatorsPath}"
+        })
     }
 }
 

@@ -26,6 +26,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -246,16 +247,32 @@ public final class MindustryDownloadPolicy {
                     "Downloaded file size does not match the source manifest: got "
                             + actualSize + " bytes, expected " + expectedSize + " for " + url);
         }
-        if (hash == null) {
-            // The GitHub release API publishes no hash; a matching size is all
-            // that can be checked for those rows.
-            return;
-        }
-        String actualHash = sha256Hex(file);
-        if (!hash.equals(actualHash)) {
-            throw new ArtifactIntegrityException(
-                    "Downloaded file hash does not match the source manifest: got "
-                            + actualHash + ", expected " + hash + " for " + url);
+        verifySha256(file, hash, url);
+    }
+
+    /// Reuses a local game jar only if the feed identifies its exact bytes.
+    /// An archive digest cannot be used for an extracted jar. Verify the
+    /// staged copy so concurrent changes to the source cannot bypass checks.
+    public static boolean tryReuseJar(Path source, Path target, MindustryRemoteVersion.Artifact artifact)
+            throws IOException {
+        String digest = artifact.getHash();
+        if (artifact.isArchive() || digest == null || !Files.isRegularFile(source)) return false;
+        long size = Files.size(source);
+        if (size == 0 || (artifact.getSize() > 0 && size != artifact.getSize())) return false;
+        Path tmp = Files.createTempFile(target.toAbsolutePath().getParent(), "reuse-", ".tmp");
+        try {
+            Files.copy(source, tmp, StandardCopyOption.REPLACE_EXISTING);
+            verify(tmp, "local game jar", artifact.getSize(), digest);
+            try {
+                Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException unsupported) {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+            return true;
+        } catch (ArtifactIntegrityException mismatch) {
+            return false;
+        } finally {
+            Files.deleteIfExists(tmp);
         }
     }
 

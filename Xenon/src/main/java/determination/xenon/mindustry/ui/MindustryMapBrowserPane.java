@@ -27,6 +27,7 @@ import determination.xenon.mindustry.XenonGameRepository;
 import determination.xenon.mindustry.download.ProgressCallback;
 import determination.xenon.mindustry.map.MindustryRemoteMap;
 import determination.xenon.mindustry.map.MindustryTopMapRepository;
+import determination.xenon.mindustry.save.MindustryLaunchSaveService;
 import determination.xenon.mindustry.save.SaveFileReader;
 import determination.xenon.setting.Profiles;
 import determination.xenon.task.Schedulers;
@@ -741,7 +742,7 @@ public final class MindustryMapBrowserPane extends BorderPane implements PageAwa
 
         XenonGameRepository xrepo = MindustryImportFlow.repositoryForVersion(target);
         Path versionRoot = xrepo.getVersionRoot(target);
-        Path mapsDir = target.resolveDataDir(versionRoot).resolve("maps");
+        Path mapsDir = MindustryLaunchSaveService.resolveLaunchDataDir(versionRoot, target).resolve("maps");
         Path defaultTarget = mapsDir.resolve(map.suggestedFileName());
 
         if (Files.exists(defaultTarget)) {
@@ -772,10 +773,18 @@ public final class MindustryMapBrowserPane extends BorderPane implements PageAwa
         Path staging = Path.of(System.getProperty("java.io.tmpdir", "."),
                 "xenon-map-" + map.id() + "-" + System.nanoTime() + ".msav");
 
+        @Nullable String selected = targetVersion == null ? null : targetVersion.getLaunchSaveFile();
         Task<Path> download = new MapDownloadTask(map, staging);
         Task<Void> install = download.thenComposeAsync(Schedulers.io(), file ->
                 Task.runAsync(Schedulers.io(), () -> {
                     try {
+                        if (targetVersion != null) {
+                            if (!Objects.equals(selected, targetVersion.getLaunchSaveFile())) {
+                                throw new IOException("The target archive changed during installation");
+                            }
+                            Path root = MindustryImportFlow.repositoryForVersion(targetVersion).getVersionRoot(targetVersion);
+                            MindustryLaunchSaveService.ensureLaunchDataDir(root, targetVersion);
+                        }
                         SaveFileReader.readHeaderLenient(file);
                         Path parent = targetPath.getParent();
                         if (parent != null) Files.createDirectories(parent);

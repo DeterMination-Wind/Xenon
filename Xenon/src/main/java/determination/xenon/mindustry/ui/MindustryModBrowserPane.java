@@ -24,9 +24,9 @@ import determination.xenon.mindustry.MindustryImportFlow;
 import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.mindustry.XenonGameRepository;
 import determination.xenon.mindustry.download.GitHubAsset;
-import determination.xenon.mindustry.download.HighStarModCache;
 import determination.xenon.mindustry.download.GitHubRelease;
 import determination.xenon.mindustry.download.GitHubReleaseClient;
+import determination.xenon.mindustry.download.HighStarModCache;
 import determination.xenon.mindustry.download.MirrorDownloader;
 import determination.xenon.mindustry.mod.GitHubDirectInstaller;
 import determination.xenon.mindustry.mod.MindustryGameModNaming;
@@ -39,6 +39,7 @@ import determination.xenon.mindustry.mod.MindustryModRankingRepository;
 import determination.xenon.mindustry.mod.MindustryModVersion;
 import determination.xenon.mindustry.mod.MindustryModsIndexRepository;
 import determination.xenon.mindustry.mod.MindustryRemoteMod;
+import determination.xenon.mindustry.save.MindustryLaunchSaveService;
 import determination.xenon.setting.Profiles;
 import determination.xenon.task.Schedulers;
 import determination.xenon.task.Task;
@@ -476,7 +477,7 @@ public final class MindustryModBrowserPane extends BorderPane implements PageAwa
         }
         XenonGameRepository repo = MindustryImportFlow.repositoryForVersion(target);
         Path versionRoot = repo.getVersionRoot(target);
-        Path modsDir = target.resolveDataDir(versionRoot).resolve("mods");
+        Path modsDir = MindustryLaunchSaveService.resolveLaunchDataDir(versionRoot, target).resolve("mods");
 
         Schedulers.io().execute(() -> {
             Map<String, MindustryLocalMod> local;
@@ -927,13 +928,16 @@ public final class MindustryModBrowserPane extends BorderPane implements PageAwa
         // we want any IO failure here to surface synchronously.
         XenonGameRepository xrepo = MindustryImportFlow.repositoryForVersion(target);
         Path versionRoot = xrepo.getVersionRoot(target);
-        Path dataDir = target.resolveDataDir(versionRoot);
+        Path dataDir = MindustryLaunchSaveService.resolveLaunchDataDir(versionRoot, target);
         Path modsDir = dataDir.resolve("mods");
 
         // Stage 1: hit GitHub /releases/latest and collect every asset worth
         // trying, in the order the download stage should try them. Wrapped in
         // a Task so the dialog can show "Resolving..." before the bar starts.
         Task<AssetPick> resolve = Task.supplyAsync(Schedulers.io(), () -> {
+            if (!MindustryLaunchSaveService.ensureLaunchDataDir(versionRoot, target).equals(dataDir)) {
+                throw new IOException("The target archive changed during installation");
+            }
             Files.createDirectories(modsDir);
             GitHubRelease release = specificRelease != null
                     ? specificRelease
@@ -1182,11 +1186,11 @@ public final class MindustryModBrowserPane extends BorderPane implements PageAwa
 
         private void downloadAndVerify(MirrorDownloader downloader, GitHubAsset asset, Path target,
                                        String sourceUrl) throws IOException {
-            downloader.download(sourceUrl, target, asset.getSize(), (read, total) -> {
+            downloader.download(sourceUrl, target, asset.getSize(), asset.getSha256Hex(), (read, total) -> {
                 if (total > 0 && read >= 0) {
                     updateProgress(Math.min(read, total), total);
                 }
-            });
+            }, null);
             if (asset.getSize() > 0) {
                 long actualSize = Files.size(target);
                 if (actualSize != asset.getSize()) {

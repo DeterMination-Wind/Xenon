@@ -19,7 +19,6 @@ package determination.xenon.mindustry.community;
 
 import determination.xenon.mindustry.community.MdtbbsCloudSavesClient.Quota;
 import determination.xenon.mindustry.community.MdtbbsCloudSavesClient.Snapshot;
-import determination.xenon.util.logging.Logger;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
@@ -396,38 +395,12 @@ public final class MindustryCloudSaveSync {
         return remaining <= quota && need <= quota - remaining;
     }
 
-    /// Plans and applies a quota cleanup for one slot.
-    ///
-    /// Every deletion is logged with the snapshot id and its creation time
-    /// *before* the request is sent, because the operation cannot be undone.
-    ///
-    /// @param client      authenticated cloud-save client
-    /// @param slotId      slot the upload targets
-    /// @param neededBytes bytes the pending upload requires
-    /// @return the plan that was applied
-    /// @throws IOException when the quota cannot be read or a deletion fails
+    /// Checks available storage without deleting remote snapshots. Reclaiming
+    /// quota is a separate, explicit action: the service has no transaction
+    /// that can undo a deletion if a subsequent upload fails.
     public static CleanupPlan enforceQuota(MdtbbsCloudSavesClient client, String slotId,
-                                          long neededBytes) throws IOException {
-        Quota quota = client.quota();
-        List<Snapshot> snapshots = client.snapshots(slotId);
-        CleanupPlan plan = planQuotaCleanup(quota, snapshots, neededBytes);
-        if (!plan.sufficient()) {
-            Logger.LOG.warning("Cloud save quota cleanup skipped: deleting "
-                    + plan.deletions().size() + " unpinned snapshot(s) would only free "
-                    + plan.freedBytes() + " bytes, which is insufficient for " + neededBytes + " bytes");
-            return plan;
-        }
-        for (PlannedDeletion deletion : plan.deletions()) {
-            Logger.LOG.info("Cloud save quota cleanup: deleting unpinned snapshot "
-                    + deletion.snapshotId() + " created " + deletion.createdAt()
-                    + " (" + deletion.size() + " bytes, " + deletion.fileName() + ")");
-            client.deleteSnapshot(slotId, deletion.snapshotId());
-        }
-        if (!plan.isEmpty()) {
-            Logger.LOG.info("Cloud save quota cleanup: reclaimed " + plan.freedBytes()
-                    + " bytes; upload still fits=" + plan.sufficient());
-        }
-        return plan;
+                                            long neededBytes) throws IOException {
+        return planQuotaCleanup(client.quota(), List.of(), neededBytes);
     }
 
     /// Computes the lowercase-hex SHA-256 of a file by streaming it.

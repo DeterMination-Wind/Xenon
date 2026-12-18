@@ -416,14 +416,14 @@ public final class MindustryModManager {
         // behind, because no file has been touched yet.
         LinkedHashMap<String, Object> pendingSettings = new LinkedHashMap<>();
         Map<String, Object> previousSettings = new LinkedHashMap<>();
-        Map<String, String> keyOwners = new LinkedHashMap<>();
+        Map<String, List<String>> keyOwners = new LinkedHashMap<>();
         for (MindustryLocalMod mod : targets) {
             String key = enabledSettingKey(mod);
             if (key == null) {
                 continue;
             }
             pendingSettings.put(key, enabled);
-            keyOwners.put(key, mod.getFile().getFileName().toString());
+            keyOwners.computeIfAbsent(key, ignored -> new ArrayList<>()).add(mod.getFile().getFileName().toString());
         }
         boolean settingsPhaseFailed = false;
         if (!pendingSettings.isEmpty()) {
@@ -442,7 +442,9 @@ public final class MindustryModManager {
                 settingsPhaseFailed = true;
                 String message = messageOf(ex);
                 for (String key : pendingSettings.keySet()) {
-                    failures.put(keyOwners.get(key), message);
+                    for (String owner : keyOwners.get(key)) {
+                        failures.put(owner, message);
+                    }
                 }
             }
         }
@@ -477,9 +479,10 @@ public final class MindustryModManager {
             } catch (IOException | RuntimeException ex) {
                 String message = messageOf(ex);
                 for (String key : restoreSettings.keySet()) {
-                    String owner = keyOwners.get(key);
-                    failures.computeIfPresent(owner,
-                            (file, reason) -> reason + " (settings restore failed: " + message + ")");
+                    for (String owner : keyOwners.get(key)) {
+                        failures.computeIfPresent(owner,
+                                (file, reason) -> reason + " (settings restore failed: " + message + ")");
+                    }
                 }
             }
         }
@@ -531,7 +534,7 @@ public final class MindustryModManager {
      * <p>Downloads are staged under temporary names, so callers pass the
      * release asset name (or the picked file name) to keep the installed
      * archive recognizable. Archives that provide the same mod - the same
-     * internal name - are removed first, so installing an update replaces
+     * internal name - are backed up after staging, so an update replaces
      * the previous copy instead of leaving two archives of which Mindustry
      * silently loads only one.</p>
      *
@@ -588,34 +591,15 @@ public final class MindustryModManager {
     /// @return the installed file together with the archives removed as part of the install
     /// @throws IOException if the archive cannot be read or the copy fails
     private InstallResult installArchive(Path archive, String preferredFileName) throws IOException {
-        Files.createDirectories(modsDir);
-
-        String internalName = internalNameOf(archive);
         String desiredName = destinationName(preferredFileName, archive.getFileName().toString());
+        ModInstallPlan plan = ModInstallPlan.prepare(modsDir, Map.of(archive, desiredName));
+        plan.commit();
+        return new InstallResult(plan.destinations().get(0), plan.backups());
+    }
 
-        List<Path> replaced = new ArrayList<>();
-        if (!internalName.isEmpty()) {
-            for (MindustryLocalMod existing : scan()) {
-                Path file = existing.getFile();
-                if (!internalName.equals(existing.getInternalName())) continue;
-                // The destination itself is overwritten in place below.
-                if (file.getFileName().toString().equalsIgnoreCase(desiredName)) continue;
-                if (FileUtils.deleteSafely(file)) {
-                    PARSE_CACHE.remove(file.toAbsolutePath().normalize());
-                    replaced.add(file);
-                }
-            }
-        }
-
-        Path dst = modsDir.resolve(desiredName);
-        if (Files.exists(dst) && !internalName.isEmpty()
-                && !internalName.equals(internalNameOf(dst))) {
-            // Same file name, different mod: never clobber the other archive.
-            dst = numberedSibling(dst);
-        }
-        Files.copy(archive, dst, StandardCopyOption.REPLACE_EXISTING);
-        PARSE_CACHE.remove(dst.toAbsolutePath().normalize());
-        return new InstallResult(dst, List.copyOf(replaced));
+    /// Forget any parsed result when a staged transaction replaces an archive.
+    static void invalidateArchive(Path file) {
+        PARSE_CACHE.remove(file.toAbsolutePath().normalize());
     }
 
     /// Result of unwrapping a bundle archive.
@@ -703,20 +687,6 @@ public final class MindustryModManager {
     }
 
     /**
-     * Reads the archive's internal mod name without keeping the parsed metadata.
-     *
-     * @param archive archive to inspect
-     * @return the normalized internal name, or an empty string when unreadable
-     */
-    private static String internalNameOf(Path archive) {
-        try {
-            return MindustryModParser.parse(archive).getInternalName();
-        } catch (IOException | RuntimeException ex) {
-            return "";
-        }
-    }
-
-    /**
      * Builds a safe destination file name for an installed archive.
      *
      * @param preferredName name requested by the caller; may be blank
@@ -767,24 +737,6 @@ public final class MindustryModManager {
         return name + (sourceName.toLowerCase(Locale.ROOT).endsWith(".jar") ? ".jar" : ".zip");
     }
 
-    /**
-     * Finds a free {@code <stem>-<n><ext>} sibling for a taken destination.
-     *
-     * @param destination desired destination that already exists
-     * @return the first free sibling name, or the destination itself when every candidate is taken
-     */
-    private static Path numberedSibling(Path destination) {
-        String fileName = destination.getFileName().toString();
-        int dot = fileName.lastIndexOf('.');
-        String stem = dot > 0 ? fileName.substring(0, dot) : fileName;
-        String extension = dot > 0 ? fileName.substring(dot) : "";
-        for (int index = 2; index < 1000; index++) {
-            Path candidate = destination.resolveSibling(stem + "-" + index + extension);
-            if (!Files.exists(candidate)) return candidate;
-        }
-        return destination;
-    }
-
     /// Returns whether the file name selects a Mindustry mod archive.
     ///
     /// A trailing `.disabled` is ignored; both `.jar` and `.zip` archives count.
@@ -810,7 +762,8 @@ public final class MindustryModManager {
         Path dst = enabled
                 ? src.resolveSibling(name.substring(0, name.length() - ".disabled".length()))
                 : src.resolveSibling(name + ".disabled");
-        Files.move(src, dst, StandardCopyOption.REPLACE_EXISTING);
+        // A pre-existing sibling may be a different Mod or the only copy of an older version.
+        Files.move(src, dst);
         PARSE_CACHE.remove(src.toAbsolutePath().normalize());
         PARSE_CACHE.remove(dst.toAbsolutePath().normalize());
     }

@@ -27,12 +27,13 @@ import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.mindustry.XenonGameRepository;
 import determination.xenon.mindustry.community.MdtbbsCommunity;
 import determination.xenon.mindustry.community.MdtbbsForumClient;
-import determination.xenon.mindustry.community.MdtbbsGameContentClient;
 import determination.xenon.mindustry.community.MdtbbsGameContentClient.Blueprint;
 import determination.xenon.mindustry.community.MdtbbsGameContentClient.ContentPage;
 import determination.xenon.mindustry.community.MdtbbsGameContentClient.MapItem;
-import determination.xenon.mindustry.schematic.SchematicManager;
+import determination.xenon.mindustry.community.MdtbbsGameContentClient;
+import determination.xenon.mindustry.save.MindustryLaunchSaveService;
 import determination.xenon.mindustry.save.SaveFileReader;
+import determination.xenon.mindustry.schematic.SchematicManager;
 import determination.xenon.setting.Profiles;
 import determination.xenon.task.Schedulers;
 import determination.xenon.task.Task;
@@ -797,8 +798,9 @@ public final class MdtbbsResourcePane extends BorderPane implements PageAware {
     private void installBlueprint(Blueprint blueprint) {
         MindustryVersion target = requireInstance();
         if (target == null) return;
-        Path schematicsDir = dataDirectory(target).resolve("schematics");
         Task<Void> task = Task.runAsync(Schedulers.io(), () -> {
+            Path root = MindustryImportFlow.repositoryForVersion(target).getVersionRoot(target);
+            Path schematicsDir = MindustryLaunchSaveService.ensureLaunchDataDir(root, target).resolve("schematics");
             String code = client.blueprintCode(blueprint.id());
             if (code.isBlank()) throw new IOException(i18n("xenon.resource.blueprint.empty"));
             new SchematicManager(schematicsDir).importBase64(code);
@@ -825,21 +827,28 @@ public final class MdtbbsResourcePane extends BorderPane implements PageAware {
             Controllers.confirm(
                     i18n("xenon.resource.overwrite.message", destination.getFileName().toString()),
                     i18n("xenon.resource.overwrite.title"),
-                    () -> startMapInstall(map, mapsDir, destination), null);
+                    () -> startMapInstall(map, target, mapsDir, destination, true), null);
         } else {
-            startMapInstall(map, mapsDir, destination);
+            startMapInstall(map, target, mapsDir, destination, false);
         }
     }
 
     /// Starts the map download and move pipeline.
-    private void startMapInstall(MapItem map, Path mapsDir, Path destination) {
+    private void startMapInstall(MapItem map, MindustryVersion target, Path mapsDir, Path destination,
+                                 boolean overwrite) {
         Task<Void> task = Task.runAsync(Schedulers.io(), () -> {
+            Path root = MindustryImportFlow.repositoryForVersion(target).getVersionRoot(target);
+            Path active = MindustryLaunchSaveService.ensureLaunchDataDir(root, target);
+            if (!active.resolve("maps").toAbsolutePath().normalize().equals(mapsDir)) {
+                throw new IOException("The target archive changed during installation");
+            }
             Path temp = Files.createTempFile("xenon-mdtbbs-map-", ".msav");
             try {
                 client.downloadMap(map.id(), temp, null);
                 SaveFileReader.readHeaderLenient(temp);
                 Files.createDirectories(mapsDir);
-                Files.move(temp, destination, StandardCopyOption.REPLACE_EXISTING);
+                if (overwrite) Files.move(temp, destination, StandardCopyOption.REPLACE_EXISTING);
+                else Files.move(temp, destination);
             } finally {
                 Files.deleteIfExists(temp);
             }
@@ -882,7 +891,7 @@ public final class MdtbbsResourcePane extends BorderPane implements PageAware {
     /// Resolves the data directory of an instance.
     private static Path dataDirectory(MindustryVersion version) {
         XenonGameRepository repository = MindustryImportFlow.repositoryForVersion(version);
-        return version.resolveDataDir(repository.getVersionRoot(version));
+        return MindustryLaunchSaveService.resolveLaunchDataDir(repository.getVersionRoot(version), version);
     }
 
     // ------------------------------------------------------------------

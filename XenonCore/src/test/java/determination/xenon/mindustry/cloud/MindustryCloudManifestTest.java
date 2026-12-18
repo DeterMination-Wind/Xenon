@@ -180,6 +180,17 @@ public final class MindustryCloudManifestTest {
                 plan(List.of()), quota(1000, List.of("manifest"), 100, 100_000), true, true));
     }
 
+    /// Choose ZIP when the delta metadata would lose state on restore.
+    @Test
+    public void skipsManifestForEmptyFilesAndDisabledMods() {
+        Quota supported = quota(1000, List.of("manifest"), 100, 100_000);
+        Plan emptyFile = plan(List.of(file("saves/world.msav", 10), file("maps/empty", 0)));
+        assertZipFallback("empty_file", MindustryCloudManifestPlan.decide(emptyFile, supported, true, true));
+        ModEntry disabled = new ModEntry("test", "Test", "1", "", false, "", false);
+        Plan disabledMod = new Plan(List.of(file("saves/world.msav", 10)), List.of(disabled));
+        assertZipFallback("disabled_mod", MindustryCloudManifestPlan.decide(disabledMod, supported, true, true));
+    }
+
     /// Every condition violated at once reports the first documented reason.
     @Test
     public void decideReportsFirstViolationInDocumentedOrder() {

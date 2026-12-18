@@ -17,6 +17,7 @@
  */
 package determination.xenon.mindustry.save;
 
+import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.mindustry.trash.MindustryTrashService;
 import determination.xenon.util.io.FileUtils;
 import determination.xenon.util.logging.Logger;
@@ -31,8 +32,10 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
@@ -88,9 +91,23 @@ public final class SaveBackupService {
 
     /// Same-second collision counter appended by [#backupWithResult(SaveSummary)].
     private static final java.util.regex.Pattern COLLISION_SUFFIX =
-            java.util.regex.Pattern.compile("-\\d{8}-\\d{6}-(\\d+)\\.msav$");
+            java.util.regex.Pattern.compile("-\\d{8}-\\d{6}-(\\d+)(?:-local)?\\.msav$");
+
+    /// Serializes note edits, manual promotion and rotation across service instances.
+    private static final Object[] BACKUP_LOCKS = Stream.generate(Object::new).limit(64).toArray();
 
     private final Path savesDir;
+
+    /// Bounded lock striping avoids retaining deleted instances.
+    static Object lockFor(Path backupsDir) {
+        return BACKUP_LOCKS[Math.floorMod(backupsDir.toAbsolutePath().normalize().hashCode(), BACKUP_LOCKS.length)];
+    }
+
+    /// Only freshly created automatic copies have a marker. An interruption
+    /// between the copy and marker write leaves a protected, unmarked file.
+    static Path automaticMarker(Path backup) {
+        return backup.resolveSibling(backup.getFileName() + ".xenon-auto");
+    }
 
     /**
      * @param savesDir absolute or relative path to the {@code saves/} folder of
@@ -206,6 +223,21 @@ public final class SaveBackupService {
     /// @return the backup that represents this save plus whether it was reused
     /// @throws IOException if the source cannot be read or written
     public BackupResult backupWithResult(SaveSummary s) throws IOException {
+        synchronized (lockFor(getBackupsDir())) {
+            return backupOne(s, false);
+        }
+    }
+
+    /// Creates a rotation candidate without reclassifying a reused manual or
+    /// legacy backup. Manual deduplication of an automatic copy protects it.
+    public BackupResult backupAutomatic(SaveSummary s) throws IOException {
+        synchronized (lockFor(getBackupsDir())) {
+            return backupOne(s, true);
+        }
+    }
+
+    /// Must run under the folder's mutation lock.
+    private BackupResult backupOne(SaveSummary s, boolean automatic) throws IOException {
         Objects.requireNonNull(s, "s");
         Path src = s.file();
         if (!Files.isRegularFile(src)) {
@@ -217,7 +249,7 @@ public final class SaveBackupService {
 
         String base = stripExtension(src.getFileName().toString());
         @Nullable Path newest = newestBackup(backupsDir, base);
-        return backupWithResult(s, backupsDir, base, newest);
+        return backupWithResult(s, backupsDir, base, newest, automatic);
     }
 
     /// Backs up every live save in [#getSavesDir()], scanning `backups/` once
@@ -236,6 +268,13 @@ public final class SaveBackupService {
     /// @return one [BackupResult] per input save in order
     /// @throws IOException when any source cannot be read or written
     public List<BackupResult> backupAll(List<SaveSummary> saves) throws IOException {
+        synchronized (lockFor(getBackupsDir())) {
+            return backupAllLocked(saves);
+        }
+    }
+
+    /// Deduplicating bulk manual backups must protect reused files just like individual ones.
+    private List<BackupResult> backupAllLocked(List<SaveSummary> saves) throws IOException {
         Objects.requireNonNull(saves, "saves");
         if (saves.isEmpty()) {
             return List.of();
@@ -253,7 +292,7 @@ public final class SaveBackupService {
                 throw new IOException("Source save does not exist: " + src);
             }
             String base = stripExtension(src.getFileName().toString());
-            BackupResult result = backupWithResult(s, backupsDir, base, newestBySlot.get(base));
+            BackupResult result = backupWithResult(s, backupsDir, base, newestBySlot.get(base), false);
             newestBySlot.put(base, result.file());
             results.add(result);
         }
@@ -262,34 +301,171 @@ public final class SaveBackupService {
 
     /// Shared single-save backup implementation accepting a pre-resolved newest backup.
     private static BackupResult backupWithResult(SaveSummary s, Path backupsDir,
-                                                 String base, @Nullable Path newest)
+                                                 String base, @Nullable Path newest, boolean automatic)
             throws IOException {
         Path src = s.file();
         long srcSize = Files.size(src);
-        if (newest != null && Files.size(newest) == srcSize
+        // An ambiguous legacy "-cloud" copy needs its automatic marker
+        // to identify the slot. A manual promotion must write a distinct copy.
+        boolean promoteLegacy = !automatic && newest != null && base.endsWith("-cloud")
+                && !newest.getFileName().toString().endsWith("-local.msav");
+        if (newest != null && !promoteLegacy && Files.size(newest) == srcSize
                 && sha256(newest).equals(sha256(src))) {
+            if (!automatic) {
+                Files.deleteIfExists(automaticMarker(newest));
+            }
             Logger.LOG.info("Skipped unchanged backup for " + src.getFileName()
                     + " -> " + newest.getFileName());
             return new BackupResult(newest, true);
         }
 
-        String stamp = BACKUP_STAMP.format(LocalDateTime.now().atZone(ZoneId.systemDefault()));
-        Path target = backupsDir.resolve(base + "-" + stamp + MSAV_EXT);
-
-        for (int attempt = 1; Files.exists(target); attempt++) {
-            target = backupsDir.resolve(base + "-" + stamp + "-" + attempt + MSAV_EXT);
-        }
-
-        Path tmp = target.resolveSibling(target.getFileName() + ".xenon-tmp");
-        Files.copy(src, tmp, StandardCopyOption.COPY_ATTRIBUTES,
-                StandardCopyOption.REPLACE_EXISTING);
-        try {
-            Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE);
-        } catch (java.nio.file.AtomicMoveNotSupportedException e) {
-            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+        Path target = writeBackup(src, backupsDir, base, newest, false, Instant.now());
+        if (automatic) {
+            Files.writeString(automaticMarker(target), sha256(target), StandardOpenOption.CREATE_NEW);
         }
         Logger.LOG.info("Backed up save " + src.getFileName() + " -> " + target.getFileName());
         return new BackupResult(target, false);
+    }
+
+    /// Preserve either side of a cloud conflict without replacing any
+    /// local history, even when two restores finish in the same second.
+    public Path backupBeforeCloudReplace(Path source, Path localSave, boolean cloudHead) throws IOException {
+        Path local = localSave.toAbsolutePath().normalize();
+        if (!savesDir.equals(local.getParent())) {
+            throw new IOException("Expected a local save in " + savesDir);
+        }
+        Path backupsDir = getBackupsDir();
+        synchronized (lockFor(backupsDir)) {
+            Files.createDirectories(backupsDir);
+            String base = stripExtension(local.getFileName().toString());
+            return writeBackup(source, backupsDir, base, newestBackup(backupsDir, base), cloudHead, Instant.now());
+        }
+    }
+
+    /// Never reuse a lower counter after rotation. A gap could make a new
+    /// file sort before an older one and be removed by the very next prune.
+    static Path writeBackup(Path src, Path backupsDir, String base, @Nullable Path newest,
+                            boolean cloudHead, Instant now) throws IOException {
+        String stamp = BACKUP_STAMP.format(now);
+        String prefix = base + (cloudHead ? "-cloud-" : "-") + stamp;
+        String suffix = !cloudHead && (base.endsWith("-cloud") || !base.equals(base.trim()))
+                ? "-local" + MSAV_EXT : MSAV_EXT;
+        int counter = 0;
+        if (newest != null) {
+            Instant previous = MindustryBackupNaming.timestamp(newest);
+            if (previous != null && stamp.equals(BACKUP_STAMP.format(previous))) {
+                counter = Math.incrementExact(collisionCounter(newest));
+            }
+        }
+        Path target;
+        do {
+            target = backupsDir.resolve(prefix + (counter == 0 ? "" : "-" + counter) + suffix);
+            counter++;
+        } while (Files.exists(target, LinkOption.NOFOLLOW_LINKS)
+                || Files.exists(automaticMarker(target), LinkOption.NOFOLLOW_LINKS));
+
+        Path tmp = Files.createTempFile(backupsDir, ".xenon-", ".tmp");
+        try {
+            Files.copy(src, tmp, StandardCopyOption.COPY_ATTRIBUTES, StandardCopyOption.REPLACE_EXISTING);
+            // Never replace a backup produced by another process during our copy.
+            Files.move(tmp, target);
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
+        return target;
+    }
+
+    /// Applies the instance policy to the data directory owned by a finished
+    /// GUI or CLI process. Unreadable live saves do not prevent other slots
+    /// from being protected. A partial backup run never initiates rotation.
+    ///
+    /// @return number of newly created automatic copies
+    public static int backupAfterExit(MindustryVersion version, Path dataDir,
+                                      Duration elapsed) throws IOException {
+        if (!version.isAutoBackupEnabled() || elapsed.toMinutes() < version.getAutoBackupMinMinutes()) {
+            return 0;
+        }
+        SaveBackupService service = new SaveBackupService(dataDir.resolve("saves"));
+        if (!Files.isDirectory(service.getSavesDir())) {
+            return 0;
+        }
+        int created = 0;
+        boolean complete = true;
+        try (var files = Files.list(service.getSavesDir())) {
+            for (Path file : files.filter(path -> path.getFileName().toString()
+                    .toLowerCase(Locale.ROOT).endsWith(MSAV_EXT)).toList()) {
+                try {
+                    if (!service.backupAutomatic(SaveFileReader.readHeaderLenient(file)).skipped()) {
+                        created++;
+                    }
+                } catch (IOException ex) {
+                    complete = false;
+                    Logger.LOG.warning("Could not back up " + file.getFileName(), ex);
+                }
+            }
+        }
+        if (complete) {
+            int removed = service.pruneAutomatic(version.getAutoBackupKeep());
+            Logger.LOG.info("Automatic save backup for " + version.getId()
+                    + ": created " + created + ", pruned " + removed);
+        }
+        return created;
+    }
+
+    /// Removes excess automatic copies only. Manual, legacy and annotated
+    /// files never consume the automatic quota. An unreadable notes document
+    /// halts the rotation before any backups are removed.
+    ///
+    /// @param keep number of eligible copies to keep per slot (at least one)
+    /// @return number of files removed
+    public int pruneAutomatic(int keep) throws IOException {
+        if (keep < 1) {
+            throw new IllegalArgumentException("At least one automatic backup must be retained");
+        }
+        Path dir = getBackupsDir();
+        synchronized (lockFor(dir)) {
+            if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
+                return 0;
+            }
+            Map<String, String> notes = new SaveBackupNotes(dir).loadForMutation();
+            Map<String, List<Path>> perSlot = new HashMap<>();
+            int removed = 0;
+            // listBackups sorts timestamp and numeric collision suffix newest first.
+            for (BackupSummary backup : listBackups(notes)) {
+                Path file = backup.file();
+                Path marker = automaticMarker(file);
+                if (notes.containsKey(backup.fileName()) || MindustryBackupNaming.timestamp(file) == null
+                        || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
+                        || !Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS)
+                        || Files.size(marker) != 64) {
+                    continue;
+                }
+                perSlot.computeIfAbsent(backup.slotName(), ignored -> new ArrayList<>()).add(file);
+            }
+            for (List<Path> candidates : perSlot.values()) {
+                if (candidates.size() <= keep) {
+                    continue;
+                }
+                int retained = 0;
+                for (Path file : candidates) {
+                    Path marker = automaticMarker(file);
+                    // Replaced or corrupt files cannot count towards the minimum
+                    // number of intact automatic copies retained for this slot.
+                    if (!Files.readString(marker).equals(sha256(file))) {
+                        continue;
+                    }
+                    if (++retained <= keep) {
+                        continue;
+                    }
+                    // An interrupted deletion must leave a protected backup.
+                    Files.delete(marker);
+                    Files.delete(file);
+                    removed++;
+                    Logger.LOG.info("Pruned automatic save backup " + file.getFileName());
+                }
+            }
+            return removed;
+        }
     }
 
     /// Lists every backup of this saves folder, newest first.
@@ -305,7 +481,12 @@ public final class SaveBackupService {
         if (!Files.isDirectory(dir)) {
             return new ArrayList<>();
         }
-        Map<String, String> notes = new SaveBackupNotes(dir).load();
+        return listBackups(new SaveBackupNotes(dir).load());
+    }
+
+    /// Lists the folder using the caller's snapshot of the notes document.
+    private List<BackupSummary> listBackups(Map<String, String> notes) throws IOException {
+        Path dir = getBackupsDir();
         List<BackupSummary> out = new ArrayList<>();
         try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir)) {
             for (Path entry : stream) {
@@ -616,12 +797,20 @@ public final class SaveBackupService {
         if (backupDir.startsWith(targetDir) && !backupUnderSavesBackups) {
             throw new IOException("Backup directory must not reside inside target directory: " + backupDir);
         }
-        Map<String, Path> backupFiles = collectFiles(backupDir, false);
-        Map<String, Path> targetFiles = Files.isDirectory(targetDir)
+        if (targetDir.startsWith(backupDir)) {
+            throw new IOException("Restore target must not reside inside the backup directory: " + targetDir);
+        }
+        // Path keys use the host's filename comparison. On Windows a case-only
+        // difference must produce one overwrite, never an add followed by delete.
+        Map<Path, Path> backupFiles = collectFiles(backupDir, targetDir.equals(savesDir));
+        if (backupFiles.isEmpty()) {
+            throw new IOException("No restorable files in backup directory: " + backupDir);
+        }
+        Map<Path, Path> targetFiles = Files.isDirectory(targetDir)
                 ? collectFiles(targetDir, targetDir.equals(savesDir))
                 : Map.of();
 
-        TreeSet<String> allPaths = new TreeSet<>();
+        TreeSet<Path> allPaths = new TreeSet<>();
         allPaths.addAll(backupFiles.keySet());
         allPaths.addAll(targetFiles.keySet());
 
@@ -630,9 +819,10 @@ public final class SaveBackupService {
         int overwritten = 0;
         int deleted = 0;
 
-        for (String rel : allPaths) {
-            @Nullable Path src = backupFiles.get(rel);
-            @Nullable Path dst = targetFiles.get(rel);
+        for (Path relative : allPaths) {
+            String rel = relative.toString().replace('\\', '/');
+            @Nullable Path src = backupFiles.get(relative);
+            @Nullable Path dst = targetFiles.get(relative);
             if (src != null && dst != null) {
                 Instant backupTime = Files.getLastModifiedTime(src).toInstant();
                 Instant currentTime = Files.getLastModifiedTime(dst).toInstant();
@@ -693,8 +883,7 @@ public final class SaveBackupService {
             if (parent != null) {
                 Files.createDirectories(parent);
             }
-            Files.copy(plan.backup(), plan.target(),
-                    StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+            restoreFile(plan.backup(), plan.target());
             Logger.LOG.info("Restored save " + plan.backup().getFileName() + " -> " + plan.target());
         }
         return snapshotEntry;
@@ -748,21 +937,40 @@ public final class SaveBackupService {
         }
     }
 
+    /// Complete the copy before replacing the live file, so a failed read
+    /// or full disk leaves the current save intact.
+    private static void restoreFile(Path source, Path target) throws IOException {
+        Path tmp = Files.createTempFile(target.getParent(), ".xenon-restore-", ".tmp");
+        try {
+            Files.copy(source, tmp, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+            try {
+                Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.nio.file.AtomicMoveNotSupportedException unsupported) {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
+    }
+
     /// Applies a planned directory-level restore.
     private void restoreDirectory(RestorePlan plan) throws IOException {
         Files.createDirectories(plan.target());
         for (RestoreEntry entry : plan.entries()) {
             Path dest = resolveWithin(plan.target(), entry.relativePath());
-            if (entry.action() == RestoreAction.DELETE) {
-                Files.deleteIfExists(dest);
-            } else {
+            if (entry.action() != RestoreAction.DELETE) {
                 Path src = resolveWithin(plan.backup(), entry.relativePath());
                 @Nullable Path destParent = dest.getParent();
                 if (destParent != null) {
                     Files.createDirectories(destParent);
                 }
-                Files.copy(src, dest,
-                        StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+                restoreFile(src, dest);
+            }
+        }
+        // Do not remove any surplus live files until all copies have succeeded.
+        for (RestoreEntry entry : plan.entries()) {
+            if (entry.action() == RestoreAction.DELETE) {
+                Files.deleteIfExists(resolveWithin(plan.target(), entry.relativePath()));
             }
         }
         Logger.LOG.info("Restored save directory " + plan.backup() + " -> " + plan.target());
@@ -777,9 +985,9 @@ public final class SaveBackupService {
         return resolved;
     }
 
-    /// Collects regular non-symlink files under `root` keyed by forward-slash relative path.
-    private static Map<String, Path> collectFiles(Path root, boolean skipBackupsDir) throws IOException {
-        Map<String, Path> result = new TreeMap<>();
+    /// Collects regular non-symlink files keyed by their native relative paths.
+    private static Map<Path, Path> collectFiles(Path root, boolean skipBackupsDir) throws IOException {
+        Map<Path, Path> result = new TreeMap<>();
         try (Stream<Path> stream = Files.walk(root)) {
             for (Path file : stream
                     .filter(p -> !Files.isSymbolicLink(p)
@@ -787,10 +995,10 @@ public final class SaveBackupService {
                     .toList()) {
                 Path relative = root.relativize(file);
                 if (skipBackupsDir && relative.getNameCount() > 0
-                        && BACKUPS_SUBDIR.equals(relative.getName(0).toString())) {
+                        && BACKUPS_SUBDIR.equalsIgnoreCase(relative.getName(0).toString())) {
                     continue;
                 }
-                result.put(relative.toString().replace('\\', '/'), file);
+                result.put(relative, file);
             }
         }
         return result;
@@ -874,6 +1082,10 @@ public final class SaveBackupService {
         Objects.requireNonNull(msav, "msav");
         boolean removed = FileUtils.deleteSafely(msav);
         if (removed) {
+            Path absolute = msav.toAbsolutePath().normalize();
+            if (getBackupsDir().equals(absolute.getParent())) {
+                new SaveBackupNotes(getBackupsDir()).remove(absolute.getFileName().toString());
+            }
             Logger.LOG.info("Deleted save " + msav);
         } else {
             Logger.LOG.debug("delete(): nothing to remove at " + msav);

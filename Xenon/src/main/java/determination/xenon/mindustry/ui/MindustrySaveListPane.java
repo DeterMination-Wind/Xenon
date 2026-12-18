@@ -84,16 +84,10 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
     private final Label launchStatus = new Label();
     private final VBox listBox = new VBox(2);
 
-    /// `saves/` folder of the instance data directory (where backups live).
-    private final Path savesDir;
+    /// Bound on the FX thread. Each asynchronous operation captures its own target.
+    private SaveBackupService backupService;
 
-    /// Service bound to {@link #savesDir}.
-    private final SaveBackupService backupService;
-
-    /// Per-backup user notes.
-    private final SaveBackupNotes backupNotes;
-
-    /// Filter box for the backup list.
+    /// Live text filter over the visible backups.
     private final TextField backupFilter = new TextField();
 
     /// Status label for the backup list.
@@ -127,9 +121,7 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
         this.version = version;
         this.versionRoot = versionRoot;
         this.archivesDir = MindustryLaunchSaveService.archivesDir(versionRoot);
-        this.savesDir = version.resolveDataDir(versionRoot).resolve("saves");
-        this.backupService = new SaveBackupService(savesDir);
-        this.backupNotes = new SaveBackupNotes(backupService.getBackupsDir());
+        this.backupService = currentBackupService();
         setPadding(new Insets(12));
 
         Label title = new Label(i18n("xenon.mindustry.save.title"));
@@ -192,6 +184,7 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
 
     /// Copies all `.msav` save files in this instance's `saves/` directory to another instance.
     private void copySavesToInstance() {
+        Path savesDir = backupService.getSavesDir();
         Schedulers.io().execute(() -> {
             List<Path> files = new ArrayList<>();
             if (Files.isDirectory(savesDir)) {
@@ -259,18 +252,23 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
 
     /// Scans `saves/backups/` and repopulates the list.
     private void reloadBackups() {
+        SaveBackupService selectedService = backupService;
         backupStatus.setText(i18n("xenon.mindustry.backup.loading"));
         Schedulers.io().execute(() -> {
             try {
-                List<BackupSummary> backups = backupService.listBackups();
+                List<BackupSummary> backups = selectedService.listBackups();
                 Platform.runLater(() -> {
+                    if (selectedService != backupService) return;
                     allBackups = backups;
                     rebuildBackupList();
                 });
             } catch (IOException ex) {
                 LOG.warning("Failed to scan save backups", ex);
-                Platform.runLater(() -> backupStatus.setText(
-                        i18n("xenon.mindustry.backup.failed") + " " + ex.getMessage()));
+                Platform.runLater(() -> {
+                    if (selectedService == backupService) {
+                        backupStatus.setText(i18n("xenon.mindustry.backup.failed") + " " + ex.getMessage());
+                    }
+                });
             }
         });
     }
@@ -343,10 +341,16 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
 
     /// Backs up every live save, skipping ones already backed up unchanged.
     private void backupAllSaves() {
+        SaveBackupService selectedService = backupService;
+        Path savesDir = selectedService.getSavesDir();
         Schedulers.io().execute(() -> {
             int written = 0;
             int skipped = 0;
             try {
+                if (!MindustryLaunchSaveService.ensureLaunchDataDir(versionRoot, version)
+                        .equals(savesDir.getParent())) {
+                    return;
+                }
                 if (!java.nio.file.Files.isDirectory(savesDir)) {
                     Platform.runLater(() -> Controllers.showToast(
                             i18n("xenon.mindustry.backup.none")));
@@ -357,7 +361,7 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
                             .toLowerCase(Locale.ROOT).endsWith(".msav")).toList()) {
                         try {
                             SaveBackupService.BackupResult result =
-                                    backupService.backupWithResult(SaveFileReader.readHeaderLenient(save));
+                                    selectedService.backupWithResult(SaveFileReader.readHeaderLenient(save));
                             if (result.skipped()) {
                                 skipped++;
                             } else {
@@ -386,11 +390,14 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
     ///
     /// @param backup backup to restore
     private void confirmRestoreBackup(BackupSummary backup) {
-        Path target = savesDir.resolve(backup.slotName() + SaveBackupService.MSAV_EXT);
+        SaveBackupService selectedService = backupService;
+        Path target = selectedService.getSavesDir().resolve(backup.slotName() + SaveBackupService.MSAV_EXT);
         Schedulers.io().execute(() -> {
             try {
-                SaveBackupService.RestorePlan plan = backupService.planRestore(backup.file(), target);
-                Platform.runLater(() -> showRestorePlanDialog(backup, plan));
+                SaveBackupService.RestorePlan plan = selectedService.planRestore(backup.file(), target);
+                Platform.runLater(() -> {
+                    if (selectedService == backupService) showRestorePlanDialog(backup, plan);
+                });
             } catch (IOException ex) {
                 Platform.runLater(() -> showError(ex));
             }
@@ -471,11 +478,13 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
 
     /// Executes the confirmed restore, automatically sending a protection snapshot to the recycle bin.
     private void executeRestoreBackup(BackupSummary backup, Path target) {
+        SaveBackupService selectedService = backupService;
+        if (!target.getParent().equals(selectedService.getSavesDir())) return;
         Schedulers.io().execute(() -> {
             try {
                 MindustryTrashService trash = new MindustryTrashService(trashRoot());
                 @Nullable MindustryTrashService.Entry snapshot =
-                        backupService.restore(backup.file(), target, trash);
+                        selectedService.restore(backup.file(), target, trash);
                 boolean protectedInTrash = snapshot != null;
                 Platform.runLater(() -> {
                     Controllers.showToast(i18n(protectedInTrash
@@ -544,7 +553,7 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
         Controllers.prompt(i18n("xenon.mindustry.backup.note.prompt"),
                 (input, handler) -> {
                     try {
-                        backupNotes.put(backup.fileName(), input);
+                        new SaveBackupNotes(backup.file().getParent()).put(backup.fileName(), input);
                         handler.resolve();
                         reloadBackups();
                     } catch (IOException ex) {
@@ -560,7 +569,7 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
         Schedulers.io().execute(() -> {
             try {
                 new MindustryTrashService(versionRoot).trash(backup.file(), "backup");
-                backupNotes.remove(backup.fileName());
+                new SaveBackupNotes(backup.file().getParent()).remove(backup.fileName());
                 Platform.runLater(this::reloadBackups);
             } catch (IOException ex) {
                 Platform.runLater(() -> showError(ex));
@@ -643,20 +652,21 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
     }
 
     private void deleteArchive(String fileName) {
+        setDisable(true);
         Schedulers.io().execute(() -> {
             try {
                 if (fileName.equals(version.getLaunchSaveFile())) {
-                    version.setLaunchSaveFile(null);
-                    repository.save(version);
+                    persistSelection(null);
                 }
                 Path archive = versionRoot.resolve(MindustryLaunchSaveService.ARCHIVES_DIR)
                         .resolve(fileName);
                 if (java.nio.file.Files.exists(archive)) {
                     new MindustryTrashService(versionRoot).trash(archive, "save");
                 }
-                Platform.runLater(this::reload);
             } catch (IOException ex) {
                 Platform.runLater(() -> showError(ex));
+            } finally {
+                Platform.runLater(this::refreshSelection);
             }
         });
     }
@@ -669,21 +679,55 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
     }
 
     private void setLaunchSave(@Nullable String fileName) {
+        setDisable(true);
         Schedulers.io().execute(() -> {
             try {
-                version.setLaunchSaveFile(fileName == null || fileName.isBlank() ? null : fileName);
-                repository.save(version);
-                Platform.runLater(() -> {
-                    Controllers.showToast(i18n("message.success"));
-                    reload();
-                    if (onLaunchTargetChanged != null) {
-                        onLaunchTargetChanged.run();
-                    }
-                });
-            } catch (IOException ex) {
+                if (fileName != null && !fileName.isBlank()) {
+                    MindustryLaunchSaveService.prepare(versionRoot, version.resolveDataDir(versionRoot), fileName);
+                }
+                persistSelection(fileName);
+                Platform.runLater(() -> Controllers.showToast(i18n("message.success")));
+            } catch (IOException | RuntimeException ex) {
                 Platform.runLater(() -> showError(ex));
+            } finally {
+                Platform.runLater(this::refreshSelection);
             }
         });
+    }
+
+    /// Keep the in-memory selection consistent if the descriptor cannot be saved.
+    private void persistSelection(@Nullable String fileName) throws IOException {
+        @Nullable String previous = version.getLaunchSaveFile();
+        version.setLaunchSaveFile(fileName);
+        try {
+            repository.save(version);
+        } catch (IOException | RuntimeException ex) {
+            version.setLaunchSaveFile(previous);
+            throw ex;
+        }
+    }
+
+    /// Bind manual actions to the same physical saves directory as the game.
+    private SaveBackupService currentBackupService() {
+        return new SaveBackupService(MindustryLaunchSaveService.resolveLaunchDataDir(versionRoot, version)
+                .resolve("saves"));
+    }
+
+    /// Retire old backup rows before an asynchronous rescan of the new target.
+    private void refreshSelection() {
+        setDisable(false);
+        SaveBackupService next = currentBackupService();
+        if (!next.getSavesDir().equals(backupService.getSavesDir())) {
+            backupService = next;
+            allBackups = List.of();
+            backupBox.getChildren().clear();
+            if (onLaunchTargetChanged != null) {
+                onLaunchTargetChanged.run();
+            }
+        }
+        updateLaunchStatus();
+        reload();
+        reloadBackups();
     }
 
     private void showError(Throwable ex) {

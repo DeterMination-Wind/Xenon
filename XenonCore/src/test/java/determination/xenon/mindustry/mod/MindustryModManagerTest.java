@@ -263,6 +263,29 @@ public final class MindustryModManagerTest {
                 mods.stream().map(MindustryLocalMod::displayName).toList());
     }
 
+    /// A descriptor filename alone is insufficient to replace a working archive.
+    @Test
+    public void brokenUpdateDoesNotClobberExistingMod(@TempDir Path tempDir) throws IOException {
+        Path dir = tempDir.resolve("mods");
+        Path old = writeMod(dir.resolve("old.jar"), "alpha", "Alpha");
+        Path broken = writeArchive(tempDir.resolve("new.jar"), "mod.json", "{");
+        assertThrows(IOException.class, () -> new MindustryModManager(dir).install(broken, "old.jar"));
+        assertEquals("alpha", MindustryModParser.parse(old).getInternalName());
+    }
+
+    /// An archive that vanishes after validation leaves the installed version untouched.
+    @Test
+    public void failedStagingKeepsEarlierVersion(@TempDir Path tempDir) throws IOException {
+        Path dir = tempDir.resolve("mods");
+        Path old = writeModVersion(dir.resolve("old.jar"), "alpha", "1");
+        Path next = writeModVersion(tempDir.resolve("update.jar"), "alpha", "2");
+        ModInstallPlan plan = ModInstallPlan.prepare(dir, Map.of(next, "new.jar"));
+        Files.delete(next);
+        assertThrows(IOException.class, plan::commit);
+        assertEquals("1", MindustryModParser.parse(old).getVersion());
+        assertFalse(Files.exists(dir.resolve("new.jar")));
+    }
+
     /// Installing under the release asset name replaces the previous copy of the same mod.
     @Test
     public void installUsesPreferredFileNameAndReplacesSameMod(@TempDir Path tempDir)
@@ -501,6 +524,39 @@ public final class MindustryModManagerTest {
 
         assertThrows(MindustryModParseException.class,
                 () -> new MindustryModManager(modsDir).install(bundle, "readme-bundle.zip"));
+    }
+
+    /// Opposite-state siblings may be unrelated archives. Never overwrite either one.
+    @Test
+    public void toggleCollisionKeepsBothArchives(@TempDir Path tempDir) throws IOException {
+        Path modsDir = tempDir.resolve("mods");
+        Path active = writeMod(modsDir.resolve("same.zip"), "alpha", "Alpha");
+        Path disabled = writeMod(modsDir.resolve("same.zip.disabled"), "beta", "Beta");
+        byte[] one = Files.readAllBytes(active);
+        byte[] two = Files.readAllBytes(disabled);
+        MindustryModManager manager = new MindustryModManager(modsDir);
+        assertThrows(IOException.class, () -> manager.disable(find(manager.scan(), "same.zip")));
+        assertThrows(IOException.class, () -> manager.enable(find(manager.scan(), "same.zip.disabled")));
+        assertTrue(java.util.Arrays.equals(one, Files.readAllBytes(active)));
+        assertTrue(java.util.Arrays.equals(two, Files.readAllBytes(disabled)));
+        assertTrue(find(manager.scan(), "same.zip").isEnabled());
+        assertFalse(find(manager.scan(), "same.zip.disabled").isEnabled());
+    }
+
+    /// All archives of one internal ID share the same settings key.
+    @Test
+    public void failedSettingsWriteSkipsAllSameIdArchives(@TempDir Path tempDir) throws IOException {
+        Path modsDir = tempDir.resolve("mods");
+        Path one = writeMod(modsDir.resolve("one.zip"), "alpha", "First");
+        Path two = writeMod(modsDir.resolve("two.zip"), "alpha", "Second");
+        var manager = new MindustryModManager(modsDir, tempDir, (dataDir, values) -> {
+            throw new IOException("settings locked");
+        });
+        var result = manager.setEnabled(manager.scan(), false);
+        assertTrue(result.applied().isEmpty());
+        assertEquals(2, result.failures().size());
+        assertTrue(Files.exists(one));
+        assertTrue(Files.exists(two));
     }
 
     /// A settings write failure leaves every archive untouched.

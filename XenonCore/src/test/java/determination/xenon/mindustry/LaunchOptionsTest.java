@@ -77,4 +77,34 @@ public final class LaunchOptionsTest {
         int jarIndex = command.indexOf("-jar");
         assertTrue(connectIndex > 0 && connectIndex < jarIndex);
     }
+
+    @Test
+    public void customArgumentsCannotRedirectTheManagedDataDir(@TempDir Path root) {
+        Path data = root.resolve("active");
+        List<String> command = LaunchOptions.builder()
+                .javaExecutable(root.resolve("java"))
+                .jar(root.resolve("client.jar"))
+                .dataDir(data)
+                .addJvmArgs("-Dmindustry.data.dir=stale", "-Dmindustry.data.dir", "-Dother=keep")
+                .build().buildCommandLine();
+        assertEquals(List.of("-Dmindustry.data.dir=" + data.toAbsolutePath()),
+                command.stream().filter(s -> s.startsWith("-Dmindustry.data.dir")).toList());
+        assertTrue(command.contains("-Dother=keep"));
+    }
+
+    @Test
+    public void missingDataDirPolicyUsesTheIsolatedDefault(@TempDir Path root) {
+        MindustryVersion version = new MindustryVersion();
+        Path expected = version.resolveDataDir(root);
+        version.setDataDirPolicy(null);
+        assertEquals(expected, version.resolveDataDir(root));
+    }
+
+    @Test
+    public void quotedArgumentsPreserveWindowsPaths() {
+        assertEquals(List.of("-Ddir=D:\\Game Mods\\files", "--name", "it's mine", "", "one two", "a\"b"),
+                LaunchOptions.tokenize("-Ddir=\"D:\\Game Mods\\files\" --name \"it's mine\" \"\" 'one two' a\\\"b"));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> LaunchOptions.tokenize("\"unclosed"));
+    }
 }

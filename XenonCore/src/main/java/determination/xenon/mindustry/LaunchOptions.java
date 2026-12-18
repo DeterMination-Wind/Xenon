@@ -27,8 +27,6 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /// Inputs to [XenonLauncher]: everything Xenon needs to know in order to spawn
 /// a Mindustry client process.
@@ -37,7 +35,6 @@ import java.util.regex.Pattern;
 /// payloads here, because Mindustry has none.
 @NotNullByDefault
 public final class LaunchOptions {
-    private static final Pattern TOKEN = Pattern.compile("\\S+");
 
     private final Path javaExecutable;
     private final Path jar;
@@ -129,7 +126,13 @@ public final class LaunchOptions {
             cmd.add("-XstartOnFirstThread");
         }
 
-        cmd.addAll(jvmArgs);
+        // A stale property imported with the JVM flags must not point the
+        // game elsewhere while backups and the runtime lock use dataDir.
+        for (String arg : jvmArgs) {
+            if (!arg.equals("-Dmindustry.data.dir") && !arg.startsWith("-Dmindustry.data.dir=")) {
+                cmd.add(arg);
+            }
+        }
         cmd.add("-jar");
         cmd.add(jar.toAbsolutePath().toString());
         cmd.addAll(gameArgs);
@@ -140,12 +143,48 @@ public final class LaunchOptions {
         return new Builder();
     }
 
-    /// Tokenises a free-form "JVM args" string from settings into a list.
+    /// Splits user-supplied arguments without invoking a shell. Backslashes
+    /// in Windows paths are literal except when escaping a double quote.
     public static List<String> tokenize(@Nullable String raw) {
         if (raw == null || raw.isBlank()) return List.of();
-        Matcher m = TOKEN.matcher(raw);
         List<String> out = new ArrayList<>();
-        while (m.find()) out.add(m.group());
+        StringBuilder token = new StringBuilder();
+        boolean started = false;
+        char quote = 0;
+        for (int i = 0; i < raw.length(); i++) {
+            char ch = raw.charAt(i);
+            if (quote == 0 && Character.isWhitespace(ch)) {
+                if (started) out.add(token.toString());
+                token.setLength(0);
+                started = false;
+                continue;
+            }
+            started = true;
+            if (ch == '\\' && quote != '\'') {
+                int end = i + 1;
+                while (end < raw.length() && raw.charAt(end) == '\\') end++;
+                if (end < raw.length() && raw.charAt(end) == '"') {
+                    token.append("\\".repeat((end - i) / 2));
+                    if ((end - i) % 2 != 0) {
+                        token.append('"');
+                        i = end;
+                        continue;
+                    }
+                } else {
+                    token.append(raw, i, end);
+                }
+                i = end - 1;
+            } else if (quote != 0 && ch == quote) {
+                quote = 0;
+            } else if (quote == 0 && (ch == '"' || (ch == '\''
+                    && (token.isEmpty() || token.charAt(token.length() - 1) == '=')))) {
+                quote = ch;
+            } else {
+                token.append(ch);
+            }
+        }
+        if (quote != 0) throw new IllegalArgumentException("Unclosed quote in launch arguments");
+        if (started) out.add(token.toString());
         return out;
     }
 

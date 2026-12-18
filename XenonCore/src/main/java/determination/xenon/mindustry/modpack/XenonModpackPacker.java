@@ -22,6 +22,7 @@ import com.google.gson.GsonBuilder;
 import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.mindustry.VersionVariant;
 import determination.xenon.mindustry.XenonGameRepository;
+import determination.xenon.mindustry.save.MindustryLaunchSaveService;
 import determination.xenon.mindustry.uuid.MindustrySettingsBin;
 import determination.xenon.mindustry.uuid.SanitizedSettings;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -31,8 +32,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -102,7 +105,9 @@ public final class XenonModpackPacker {
     /// the entries that identify the exporting player (`uuid`, `usid-*`, `ip`,
     /// `name`, `servers`, ban lists) and standalone `server_list.json` files
     /// (whether at the data directory root or inside subdirectories) are
-    /// excluded. The live files in the data directory are never modified: the
+    /// excluded. Historical backups, notes and retention metadata are private;
+    /// don't even list their filenames in the public manifest.
+    /// The live files in the data directory are never modified: the
     /// filtered `settings.bin` copy is staged in a temporary file and only that
     /// copy is zipped. The manifest records which keys and files were dropped
     /// so the recipient can see exactly what was redacted.
@@ -120,7 +125,7 @@ public final class XenonModpackPacker {
                                             ExportMonitor monitor,
                                             boolean sanitize) throws IOException {
         Path versionRoot = repo.getVersionRoot(version);
-        Path dataDir = version.resolveDataDir(versionRoot);
+        Path dataDir = MindustryLaunchSaveService.ensureLaunchDataDir(versionRoot, version);
 
         XenonModpackManifest manifest = new XenonModpackManifest();
         manifest.name = version.getName();
@@ -135,6 +140,13 @@ public final class XenonModpackPacker {
         if (!Files.isRegularFile(jar)) {
             throw new IOException("Mindustry client jar not found: " + jar);
         }
+        Path output = zipFile.toAbsolutePath().normalize();
+        boolean replacing = Files.exists(output);
+        if (replacing && (Files.isSameFile(output, jar)
+                || Files.isRegularFile(dataDir.resolve("settings.bin"))
+                && Files.isSameFile(output, dataDir.resolve("settings.bin")))) {
+            throw new IOException("Cannot overwrite an instance file with an export");
+        }
         entries.add(new PendingEntry(jar, GAME_JAR, Files.size(jar)));
 
         for (String dir : List.of("mods", "saves", "schematics", "maps")) {
@@ -146,6 +158,17 @@ public final class XenonModpackPacker {
                         .toList()) {
                     String relative = src.relativize(file).toString().replace('\\', '/');
                     String entryName = dir + "/" + relative;
+                    // A prior export may itself contain private settings and backups.
+                    boolean pack = relative.toLowerCase(java.util.Locale.ROOT).endsWith(".xenon");
+                    if (sanitize && pack) continue;
+                    if (replacing && Files.isSameFile(file, output)) {
+                        if (pack) continue;
+                        throw new IOException("Cannot overwrite an instance file with an export");
+                    }
+                    if (sanitize && "saves".equals(dir)
+                            && relative.regionMatches(true, 0, "backups/", 0, "backups/".length())) {
+                        continue;
+                    }
                     if (sanitize && SanitizedSettings.isPersonalFile(entryName)) {
                         manifest.removedFiles.add(entryName);
                         LOG.info("Excluding personal file from sanitized export: " + entryName);
@@ -158,32 +181,6 @@ public final class XenonModpackPacker {
 
         Path settings = dataDir.resolve("settings.bin");
         @Nullable Path stagedSettings = null;
-        if (Files.isRegularFile(settings)) {
-            @Nullable Path exported = settings;
-            if (sanitize) {
-                try {
-                    LinkedHashMap<String, Object> values = MindustrySettingsBin.read(dataDir).values();
-                    SanitizedSettings filtered = SanitizedSettings.filter(values);
-                    if (filtered.changed()) {
-                        stagedSettings = Files.createTempFile("xenon-settings", ".bin");
-                        MindustrySettingsBin.writeFile(stagedSettings, filtered.values());
-                        manifest.removedSettingsKeys.addAll(filtered.removedKeys());
-                        exported = stagedSettings;
-                        LOG.info("Exporting settings.bin without "
-                                + filtered.removedKeys().size() + " personal entr(y/ies)");
-                    }
-                } catch (IOException e) {
-                    // A settings file we cannot parse must not leak, but it
-                    // also must not block the export: omit it and say so.
-                    LOG.warning("Skipping unreadable settings.bin in export: " + e.getMessage());
-                    exported = null;
-                }
-            }
-            if (exported != null) {
-                entries.add(new PendingEntry(exported, "settings.bin", Files.size(exported)));
-            }
-        }
-
         if (Files.isDirectory(dataDir)) {
             try (Stream<Path> rootFiles = Files.list(dataDir)) {
                 List<Path> personalFiles = rootFiles
@@ -204,13 +201,35 @@ public final class XenonModpackPacker {
             }
         }
 
-        long totalBytes = entries.stream().mapToLong(PendingEntry::size).sum();
-        monitor.update(0, totalBytes);
-
-        Files.createDirectories(zipFile.getParent() != null ? zipFile.getParent() : Path.of("."));
-        long written = 0;
+        Path parent = Files.createDirectories(output.getParent());
+        Path stagedPack = Files.createTempFile(parent, ".xenon-export-", ".tmp");
         try {
-            try (OutputStream os = Files.newOutputStream(zipFile);
+            if (Files.isRegularFile(settings)) {
+                if (sanitize) {
+                    @Nullable SanitizedSettings filtered = null;
+                    try {
+                        filtered = SanitizedSettings.filter(MindustrySettingsBin.read(dataDir).values());
+                    } catch (IOException unreadable) {
+                        LOG.warning("Skipping unreadable settings.bin in export");
+                    }
+                    if (filtered != null) {
+                        // Always use the inspected snapshot, even when no key needed removal.
+                        stagedSettings = Files.createTempFile("xenon-settings", ".bin");
+                        MindustrySettingsBin.writeFile(stagedSettings, filtered.values());
+                        for (String key : filtered.removedKeys()) {
+                            // usid- keys include the actual address of a private server.
+                            manifest.removedSettingsKeys.add(key.regionMatches(true, 0, "usid-", 0, 5) ? "usid-*" : key);
+                        }
+                        entries.add(new PendingEntry(stagedSettings, "settings.bin", Files.size(stagedSettings)));
+                    }
+                } else {
+                    entries.add(new PendingEntry(settings, "settings.bin", Files.size(settings)));
+                }
+            }
+            long totalBytes = entries.stream().mapToLong(PendingEntry::size).sum();
+            monitor.update(0, totalBytes);
+            long written = 0;
+            try (OutputStream os = Files.newOutputStream(stagedPack);
                  ZipOutputStream zip = new ZipOutputStream(os)) {
                 for (PendingEntry entry : entries) {
                     monitor.checkCancelled();
@@ -223,23 +242,19 @@ public final class XenonModpackPacker {
                 zip.closeEntry();
                 monitor.update(totalBytes, totalBytes);
             }
-        } catch (CancellationException ex) {
+            monitor.checkCancelled();
             try {
-                Files.deleteIfExists(zipFile);
-            } catch (IOException deleteEx) {
-                LOG.warning("Failed to delete cancelled Xenon Modpack export " + zipFile, deleteEx);
+                Files.move(stagedPack, output, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException unsupported) {
+                Files.move(stagedPack, output, StandardCopyOption.REPLACE_EXISTING);
             }
-            throw ex;
         } finally {
-            if (stagedSettings != null) {
-                try {
-                    Files.deleteIfExists(stagedSettings);
-                } catch (IOException ignored) {
-                    // A leftover temp file is harmless; the archive is already written.
-                }
+            try {
+                Files.deleteIfExists(stagedPack);
+            } finally {
+                if (stagedSettings != null) Files.deleteIfExists(stagedSettings);
             }
         }
-
         LOG.info("Xenon Modpack written: " + zipFile + " (" + manifest.files.size() + " entries)");
         return manifest;
     }
@@ -251,6 +266,7 @@ public final class XenonModpackPacker {
                                 long totalBytes,
                                 ExportMonitor monitor) throws IOException {
         MessageDigest digest = sha1Digest();
+        long start = written;
         zip.putNextEntry(new ZipEntry(entry.entryName()));
         byte[] buffer = new byte[BUFFER_SIZE];
         try (InputStream in = new DigestInputStream(Files.newInputStream(entry.file()), digest)) {
@@ -263,6 +279,9 @@ public final class XenonModpackPacker {
             }
         }
         zip.closeEntry();
+        if (written - start != entry.size()) {
+            throw new IOException("File size changed during export: " + entry.entryName());
+        }
         manifest.files.add(new XenonModpackManifest.Entry(
                 entry.entryName(), entry.size(), hex(digest.digest()), "bundled"));
         return written;

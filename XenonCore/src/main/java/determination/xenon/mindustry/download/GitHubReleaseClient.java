@@ -64,6 +64,11 @@ import java.util.Properties;
 public final class GitHubReleaseClient {
 
     private static final String API_BASE = "https://api.github.com/";
+    /// Use the origin directly for launcher metadata, independently of game mirrors.
+    public static String latestReleaseUrl(String ownerRepo) {
+        return API_BASE + "repos/" + ownerRepo + "/releases/latest";
+    }
+
     /** Cache proxy server — returns GitHub API v3 compatible responses. */
     private static final String CACHE_API_BASE = "http://play.mindustry.men/github/";
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(5);

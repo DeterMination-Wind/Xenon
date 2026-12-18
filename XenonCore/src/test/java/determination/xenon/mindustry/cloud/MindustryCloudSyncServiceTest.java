@@ -90,6 +90,8 @@ public final class MindustryCloudSyncServiceTest {
         Files.writeString(dir.resolve("saves/world.msav"), "one");
         String before = MindustryCloudSyncService.fingerprint(dir);
         Files.writeString(dir.resolve("saves/backups/world-old.msav"), "old");
+        Files.createDirectories(dir.resolve("saves/Backups"));
+        Files.writeString(dir.resolve("saves/Backups/also-old.msav"), "old");
         assertEquals(before, MindustryCloudSyncService.fingerprint(dir));
     }
 }

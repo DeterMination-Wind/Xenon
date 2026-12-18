@@ -53,7 +53,10 @@ import org.tukaani.xz.XZInputStream;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.StringReader;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
@@ -207,6 +210,7 @@ public final class SettingsPage extends ScrollPane {
                 {
                     LineToggleButton analyticsPane = new LineToggleButton();
                     analyticsPane.setTitle(i18n("settings.launcher.analytics"));
+                    analyticsPane.setSubtitle(i18n("settings.launcher.analytics.fields"));
                     analyticsPane.selectedProperty().bindBidirectional(globalConfig().analyticsEnabledProperty());
                     analyticsPane.selectedProperty().addListener((observable, oldValue, enabled) -> {
                         if (enabled) {
@@ -301,40 +305,20 @@ public final class SettingsPage extends ScrollPane {
         }
     }
 
-    /// This method guarantees to close both `input` and the current zip entry.
-    ///
-    /// If no exception occurs, this method returns `true`;
-    /// If an exception occurs while reading from `input`, this method returns `false`;
-    /// If an exception occurs while writing to `output`, this method will throw it as is.
-    private static boolean exportLogFile(ZipOutputStream output,
-                                         Path file, // For logging
-                                         String entryName,
-                                         InputStream input,
-                                         byte[] buffer) throws IOException {
-        //noinspection TryFinallyCanBeTryWithResources
-        try {
+    private static void exportLogFile(ZipOutputStream output, String entryName, InputStream input)
+            throws IOException {
+        try (var reader = new InputStreamReader(input, StandardCharsets.UTF_8)) {
             output.putNextEntry(new ZipEntry(entryName));
-            int read;
-            while (true) {
-                try {
-                    read = input.read(buffer);
-                    if (read <= 0)
-                        return true;
-                } catch (Throwable ex) {
-                    LOG.warning("Failed to decompress log file " + file, ex);
-                    return false;
-                }
-
-                output.write(buffer, 0, read);
-            }
-        } finally {
             try {
-                input.close();
-            } catch (Throwable ex) {
-                LOG.warning("Failed to close log file " + file, ex);
+                LogExportFilter.copy(reader, output);
+            } finally {
+                output.closeEntry();
             }
-            output.closeEntry();
         }
+    }
+
+    private static void exportCurrentLog(OutputStream output) throws IOException {
+        LogExportFilter.copy(new StringReader(LOG.getLogs()), output);
     }
 
     private CompletableFuture<Path> onExportLogs() {
@@ -348,14 +332,13 @@ public final class SettingsPage extends ScrollPane {
 
                 LOG.info("Exporting latest logs to " + outputFile);
                 try (OutputStream output = Files.newOutputStream(outputFile)) {
-                    LOG.exportLogs(output);
+                    exportCurrentLog(output);
                 }
             } else {
                 outputFile = Metadata.CURRENT_DIRECTORY.resolve(nameBase + ".zip");
 
                 LOG.info("Exporting latest logs to " + outputFile);
 
-                byte[] buffer = new byte[IOUtils.DEFAULT_BUFFER_SIZE];
                 try (var os = Files.newOutputStream(outputFile);
                      var zos = new ZipOutputStream(os)) {
 
@@ -366,10 +349,7 @@ public final class SettingsPage extends ScrollPane {
                         String extension = StringUtils.substringAfterLast(fileName, '.');
 
                         if ("gz".equals(extension) || "xz".equals(extension)) {
-                            // If an exception occurs while decompressing the input file, we should
-                            // ensure the input file and the current zip entry are closed,
-                            // then copy the compressed file content as-is into a new entry in the zip file.
-
+                            // Never fall back to attaching compressed, unfiltered logs.
                             InputStream input = null;
                             try {
                                 input = Files.newInputStream(path);
@@ -379,17 +359,13 @@ public final class SettingsPage extends ScrollPane {
                             } catch (Throwable ex) {
                                 LOG.warning("Failed to open log file " + path, ex);
                                 IOUtils.closeQuietly(input, ex);
-                                input = null;
+                                continue;
                             }
 
                             String entryName = getEntryName(entryNames, StringUtils.substringBeforeLast(fileName, "."));
-                            if (input != null && exportLogFile(zos, path, entryName, input, buffer))
-                                continue;
+                            exportLogFile(zos, entryName, input);
+                            continue;
                         }
-
-                        // Copy the log file content as-is into a new entry in the zip file.
-                        // If an exception occurs while decompressing the input file, we should
-                        // ensure the input file and the current zip entry are closed.
 
                         InputStream input;
                         try {
@@ -399,11 +375,11 @@ public final class SettingsPage extends ScrollPane {
                             continue;
                         }
 
-                        exportLogFile(zos, path, getEntryName(entryNames, fileName), input, buffer);
+                        exportLogFile(zos, getEntryName(entryNames, fileName), input);
                     }
 
                     zos.putNextEntry(new ZipEntry(getEntryName(entryNames, "hmcl-latest.log")));
-                    LOG.exportLogs(zos);
+                    exportCurrentLog(zos);
                     zos.closeEntry();
                 }
             }

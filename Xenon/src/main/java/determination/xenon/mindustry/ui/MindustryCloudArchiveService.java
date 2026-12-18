@@ -18,6 +18,7 @@
 package determination.xenon.mindustry.ui;
 
 import determination.xenon.Metadata;
+import determination.xenon.mindustry.DataDirectoryPolicy;
 import determination.xenon.mindustry.MindustryImportFlow;
 import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.mindustry.MindustryVersion.CloudMode;
@@ -55,13 +56,16 @@ import determination.xenon.mindustry.community.MindustryCloudSaveSync;
 import determination.xenon.mindustry.download.ProgressCallback;
 import determination.xenon.mindustry.mod.MindustryModsIndexRepository;
 import determination.xenon.mindustry.mod.MindustryRemoteMod;
+import determination.xenon.mindustry.save.MindustryLaunchSaveService;
 import determination.xenon.setting.ConfigHolder;
+import determination.xenon.util.DigestUtils;
 import determination.xenon.util.logging.Logger;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -159,15 +163,14 @@ public final class MindustryCloudArchiveService {
         this.client = client;
         this.version = version;
         this.versionRoot = versionRoot;
-        this.dataDir = version.resolveDataDir(versionRoot);
+        this.dataDir = MindustryLaunchSaveService.resolveLaunchDataDir(versionRoot, version);
     }
 
     /// Whether this instance may use archive mode.
     ///
     /// @return `false` for the shared global data directory
     public static boolean supportsArchive(MindustryVersion version) {
-        return version.getDataDirPolicy()
-                != determination.xenon.mindustry.DataDirectoryPolicy.GLOBAL;
+        return version.getDataDirPolicy() != DataDirectoryPolicy.GLOBAL;
     }
 
     /// Runs the pre-launch pull, if the instance opted in.
@@ -179,13 +182,14 @@ public final class MindustryCloudArchiveService {
         if (!eligible() || slotId.isBlank()) {
             return Result.of(Outcome.SKIPPED, "");
         }
+        prepareRestoreTarget();
         Snapshot latest = latest(slotId);
         if (latest == null) {
             return Result.of(Outcome.SKIPPED, "");
         }
         CloudState cloud = new CloudState(latest.id(), latest.size(), latest.sha256(),
                 latest.createdAt());
-        MindustryCloudSyncBaseline baseline = MindustryCloudSyncBaseline.load(baselineFile());
+        MindustryCloudSyncBaseline baseline = loadBaseline(slotId);
         Kind kind = MindustryCloudSyncService.decide(dataDir, cloud, baseline).kind();
         if (kind == Kind.CONFLICT) {
             return Result.of(Outcome.CONFLICT, latest.id());
@@ -206,11 +210,14 @@ public final class MindustryCloudArchiveService {
         if (!eligible() || slotId.isBlank()) {
             return Result.of(Outcome.SKIPPED, "");
         }
+        if (!MindustryLaunchSaveService.isLaunchDataDirReady(versionRoot, version, dataDir)) {
+            return Result.of(Outcome.SKIPPED, "");
+        }
         Snapshot latest = latest(slotId);
         CloudState cloud = latest == null
                 ? new CloudState("", 0, "", Instant.EPOCH)
                 : new CloudState(latest.id(), latest.size(), latest.sha256(), latest.createdAt());
-        MindustryCloudSyncBaseline baseline = MindustryCloudSyncBaseline.load(baselineFile());
+        MindustryCloudSyncBaseline baseline = loadBaseline(slotId);
         Kind kind = MindustryCloudSyncService.decide(dataDir, cloud, baseline).kind();
         if (kind == Kind.CONFLICT || (kind == Kind.NO_BASELINE && latest != null)) {
             return Result.of(Outcome.CONFLICT, latest == null ? "" : latest.id());
@@ -230,6 +237,9 @@ public final class MindustryCloudArchiveService {
         if (!supportsArchive(version)) {
             throw new IOException("cloud archive is unavailable for the shared global"
                     + " data directory");
+        }
+        if (!dataDir.equals(MindustryLaunchSaveService.ensureLaunchDataDir(versionRoot, version))) {
+            throw new IOException("Launch save changed during cloud upload");
         }
         String slotId = ensureSlot();
         return upload(slotId, latest(slotId), reason);
@@ -252,6 +262,7 @@ public final class MindustryCloudArchiveService {
         if (latest == null) {
             throw new IOException("the cloud archive has no snapshot");
         }
+        prepareRestoreTarget();
         return restore(latest, slotId);
     }
 
@@ -264,11 +275,36 @@ public final class MindustryCloudArchiveService {
         return slotId.isBlank() ? null : latest(slotId);
     }
 
-    /// Returns the local baseline path.
-    ///
-    /// @return `<versionRoot>/cloud-sync.json`
+    /// Initialize a selected ZIP before restoring files into it, so the next
+    /// launch cannot re-extract the archive over a just-restored snapshot.
+    private void prepareRestoreTarget() throws IOException {
+        if (!dataDir.equals(MindustryLaunchSaveService.resolveLaunchDataDir(versionRoot, version))) {
+            throw new IOException("Launch save changed during cloud restore");
+        }
+        String selection = version.getLaunchSaveFile();
+        if (selection != null && !selection.isBlank()
+                && !dataDir.equals(MindustryLaunchSaveService.prepare(
+                        versionRoot, version.resolveDataDir(versionRoot), selection))) {
+            throw new IOException("Launch save changed during cloud restore");
+        }
+    }
+
+    /// A baseline belongs to both its data directory and its original remote slot.
+    private @Nullable MindustryCloudSyncBaseline loadBaseline(String slotId) {
+        MindustryCloudSyncBaseline baseline = MindustryCloudSyncBaseline.load(baselineFile());
+        return baseline != null && slotId.equals(baseline.slotId()) ? baseline : null;
+    }
+
+    /// Preserve the legacy location only for the isolated base. Use separate
+    /// launcher-owned files for custom roots and each selected archive.
     public Path baselineFile() {
-        return versionRoot.resolve(MindustryCloudSyncBaseline.FILE_NAME);
+        if (version.getDataDirPolicy() == DataDirectoryPolicy.ISOLATED
+                && dataDir.equals(version.resolveDataDir(versionRoot))) {
+            return versionRoot.resolve(MindustryCloudSyncBaseline.FILE_NAME);
+        }
+        String key = dataDir.toAbsolutePath().normalize().toString();
+        String hash = HexFormat.of().formatHex(DigestUtils.digest("SHA-256", key.getBytes(StandardCharsets.UTF_8)));
+        return versionRoot.resolve(".cloud-baselines").resolve(hash + ".json");
     }
 
     /// Uploads one archive snapshot.
@@ -598,8 +634,7 @@ public final class MindustryCloudArchiveService {
             MindustryCloudArchiveInstaller.RestoreResult restored =
                     MindustryCloudArchiveInstaller.install(temp, dataDir,
                             dataDir.resolve(".xenon-backups").resolve("cloud"));
-            List<String> unresolved = new MindustryModFillService().fill(
-                    dataDir, restored.missingMods(), Metadata.getCachesDirectory(), null).unresolved();
+            List<String> unresolved = fillAndCheckMods(restored);
             saveBaseline(slotId, snapshot.id(), null);
             Logger.LOG.info("Restored cloud archive " + snapshot.id() + " for " + version.getId()
                     + " (" + download.size() + " bytes)");
@@ -661,9 +696,7 @@ public final class MindustryCloudArchiveService {
             MindustryCloudArchiveInstaller.RestoreResult restored =
                     MindustryCloudManifestInstaller.install(staging, dataDir,
                             dataDir.resolve(".xenon-backups").resolve("cloud"), expected, mods);
-            List<String> unresolved = new MindustryModFillService().fill(
-                    dataDir, restored.missingMods(), Metadata.getCachesDirectory(), null)
-                    .unresolved();
+            List<String> unresolved = fillAndCheckMods(restored);
             saveBaseline(slotId, snapshot.id(), null);
             Logger.LOG.info("Restored cloud archive manifest " + snapshot.id() + " for "
                     + version.getId() + " (" + expected.size() + " files)");
@@ -671,6 +704,14 @@ public final class MindustryCloudArchiveService {
         } finally {
             deleteTree(staging);
         }
+    }
+
+    /// Filling by Mod id may install a newer version. Validate the finished
+    /// files against the snapshot before reporting a fully restored environment.
+    private List<String> fillAndCheckMods(MindustryCloudArchiveInstaller.RestoreResult restored) {
+        new MindustryModFillService().fill(dataDir, restored.missingMods(),
+                Metadata.getCachesDirectory(), null);
+        return MindustryCloudArchiveInstaller.unmatchedMods(dataDir, restored.manifest());
     }
 
     /// Validates a remote manifest before any local file is created.

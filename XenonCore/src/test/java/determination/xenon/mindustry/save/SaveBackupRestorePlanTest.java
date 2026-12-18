@@ -207,6 +207,53 @@ public final class SaveBackupRestorePlanTest {
         assertTrue(trash.list().isEmpty());
     }
 
+    /// On a case-insensitive filesystem an uppercase source and lowercase
+    /// target refer to one destination. Avoid deleting the freshly restored file.
+    @Test
+    public void caseOnlyRenameKeepsRestoredSave(@TempDir Path tempDir) throws IOException {
+        Path saves = Files.createDirectories(tempDir.resolve("saves"));
+        Path backup = Files.createDirectories(tempDir.resolve("copy"));
+        Files.writeString(saves.resolve("world.msav"), "live");
+        Files.writeString(backup.resolve("World.msav"), "restored");
+        SaveBackupService service = new SaveBackupService(saves);
+        if (saves.resolve("World.msav").equals(saves.resolve("world.msav"))) {
+            assertEquals(1, service.planRestore(backup, saves).overwrittenCount());
+        }
+        service.restore(backup, saves);
+        assertEquals("restored", Files.readString(saves.resolve("World.msav")));
+    }
+
+    /// Ignore local history on both sides when restoring the saves directory.
+    @Test
+    public void protectsMixedCaseHistoryAndRefusesEmptyBackup(@TempDir Path tempDir) throws IOException {
+        Path saves = Files.createDirectories(tempDir.resolve("saves"));
+        Path backup = Files.createDirectories(tempDir.resolve("copy"));
+        Path old = Files.createDirectories(saves.resolve("Backups")).resolve("protected.msav");
+        Files.writeString(old, "original");
+        Files.writeString(saves.resolve("world.msav"), "live");
+        Files.writeString(Files.createDirectories(backup.resolve("Backups")).resolve("protected.msav"), "foreign");
+        SaveBackupService service = new SaveBackupService(saves);
+        assertThrows(IOException.class, () -> service.restore(backup, saves));
+        assertEquals("live", Files.readString(saves.resolve("world.msav")));
+        Files.writeString(backup.resolve("world.msav"), "restored");
+        service.restore(backup, saves);
+        assertEquals("original", Files.readString(old));
+        assertEquals("restored", Files.readString(saves.resolve("world.msav")));
+    }
+
+    /// A failed copy must not trigger unrelated deletions.
+    @Test
+    public void defersRemovalUntilRestoreCopiesSucceed(@TempDir Path tempDir) throws IOException {
+        Path saves = Files.createDirectories(tempDir.resolve("saves"));
+        Path backup = Files.createDirectories(tempDir.resolve("copy"));
+        Files.writeString(saves.resolve("a.msav"), "live");
+        Files.writeString(saves.resolve("z"), "file blocks creation of the restored directory");
+        Files.writeString(Files.createDirectories(backup.resolve("z")).resolve("file.msav"), "restored");
+        SaveBackupService service = new SaveBackupService(saves);
+        assertThrows(IOException.class, () -> service.restore(backup, saves));
+        assertEquals("live", Files.readString(saves.resolve("a.msav")));
+    }
+
     /// Directory restore snapshots overwritten and deleted files before replacing target tree.
     @Test
     public void directoryRestoreSnapshotsOverwrittenAndDeletedFiles(@TempDir Path tempDir) throws IOException {

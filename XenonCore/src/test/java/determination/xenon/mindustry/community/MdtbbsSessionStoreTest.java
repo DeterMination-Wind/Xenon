@@ -63,4 +63,22 @@ public final class MdtbbsSessionStoreTest {
 
         assertTrue(loaded.isEmpty());
     }
+
+    /// A legacy JSON file is readable and replaced only after successful protection.
+    @Test
+    public void legacyStoreMigratesOnWindows(@TempDir Path temp) throws Exception {
+        Path path = temp.resolve("legacy.json");
+        Files.writeString(path, "{\"accessToken\":\"example-token\",\"refreshToken\":\"example-refresh\"}");
+        MdtbbsSessionStore store = new MdtbbsSessionStore(path);
+        assertEquals("example-token", store.load().orElseThrow().accessToken());
+        if (determination.xenon.util.platform.OperatingSystem.CURRENT_OS
+                == determination.xenon.util.platform.OperatingSystem.WINDOWS) {
+            String protectedFile = Files.readString(path);
+            assertTrue(protectedFile.startsWith("dpapi-v1:"));
+            assertTrue(!protectedFile.contains("example-token") && !protectedFile.contains("example-refresh"));
+            assertEquals("example-refresh", store.load().orElseThrow().refreshToken());
+            Files.writeString(path, "dpapi-v1:broken");
+            assertTrue(store.load().isEmpty());
+        }
+    }
 }
