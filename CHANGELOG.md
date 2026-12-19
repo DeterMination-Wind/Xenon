@@ -4,6 +4,33 @@ All notable changes to Xenon will be documented in this file.
 
 ## [Unreleased]
 
+## [2.2.4] — 2026-12-20
+
+### Notes
+
+- **Back up before migrating.** If an earlier migration left saves named `untitled` or lost campaign progress or controls, keep the original instance and older backups. Exit the game normally, migrate again from a complete copy, and verify progress in a separate instance before overwriting another directory. Updating cannot reconstruct data that was lost without a backup.
+- Game data ZIPs and private `.xenon` packs may contain player identity and server lists. Use the sanitized export for public sharing.
+
+### Added
+
+- The Saves page can create, pin and restore full data snapshots, export a game-compatible ZIP, or make a private instance pack with the game JAR. With automatic backups enabled, changed data gets a snapshot after a clean exit.
+- The instance page now shows game versions and release notes, checks Java and mod compatibility, and offers in-place updates or a new instance. You can roll back to the previous game JAR and restore game data separately from a snapshot.
+
+### Changed
+
+- Local migration includes settings, saves and external assets by default. You can start with a new identity while keeping progress and controls. Conflicts are previewed and destination data is preserved by default.
+- When a launch ZIP changes under the same name, you can keep your progress, create a separate copy or switch to the new content. Incomplete ZIPs show a warning.
+- Legacy server data migration now requires a preview and confirmation. The launcher waits for the game process to exit when its window disappears.
+
+### Fixed
+
+- Fixed migrations that kept world files but could lose save names, campaign progress, controls and server records. If settings are corrupt or the entry count drops sharply, Xenon preserves the original and prompts for recovery before writing player identity.
+- Fixed old identities resurfacing from backups in duplicated instances, campaign fields leaking into copied preferences, and loss of an existing `manifest.json` when restoring a folder from the recycle bin.
+- Fixed cloud saves crossing launch targets, stale files surviving full restores, and retries bypassing missing mod checks. Individual save downloads now verify the selected snapshot and save structure.
+- Fixed concurrent writes to the same data directory from the CLI and GUI, premature backups or uploads during game self-updates, and mismatches between the selected directory and the one used by Steam builds.
+- Fixed download cleanup deleting similarly named instances, error pages being saved as game JARs, cancellation while paused, and mirror use in official-only mode. Corrected MindustryX build and Java requirement detection.
+- Fixed launcher updates leaving the original shortcut on an older version, stale results after switching update channels, incorrect server stop status and recovery after failed component installations.
+
 ## [2.2.3] — 2026-12-18
 
 ### Added

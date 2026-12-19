@@ -35,12 +35,12 @@ VERSION_ROOT=2.2 BUILD_NUMBER=3 VERSION_TYPE=stable \
   ./gradlew -g .gradle-user-home :Xenon:shadowJar :Xenon:packageWindowsSingleFileExe
 ```
 
-产物为 `Xenon-2.2.3.jar` 与 `Xenon.exe`。
+产物为 `Xenon-2.2.4.jar` 与 `Xenon.exe`。
 
 发布版本统一用脚本构建并同步到本地发布归档目录（默认 `../构建/Xenon/`，可通过脚本参数覆盖）：
 
 ```powershell
-pwsh -NoProfile -File scripts/build-local-release.ps1 -Version 2.2.3
+pwsh -NoProfile -File scripts/build-local-release.ps1 -Version 2.2.4
 ```
 
 脚本会设置 `VERSION_ROOT` / `BUILD_NUMBER` / `VERSION_TYPE=stable`，运行
