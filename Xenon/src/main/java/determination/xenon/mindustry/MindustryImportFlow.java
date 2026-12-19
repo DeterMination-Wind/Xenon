@@ -121,33 +121,24 @@ public final class MindustryImportFlow {
             }
             repo.refresh();
             REPOSITORIES.put(normalizedRoot, repo);
-            startScratchCleanup(normalizedRoot);
+            startScratchCleanup(cachesDirectory());
         }
         return repo;
     }
 
-    /// Reclaims download leftovers in the background, once per versions root.
-    ///
-    /// <p>A killed launcher never gets to delete its `.part` sidecars or the
-    /// `_xenon_mindustry_archive` staging directory. Running the pass when a
-    /// root is first opened keeps that garbage from accumulating without
-    /// delaying repository creation: the scan happens on its own daemon
-    /// thread and only touches files older than
-    /// {@link DownloadScratchCleaner#DEFAULT_MIN_AGE}.</p>
-    ///
-    /// @param versionsRoot versions root that was just registered
-    private static void startScratchCleanup(Path versionsRoot) {
+    /// Clean only managed cache slots in the background.
+    private static void startScratchCleanup(Path cacheRoot) {
         Thread thread = new Thread(() -> {
             try {
-                DownloadScratchCleaner.Report report = DownloadScratchCleaner.clean(versionsRoot);
+                DownloadScratchCleaner.Report report = DownloadScratchCleaner.clean(cacheRoot);
                 if (report.changed()) {
-                    LOG.info("Reclaimed download leftovers under " + versionsRoot
+                    LOG.info("Reclaimed download leftovers under " + cacheRoot
                             + ": " + report.deletedFiles() + " file(s), "
                             + report.freedBytes() + " byte(s), "
                             + report.removedDirs() + " staging folder(s)");
                 }
             } catch (RuntimeException ex) {
-                LOG.warning("Download-leftover cleanup failed for " + versionsRoot, ex);
+                LOG.warning("Download-leftover cleanup failed for " + cacheRoot, ex);
             }
         }, "xenon-download-scratch-cleaner");
         thread.setDaemon(true);
@@ -488,7 +479,8 @@ public final class MindustryImportFlow {
         version.setBuild(installation.getBuild());
         version.setBuildType(installation.getBuildType());
         version.setJarPath(installation.getJar().toString());
-        version.setJavaReq(installation.getBuild() > 0 && installation.getBuild() < 140 ? 8 : 17);
+        version.setJavaReq(version.getVariant() != determination.xenon.mindustry.VersionVariant.MINDUSTRY_X
+                && installation.getBuild() > 0 && installation.getBuild() < 140 ? 8 : 17);
         if (installation.getJavaHome() != null) {
             version.setJavaHome(installation.getJavaHome().toString());
         }

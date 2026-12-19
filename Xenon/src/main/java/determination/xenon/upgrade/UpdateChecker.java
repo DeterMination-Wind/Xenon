@@ -28,6 +28,7 @@ import determination.xenon.util.versioning.VersionNumber;
 
 import java.io.IOException;
 import java.util.LinkedHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static determination.xenon.setting.ConfigHolder.config;
 import static determination.xenon.util.Lang.*;
@@ -53,6 +54,17 @@ public final class UpdateChecker {
                 }
             },
             latestVersion);
+    private static final AtomicLong generation = new AtomicLong();
+    private static final ReadOnlyObjectWrapper<Status> status = new ReadOnlyObjectWrapper<>(Status.UNCHECKED);
+
+    /// An unsuccessful check never implies that the launcher is current.
+    public enum Status { UNCHECKED, CHECKING, OFFLINE, FAILED, CHECKED }
+
+    /// Current check result, shared by all settings views.
+    public static ReadOnlyObjectProperty<Status> statusProperty() {
+        return status.getReadOnlyProperty();
+    }
+
     private static final ReadOnlyBooleanWrapper checkingUpdate = new ReadOnlyBooleanWrapper(false);
 
     public static void init() {
@@ -88,7 +100,13 @@ public final class UpdateChecker {
         query.put("version", Metadata.VERSION);
         query.put("channel", preview ? channel.channelName + "-preview" : channel.channelName);
 
-        String url = NetworkUtils.withQuery(Metadata.XENON_UPDATE_URL, query);
+        String endpoint = Metadata.XENON_UPDATE_URL;
+        if (System.getProperty("xenon.update_source.override") == null
+                && endpoint.endsWith("/releases/latest") && (preview || channel != UpdateChannel.STABLE)) {
+            endpoint = endpoint.substring(0, endpoint.length() - "/latest".length());
+            query.put("per_page", "100");
+        }
+        String url = NetworkUtils.withQuery(endpoint, query);
         return RemoteVersion.fetch(channel, preview, url);
     }
 
@@ -98,28 +116,32 @@ public final class UpdateChecker {
     }
 
     public static void requestCheckUpdate(UpdateChannel channel, boolean preview) {
+        long request = generation.incrementAndGet();
         Platform.runLater(() -> {
-            if (isCheckingUpdate())
-                return;
+            if (request != generation.get()) return;
             checkingUpdate.set(true);
-
+            status.set(Status.CHECKING);
+            latestVersion.set(null);
             thread(() -> {
-                RemoteVersion result = null;
                 try {
-                    result = checkUpdate(channel, preview);
-                    LOG.info("Latest version (" + channel + ", preview=" + preview + ") is " + result);
-                } catch (Throwable e) {
-                    LOG.warning("Failed to check for update", e);
+                    RemoteVersion result = checkUpdate(channel, preview);
+                    Platform.runLater(() -> finish(request, result, Status.CHECKED));
+                } catch (IOException | RuntimeException failure) {
+                    LOG.warning("Failed to check for update", failure);
+                    Status state = failure instanceof java.net.ConnectException
+                            || failure instanceof java.net.UnknownHostException
+                            || failure instanceof java.net.http.HttpTimeoutException
+                            ? Status.OFFLINE : Status.FAILED;
+                    Platform.runLater(() -> finish(request, null, state));
                 }
-
-                RemoteVersion finalResult = result;
-                Platform.runLater(() -> {
-                    checkingUpdate.set(false);
-                    if (finalResult != null) {
-                        latestVersion.set(finalResult);
-                    }
-                });
             }, "Update Checker", true);
         });
+    }
+
+    private static void finish(long request, @org.jetbrains.annotations.Nullable RemoteVersion result, Status state) {
+        if (request != generation.get()) return;
+        latestVersion.set(result);
+        status.set(state);
+        checkingUpdate.set(false);
     }
 }

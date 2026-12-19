@@ -18,6 +18,7 @@
 package determination.xenon.mindustry.install;
 
 import determination.xenon.mindustry.DataDirectoryPolicy;
+import determination.xenon.mindustry.DataLease;
 import determination.xenon.mindustry.MindustryImportFlow;
 import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.mindustry.VersionVariant;
@@ -32,7 +33,6 @@ import determination.xenon.mindustry.mod.GitHubDirectInstaller;
 import determination.xenon.mindustry.mod.MindustryModManager;
 import determination.xenon.mindustry.mod.MindustryModsIndexRepository;
 import determination.xenon.mindustry.mod.MindustryRemoteMod;
-import determination.xenon.mindustry.save.MindustryLaunchSaveService;
 import determination.xenon.task.Schedulers;
 import determination.xenon.task.Task;
 import determination.xenon.ui.Controllers;
@@ -47,7 +47,6 @@ import javafx.scene.Node;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -191,11 +190,8 @@ public final class XenonInstallWizardProvider implements WizardProvider {
             MindustryVersion v = new MindustryVersion();
             v.setId(id);
             v.setName(id);
-            v.setVariant(variant);
-            v.setBuild(remote.getBuild());
-            v.setBuildType(remote.getBuildType());
+            determination.xenon.mindustry.download.GameJar.inspect(jar).applyTo(v, remote);
             v.setJarPath(id + ".jar");
-            v.setJavaReq(remote.getBuild() > 0 && remote.getBuild() < 140 ? 8 : 17);
             v.setDataDirPolicy(policy);
             if (policy == DataDirectoryPolicy.CUSTOM && customDir != null) {
                 v.setCustomDataDir(customDir);
@@ -206,37 +202,22 @@ public final class XenonInstallWizardProvider implements WizardProvider {
 
         // Stage 4 (optional): seed the new instance from an existing one before
         // preloading mods so both stages never race on the same mods directory.
-        String copyFrom = settings.get(WizardKeys.COPY_FROM);
+        MigrationPlan migration = settings.get(WizardKeys.COPY_PLAN);
         Task<Void> copyStage = save.thenRunAsync(Schedulers.io(), () -> {
-            if (copyFrom == null || copyFrom.isBlank()) return;
-            MindustryVersion source = repo.get(copyFrom).orElse(null);
-            if (source == null) {
-                warnings.add(i18n("xenon.install.task.migrate") + " (" + copyFrom + ")");
-                LOG.warning("Copy source instance " + copyFrom + " no longer exists; skipped");
-                return;
-            }
-            MindustryVersion target = repo.get(id).orElseThrow();
-            Path sourceRoot = repo.getVersionRoot(source);
-            Path targetRoot = repo.getVersionRoot(target);
+            if (migration == null) return;
             try {
-                InstanceDataMigration.Request request = new InstanceDataMigration.Request(
-                        sourceRoot,
-                        MindustryLaunchSaveService.ensureLaunchDataDir(sourceRoot, source),
-                        targetRoot,
-                        target.resolveDataDir(targetRoot),
-                        EnumSet.of(InstanceDataMigration.Category.SAVES,
-                                InstanceDataMigration.Category.MODS,
-                                InstanceDataMigration.Category.SCHEMATICS,
-                                InstanceDataMigration.Category.MAPS,
-                                InstanceDataMigration.Category.PLAYTIME),
-                        false);
-                InstanceDataMigration.Result result = InstanceDataMigration.run(request, null);
-                LOG.info("Seeded instance " + id + " from " + copyFrom + ": copied="
+                if (!id.equals(migration.targetId())) {
+                    throw new IOException(i18n("xenon.mindustry.migrate.changed"));
+                }
+                InstanceDataMigration.Result result = migration.execute(repo);
+                LOG.info("Seeded instance " + id + " from " + migration.sourceId() + ": copied="
                         + result.totalCopied() + " skipped=" + result.totalSkipped());
-            } catch (IOException e) {
-                warnings.add(i18n("xenon.install.task.migrate") + " (" + copyFrom + ")");
-                LOG.warning("Seeding instance " + id + " from " + copyFrom
-                        + " failed: " + e.getMessage());
+                if (!migration.request().overwrite() && !migration.conflicts().isEmpty()) {
+                    warnings.add(i18n("xenon.mindustry.migrate.done", result.totalCopied(), result.totalSkipped()));
+                }
+            } catch (IOException | RuntimeException e) {
+                warnings.add(i18n("xenon.mindustry.migrate.failed", e.getMessage()));
+                LOG.warning("Seeding instance " + id + " from " + migration.sourceId() + " failed", e);
             }
         }).setName(i18n("xenon.install.task.migrate"));
 
@@ -245,22 +226,31 @@ public final class XenonInstallWizardProvider implements WizardProvider {
             if (preload == null || preload.isEmpty()) return;
             MindustryVersion v = repo.get(id).orElseThrow();
             Path dataDir = v.resolveDataDir(versionRoot);
-            Path modsDir = dataDir.resolve("mods");
-            Files.createDirectories(modsDir);
-            MindustryModManager target = new MindustryModManager(modsDir);
-            GitHubDirectInstaller installer = new GitHubDirectInstaller(client, target);
-            for (MindustryRemoteMod mod : preload) {
-                if (mod.getRepo() == null || mod.getRepo().isBlank()) {
-                    warnings.add(i18n("xenon.install.task.preload") + " (" + mod.getName() + ")");
-                    continue;
+            try (var lease = DataLease.acquire(versionRoot, dataDir)) {
+                if (!Files.isDirectory(versionRoot) || !dataDir.equals(v.resolveDataDir(versionRoot))
+                        || v.getLaunchSaveFile() != null && !v.getLaunchSaveFile().isBlank()) {
+                    throw new IOException(i18n("xenon.mindustry.migrate.changed"));
                 }
-                try {
-                    installer.installLatest(mod.getRepo(), null);
-                    LOG.info("Pre-installed mod " + mod.getRepo() + " into " + modsDir);
-                } catch (Throwable ex) {
-                    warnings.add(i18n("xenon.install.task.preload") + " (" + mod.getRepo() + ")");
-                    LOG.warning("Failed to pre-install " + mod.getRepo() + ": " + ex.getMessage());
+                Path modsDir = dataDir.resolve("mods");
+                Files.createDirectories(modsDir);
+                MindustryModManager target = new MindustryModManager(modsDir);
+                GitHubDirectInstaller installer = new GitHubDirectInstaller(client, target);
+                for (MindustryRemoteMod mod : preload) {
+                    if (mod.getRepo() == null || mod.getRepo().isBlank()) {
+                        warnings.add(i18n("xenon.install.task.preload") + " (" + mod.getName() + ")");
+                        continue;
+                    }
+                    try {
+                        installer.installLatest(mod.getRepo(), null);
+                        LOG.info("Pre-installed mod " + mod.getRepo() + " into " + modsDir);
+                    } catch (Throwable ex) {
+                        warnings.add(i18n("xenon.install.task.preload") + " (" + mod.getRepo() + ")");
+                        LOG.warning("Failed to pre-install " + mod.getRepo() + ": " + ex.getMessage());
+                    }
                 }
+            } catch (IOException failed) {
+                warnings.add(i18n("xenon.install.task.preload") + " (" + failed.getMessage() + ")");
+                LOG.warning("Cannot preload mods for " + id, failed);
             }
         }).setName(i18n("xenon.install.task.preload"));
 
@@ -286,6 +276,7 @@ public final class XenonInstallWizardProvider implements WizardProvider {
                     }
                 })
                 .setName(i18n("xenon.install.task.title"));
+        pipeline.getProperties().put(Task.ON_CANCEL, (Runnable) download.getDownloadControl()::cancel);
         pipeline.getProperties().put(MindustryDownloadTask.CONTROL_PROPERTY,
                 download.getDownloadControl());
         return pipeline;

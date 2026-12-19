@@ -25,6 +25,7 @@ import determination.xenon.task.Schedulers;
 import determination.xenon.task.Task;
 import determination.xenon.util.gson.JsonUtils;
 import determination.xenon.util.io.FileUtils;
+import determination.xenon.util.io.InstallTransaction;
 import determination.xenon.util.platform.OperatingSystem;
 import determination.xenon.util.platform.Platform;
 import org.jetbrains.annotations.Nullable;
@@ -79,7 +80,18 @@ public final class HMCLJavaRepository implements JavaRepository {
     }
 
     public boolean isInstalled(Platform platform, String name) {
-        return Files.exists(getManifestFile(platform, name));
+        if (!Files.isRegularFile(getManifestFile(platform, name))) return false;
+        Path binary = getJavaExecutable(platform, name);
+        return binary != null && usable(binary);
+    }
+
+    /// A partial install must remain repairable from the same dialog that scans the pool.
+    private static boolean usable(Path binary) {
+        try {
+            return Files.isRegularFile(binary) && Files.isExecutable(binary) && Files.size(binary) > 0;
+        } catch (IOException unavailable) {
+            return false;
+        }
     }
 
     public boolean isInstalled(Platform platform, int majorVersion) {
@@ -123,7 +135,7 @@ public final class HMCLJavaRepository implements JavaRepository {
                                 throw e;
                         }
 
-                        if (Files.isDirectory(javaDir)) {
+                        if (Files.isDirectory(javaDir) && usable(executable)) {
                             list.add(executable);
                         }
                     }
@@ -163,39 +175,50 @@ public final class HMCLJavaRepository implements JavaRepository {
                     update.put("provider", "adoptium");
                     update.put("version", majorVersion);
 
-                    return download.thenComposeAsync(() -> new JavaInstallTask(javaDir, update, archive));
-                })
-                .thenApplyAsync(result -> {
-                    Path executable;
-                    try {
-                        executable = JavaManager.getExecutable(javaDir).toRealPath();
-                    } catch (IOException e) {
-                        if (platform.getOperatingSystem() == OperatingSystem.MACOS)
-                            executable = JavaManager.getMacExecutable(javaDir).toRealPath();
-                        else
-                            throw e;
-                    }
-
-                    JavaInfo info = result.getInfo().getPlatform().equals(platform) && JavaManager.isCompatible(platform)
-                            ? JavaInfoUtils.fromExecutable(executable)
-                            : result.getInfo();
-
-                    JavaManifest manifest = new JavaManifest(info, result.getUpdate(), result.getFiles());
-                    JsonUtils.writeToJsonFile(getManifestFile(platform, majorVersion), manifest);
-                    return JavaRuntime.of(executable, info, true);
+                    return download.thenComposeAsync(() -> install(platform, TEMURIN_PREFIX + majorVersion,
+                            update, archive, true));
                 });
     }
 
     public Task<JavaRuntime> getInstallJavaTask(Platform platform, String name, Map<String, Object> update, Path archiveFile) {
-        Path javaDir = getJavaDir(platform, name);
-        return new JavaInstallTask(javaDir, update, archiveFile).thenApplyAsync(result -> {
-            if (!result.getInfo().getPlatform().equals(platform))
-                throw new IOException("Platform is mismatch: expected " + platform + " but got " + result.getInfo().getPlatform());
+        return install(platform, name, update, archiveFile, false);
+    }
 
-            Path executable = javaDir.resolve("bin").resolve(platform.getOperatingSystem().getJavaExecutable()).toRealPath();
-            JsonUtils.writeToJsonFile(getManifestFile(platform, name), result);
-            return JavaRuntime.of(executable, result.getInfo(), true);
-        });
+    /// Verify a fresh tree first, including during repair of a partial install.
+    private Task<JavaRuntime> install(Platform platform, String name, Map<String, Object> update,
+                                      Path archive, boolean probe) {
+        return new Task<>() {
+            @Override
+            public void execute() throws Exception {
+                Path parent = getPlatformRoot(platform).toAbsolutePath().normalize();
+                Path javaDir = parent.resolve(name).normalize();
+                if (!parent.equals(javaDir.getParent())) throw new IOException("Invalid JDK directory: " + name);
+                try (var transaction = new InstallTransaction(parent)) {
+                    Path staged = transaction.directory().resolve("runtime");
+                    var result = new JavaInstallTask(staged, update, archive).extract();
+                    JavaInfo info = result.getInfo();
+                    if (!info.getPlatform().equals(platform)) {
+                        throw new IOException("Expected " + platform + " but got " + info.getPlatform());
+                    }
+                    Path relative = Path.of("bin").resolve(platform.getOperatingSystem().getJavaExecutable());
+                    Path binary = staged.resolve(relative);
+                    if (!usable(binary)) throw new IOException("Missing JDK executable: " + binary);
+                    if (probe && JavaManager.isCompatible(platform)) info = JavaInfoUtils.fromExecutable(binary);
+                    if (probe && !Objects.equals(update.get("version"), info.getParsedVersion())) {
+                        throw new IOException("Unexpected JDK version " + info.getVersion());
+                    }
+                    Path stagedManifest = transaction.directory().resolve("manifest.json");
+                    JsonUtils.writeToJsonFile(stagedManifest, new JavaManifest(info, result.getUpdate(), result.getFiles()));
+                    if (isCancelled() || Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException();
+                    synchronized (HMCLJavaRepository.this) {
+                        transaction.publish(staged, javaDir);
+                        transaction.publish(stagedManifest, parent.resolve(name + ".json"));
+                        setResult(JavaRuntime.of(javaDir.resolve(relative).toRealPath(), info, true));
+                        transaction.commit();
+                    }
+                }
+            }
+        };
     }
 
     @Override

@@ -163,10 +163,13 @@ public final class MindustrySettingsBinTest {
         Files.copy(tempDir.resolve(MindustrySettingsBin.FILE_NAME),
                 tempDir.resolve(MindustrySettingsBin.BACKUP_NAME),
                 StandardCopyOption.REPLACE_EXISTING);
-        Files.writeString(tempDir.resolve(MindustrySettingsBin.FILE_NAME), "not a settings file");
+        Files.write(tempDir.resolve(MindustrySettingsBin.FILE_NAME), new byte[4]);
 
         assertEquals("Xenon", MindustrySettingsBin.readValues(tempDir).get("name"));
 
+        SettingsRecovery recovery = assertThrows(SettingsRecovery.class,
+                () -> MindustrySettingsBin.putValuesOrThrow(tempDir, Map.of("count", 2)));
+        recovery.confirm();
         MindustrySettingsBin.putValuesOrThrow(tempDir, Map.of("count", 2));
 
         LinkedHashMap<String, Object> values = MindustrySettingsBin.read(tempDir).values();
@@ -197,6 +200,9 @@ public final class MindustrySettingsBinTest {
                 tempDir.resolve(MindustrySettingsBin.BACKUP_NAME),
                 StandardCopyOption.REPLACE_EXISTING);
 
+        SettingsRecovery recovery = assertThrows(SettingsRecovery.class,
+                () -> MindustrySettingsBin.putValuesOrThrow(tempDir, Map.of("count", 2)));
+        recovery.confirm();
         MindustrySettingsBin.putValuesOrThrow(tempDir, Map.of("count", 2));
 
         LinkedHashMap<String, Object> values = MindustrySettingsBin.read(tempDir).values();
@@ -243,6 +249,43 @@ public final class MindustrySettingsBinTest {
 
         assertThrows(IOException.class,
                 () -> MindustrySettingsBin.putValuesOrThrow(tempDir, values));
+    }
+
+    @Test
+    public void refusesToDowngradeOversizeSettings(@TempDir Path dir) throws IOException {
+        MindustrySettingsBin.putValuesOrThrow(dir, Map.of("turn", 10));
+        Path file = dir.resolve(MindustrySettingsBin.FILE_NAME);
+        byte[] backup = Files.readAllBytes(dir.resolve(MindustrySettingsBin.BACKUP_NAME));
+        writeSettings(dir, false, Map.of("new-progress", new byte[16 * 1024 * 1024 + 1]));
+        long length = Files.size(file);
+        assertThrows(MindustrySettingsBin.UnsupportedSettings.class,
+                () -> MindustrySettingsBin.putValuesOrThrow(dir, Map.of("uuid", "new")));
+        assertEquals(length, Files.size(file));
+        assertArrayEquals(backup, Files.readAllBytes(dir.resolve(MindustrySettingsBin.BACKUP_NAME)));
+    }
+
+    @Test
+    public void recoveryRejectsStaleConfirmation(@TempDir Path dir) throws IOException {
+        LinkedHashMap<String, Object> original = new LinkedHashMap<>();
+        for (int i = 0; i < 20; i++) original.put("sector-" + i, i);
+        MindustrySettingsBin.replaceWith(dir, original);
+        writeSettings(dir, false, Map.of("name", "new"));
+        SettingsRecovery recovery = assertThrows(SettingsRecovery.class, () -> MindustrySettingsBin.readForUpdate(dir));
+        assertEquals(1, recovery.before());
+        assertEquals(20, recovery.after());
+        writeSettings(dir, false, Map.of("name", "changed"));
+        assertThrows(IOException.class, recovery::confirm);
+        assertEquals("changed", MindustrySettingsBin.read(dir).values().get("name"));
+    }
+
+    @Test
+    public void invalidBackupTargetDoesNotPublishPrimary(@TempDir Path dir) throws IOException {
+        writeSettings(dir, false, Map.of("turn", 12));
+        Path backup = Files.createDirectory(dir.resolve(MindustrySettingsBin.BACKUP_NAME));
+        Files.writeString(backup.resolve("user"), "keep");
+        assertThrows(IOException.class, () -> MindustrySettingsBin.putValuesOrThrow(dir, Map.of("turn", 30)));
+        assertEquals(12, MindustrySettingsBin.read(dir).values().get("turn"));
+        assertEquals("keep", Files.readString(backup.resolve("user")));
     }
 
     private static void writeSettings(Path dataDir,

@@ -97,7 +97,8 @@ public final class MindustryCloudSaveCheck {
             boolean anyChecked = false;
             for (MindustryVersion version : MindustryImportFlow
                     .visibleVersions(Profiles.getSelectedProfile())) {
-                if (version == null || !version.isCloudSaveCheckEnabled()) continue;
+                if (version == null || !version.isCloudSaveCheckEnabled()
+                        || version.getCloudMode() != MindustryVersion.CloudMode.SINGLE_SAVE) continue;
                 Path versionRoot = MindustryImportFlow.versionRoot(version);
                 Path dataDir = MindustryLaunchSaveService.resolveLaunchDataDir(versionRoot, version);
                 // Startup checks are read-only. A selected but unexpanded ZIP has no
@@ -106,7 +107,13 @@ public final class MindustryCloudSaveCheck {
                     continue;
                 }
                 Path savesDir = dataDir.resolve("saves");
-                CheckResult result = MindustryCloudSaveSync.check(savesDir, () -> heads);
+                CheckResult result;
+                try (var lease = determination.xenon.mindustry.DataLease.acquire(versionRoot, dataDir)) {
+                    result = MindustryCloudSaveSync.check(savesDir, () -> heads);
+                } catch (java.io.IOException busy) {
+                    LOG.info("Cloud comparison deferred: " + busy.getMessage());
+                    continue;
+                }
                 anyChecked = true;
                 for (SaveComparison comparison : result.needingAttention()) {
                     flagged++;

@@ -176,7 +176,7 @@ public final class SaveBackupRestorePlanTest {
         assertEquals("older-backup-content", Files.readString(target, StandardCharsets.UTF_8));
 
         // The pre-restore progress is safely preserved inside the trash entry.
-        Path trashedSave = snapshot.directory().resolve("world.msav");
+        Path trashedSave = snapshot.directory().resolve(snapshot.payloadRelativePath()).resolve("world.msav");
         assertTrue(Files.isRegularFile(trashedSave));
         assertEquals("recent-live-progress", Files.readString(trashedSave, StandardCharsets.UTF_8));
 
@@ -275,8 +275,8 @@ public final class SaveBackupRestorePlanTest {
         assertEquals("from-backup-shared", Files.readString(saves.resolve("shared.msav"), StandardCharsets.UTF_8));
         assertFalse(Files.exists(saves.resolve("removed.msav")));
 
-        assertEquals("live-shared", Files.readString(snapshot.directory().resolve("shared.msav"), StandardCharsets.UTF_8));
-        assertEquals("live-removed", Files.readString(snapshot.directory().resolve("removed.msav"), StandardCharsets.UTF_8));
-        assertFalse(Files.exists(snapshot.directory().resolve("added.msav")));
+        assertEquals("live-shared", Files.readString(snapshot.directory().resolve(snapshot.payloadRelativePath()).resolve("shared.msav"), StandardCharsets.UTF_8));
+        assertEquals("live-removed", Files.readString(snapshot.directory().resolve(snapshot.payloadRelativePath()).resolve("removed.msav"), StandardCharsets.UTF_8));
+        assertFalse(Files.exists(snapshot.directory().resolve(snapshot.payloadRelativePath()).resolve("added.msav")));
     }
 }

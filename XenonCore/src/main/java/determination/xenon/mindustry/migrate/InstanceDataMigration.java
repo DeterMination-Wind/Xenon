@@ -25,7 +25,11 @@ import org.jetbrains.annotations.Nullable;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
+import determination.xenon.mindustry.DataLease;
+import determination.xenon.mindustry.save.DataTransaction;
+import determination.xenon.mindustry.save.FullDataBackup;
+import determination.xenon.mindustry.uuid.MindustrySettingsBin;
+import determination.xenon.mindustry.uuid.SanitizedSettings;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.EnumSet;
@@ -39,8 +43,8 @@ import java.util.stream.Stream;
 /// Categories map onto the files Mindustry and the launcher keep for one
 /// instance: saves (including launcher backups), mods (enabled and disabled
 /// archives), schematics, local maps, `settings.bin`, and the launcher's
-/// playtime log. Files with the same name are kept unless overwrite is
-/// enabled, and nothing is deleted from the source.
+/// playtime log. Nonempty categories are preserved by default. Overwrite
+/// replaces each selected tree in full, including removals.
 ///
 /// The class only takes paths so it stays usable from XenonCore; the UI
 /// resolves instances through the repository before calling it.
@@ -57,7 +61,7 @@ public final class InstanceDataMigration {
         SCHEMATICS,
         /// `maps/` (custom map files).
         MAPS,
-        /// `settings.bin` — player name, UUID and client preferences.
+        /// Campaign progress, slot names, player identity, server list and preferences.
         SETTINGS,
         /// The launcher's `xenon-playtime.jsonl` in the version root.
         PLAYTIME
@@ -73,7 +77,15 @@ public final class InstanceDataMigration {
     /// @param overwrite         whether same-named files in the target are replaced
     public record Request(Path sourceVersionRoot, Path sourceDataDir,
                           Path targetVersionRoot, Path targetDataDir,
-                          Set<Category> categories, boolean overwrite) {
+                          Set<Category> categories, boolean overwrite, boolean freshIdentity) {
+        public Request(Path sourceVersionRoot, Path sourceDataDir, Path targetVersionRoot, Path targetDataDir,
+                       Set<Category> categories, boolean overwrite) {
+            this(sourceVersionRoot, sourceDataDir, targetVersionRoot, targetDataDir, categories, overwrite, false);
+        }
+
+        public Request {
+            categories = Set.copyOf(categories);
+        }
     }
 
     /// Per-category copy statistics of one run.
@@ -103,34 +115,136 @@ public final class InstanceDataMigration {
     /// @return per-category statistics
     /// @throws IOException when source and target are the same location, or a copy fails
     public static Result run(Request request, @Nullable ProgressCallback progress) throws IOException {
-        if (samePath(request.sourceDataDir(), request.targetDataDir())) {
-            throw new IOException("Source and target data directories are identical");
+        try (var lease = DataLease.acquire(request.sourceVersionRoot(), request.sourceDataDir(),
+                request.targetVersionRoot(), request.targetDataDir())) {
+            return runLeased(request, progress);
         }
-        Set<Category> categories = EnumSet.copyOf(request.categories());
+    }
+
+    private static List<String> roots(Category category) {
+        return switch (category) {
+            case SAVES -> List.of("saves", "assetCache", "replays");
+            case MODS -> List.of("mods");
+            case SCHEMATICS -> List.of("schematics");
+            case MAPS -> List.of("maps");
+            case SETTINGS -> List.of("settings.bin", "settings_backup.bin", "settings_backups",
+                    "settings-backups", "server_list.json");
+            case PLAYTIME -> List.of(MindustryPlaytimeStore.FILE_NAME);
+        };
+    }
+
+    /// Saves and settings form one generation. In preserve mode skip both on either conflict.
+    public static Set<Category> conflicts(Request request) {
+        Set<Category> conflicts = EnumSet.noneOf(Category.class);
+        for (Category category : request.categories()) {
+            Path base = category == Category.PLAYTIME ? request.targetVersionRoot() : request.targetDataDir();
+            if (roots(category).stream().anyMatch(name -> {
+                Path file = base.resolve(name);
+                if (!Files.isDirectory(file)) return !Files.notExists(file);
+                try (var stream = Files.list(file)) {
+                    return stream.findAny().isPresent();
+                } catch (IOException failed) {
+                    return true;
+                }
+            })) conflicts.add(category);
+        }
+        if (conflicts.contains(Category.SETTINGS) || conflicts.contains(Category.SAVES)) {
+            conflicts.add(Category.SAVES);
+            conflicts.add(Category.SETTINGS);
+            conflicts.retainAll(request.categories());
+        }
+        return conflicts;
+    }
+
+    /// Used when the caller also materializes the launch ZIP under the same lease.
+    public static Result runLeased(Request request, @Nullable ProgressCallback progress) throws IOException {
+        Path source = DataLease.canonical(request.sourceDataDir());
+        Path target = DataLease.canonical(request.targetDataDir());
+        if (target.startsWith(source) || source.startsWith(target)) {
+            throw new IOException("Source and target data directories overlap");
+        }
+        DataTransaction.check(source);
+        Set<Category> categories = EnumSet.noneOf(Category.class);
+        categories.addAll(request.categories());
         Map<Category, Integer> copied = new EnumMap<>(Category.class);
         Map<Category, Integer> skipped = new EnumMap<>(Category.class);
         for (Category category : categories) {
             copied.put(category, 0);
             skipped.put(category, 0);
         }
-
-        // Plan every file with its category up front so progress is monotonic
-        // across category boundaries.
-        List<PlannedCopy> planned = plan(request, categories);
-        int done = 0;
-        for (PlannedCopy item : planned) {
-            copyFile(item.source(), item.target(), request.overwrite(), copied, skipped, item.category());
-            report(progress, ++done, planned.size());
+        Set<Category> existing = conflicts(request);
+        if (request.overwrite() && !existing.isEmpty()) {
+            FullDataBackup.protect(request.targetVersionRoot(), target, "migration");
+            if (existing.contains(Category.PLAYTIME)) {
+                Path journal = request.targetVersionRoot().resolve(MindustryPlaytimeStore.FILE_NAME);
+                Path folder = Files.createDirectories(request.targetVersionRoot()
+                        .resolve(FullDataBackup.DIRECTORY).resolve("playtime"));
+                Path saved = Files.createTempFile(folder, "before-migration-", ".jsonl");
+                Files.copy(journal, saved, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                if (Files.mismatch(journal, saved) != -1) throw new IOException("Playtime backup mismatch");
+            }
         }
-        report(progress, planned.size(), planned.size());
+        Set<Category> blocked = request.overwrite() ? Set.of() : existing;
+        List<PlannedCopy> planned = plan(request, categories);
+        if (categories.contains(Category.SETTINGS) && !blocked.contains(Category.SETTINGS)) {
+            var settings = MindustrySettingsBin.readForUpdate(source);
+            if (settings.isEmpty() && Files.isDirectory(source.resolve("saves"))) {
+                throw new IOException("Missing source settings.bin");
+            }
+        }
+        try (DataTransaction tx = new DataTransaction(target)) {
+            Path stage = tx.stage(target);
+            Path journal = tx.stage(request.targetVersionRoot());
+            int done = 0;
+            for (PlannedCopy item : planned) {
+                Category category = item.category();
+                if (blocked.contains(category)) {
+                    skipped.merge(category, 1, Integer::sum);
+                } else {
+                    Path out = category == Category.PLAYTIME ? journal.resolve(MindustryPlaytimeStore.FILE_NAME)
+                            : stage.resolve(request.targetDataDir().relativize(item.target()));
+                    Files.createDirectories(out.getParent());
+                    if (category == Category.SETTINGS && request.freshIdentity()) {
+                        if (out.endsWith("settings.bin")) {
+                            var kept = SanitizedSettings.filter(MindustrySettingsBin.readForUpdate(source)).values();
+                            if (!kept.isEmpty()) MindustrySettingsBin.writeFile(out, kept);
+                        }
+                        if (!Files.exists(out)) skipped.merge(category, 1, Integer::sum);
+                        else copied.merge(category, 1, Integer::sum);
+                    } else {
+                        if (Files.isSymbolicLink(item.source())) throw new IOException("Linked data: " + item.source());
+                        Files.copy(item.source(), out);
+                        if (Files.mismatch(item.source(), out) != -1) throw new IOException("Source changed: " + item.source());
+                        copied.merge(category, 1, Integer::sum);
+                    }
+                }
+                report(progress, ++done, planned.size());
+            }
+            if (Files.exists(stage.resolve("settings.bin"))) {
+                MindustrySettingsBin.readForUpdate(stage);
+                if (!request.freshIdentity()) {
+                    Files.copy(stage.resolve("settings.bin"), stage.resolve("settings_backup.bin"));
+                }
+            }
+            if (!request.overwrite() && !existing.containsAll(conflicts(request))) {
+                throw new IOException("Migration destination changed");
+            }
+            for (Category category : categories) {
+                if (blocked.contains(category)) continue;
+                for (String name : roots(category)) {
+                    boolean history = category == Category.PLAYTIME;
+                    Path base = history ? request.targetVersionRoot() : target;
+                    Path dest = base.resolve(name);
+                    boolean emptyFolder = Files.isDirectory(dest) && !Files.isSymbolicLink(dest)
+                            && !conflicts(request).contains(category);
+                    tx.replace(base, history ? journal : stage, name, request.overwrite() || emptyFolder);
+                }
+            }
+            tx.commit();
+        }
         return new Result(Map.copyOf(copied), Map.copyOf(skipped));
     }
 
-    /// One file scheduled for copying.
-    ///
-    /// @param source   the file to read
-    /// @param target   where the copy goes
-    /// @param category statistics bucket for the file
     private record PlannedCopy(Path source, Path target, Category category) {
     }
 
@@ -139,8 +253,11 @@ public final class InstanceDataMigration {
         List<PlannedCopy> out = new ArrayList<>();
         for (Category category : categories) {
             switch (category) {
-                case SAVES -> planTree(request.sourceDataDir().resolve("saves"),
-                        request.targetDataDir().resolve("saves"), category, out);
+                case SAVES -> {
+                    for (String name : roots(category)) {
+                        planTree(request.sourceDataDir().resolve(name), request.targetDataDir().resolve(name), category, out);
+                    }
+                }
                 case MODS -> planTree(request.sourceDataDir().resolve("mods"),
                         request.targetDataDir().resolve("mods"), category, out);
                 case SCHEMATICS -> planTree(request.sourceDataDir().resolve("schematics"),
@@ -148,6 +265,9 @@ public final class InstanceDataMigration {
                 case MAPS -> planTree(request.sourceDataDir().resolve("maps"),
                         request.targetDataDir().resolve("maps"), category, out);
                 case SETTINGS -> {
+                    Path servers = request.sourceDataDir().resolve("server_list.json");
+                    if (Files.isRegularFile(servers)) out.add(new PlannedCopy(servers,
+                            request.targetDataDir().resolve("server_list.json"), category));
                     Path source = request.sourceDataDir().resolve("settings.bin");
                     if (Files.isRegularFile(source)) {
                         out.add(new PlannedCopy(source,
@@ -182,39 +302,22 @@ public final class InstanceDataMigration {
     /// Lists every regular file under `directory`.
     private static List<Path> listFiles(Path directory) throws IOException {
         try (Stream<Path> stream = Files.walk(directory)) {
-            return stream.filter(Files::isRegularFile).toList();
+            List<Path> files = new ArrayList<>();
+            Path base = DataLease.canonical(directory);
+            for (Path path : stream.toList()) {
+                if (Files.isSymbolicLink(path) || !DataLease.canonical(path).startsWith(base)) {
+                    throw new IOException("Linked migration data: " + path);
+                }
+                if (Files.isRegularFile(path)) files.add(path);
+            }
+            return files;
         }
     }
 
-    /// Copies one file, honouring the overwrite policy.
-    ///
-    /// @return whether the file was written
-    private static boolean copyFile(Path source, Path target, boolean overwrite,
-                                    Map<Category, Integer> copied, Map<Category, Integer> skipped,
-                                    Category category) throws IOException {
-        if (Files.exists(target) && !overwrite) {
-            skipped.merge(category, 1, Integer::sum);
-            return false;
-        }
-        Path parent = target.getParent();
-        if (parent != null) {
-            Files.createDirectories(parent);
-        }
-        Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING,
-                StandardCopyOption.COPY_ATTRIBUTES);
-        copied.merge(category, 1, Integer::sum);
-        return true;
-    }
-
-    /// Reports progress when a callback is present and the total is known.
+    /// Reports progress while staging files.
     private static void report(@Nullable ProgressCallback progress, int done, int total) {
         if (progress != null && total > 0) {
             progress.onProgress(Math.min(done, total), total);
         }
-    }
-
-    /// Whether two paths point at the same location once normalised.
-    private static boolean samePath(Path a, Path b) {
-        return a.toAbsolutePath().normalize().equals(b.toAbsolutePath().normalize());
     }
 }

@@ -22,6 +22,7 @@ import determination.xenon.mindustry.MindustryImportFlow;
 import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.mindustry.XenonGameRepository;
 import determination.xenon.mindustry.download.MindustryRemoteVersion;
+import determination.xenon.mindustry.ui.MigrationOptions;
 import determination.xenon.ui.Controllers;
 import determination.xenon.ui.wizard.WizardController;
 import determination.xenon.ui.wizard.WizardPage;
@@ -32,11 +33,14 @@ import javafx.scene.control.CheckBox;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.RadioButton;
+import javafx.scene.control.ScrollPane;
 import javafx.scene.control.TextField;
 import javafx.scene.control.ToggleGroup;
 import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 import javafx.util.StringConverter;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Files;
@@ -51,6 +55,7 @@ import static determination.xenon.util.i18n.I18n.i18n;
  * cross-version save corruption is the failure mode users notice last
  * and complain about most.
  */
+@NotNullByDefault
 public final class IsolationPage extends VBox implements WizardPage {
     private final WizardController controller;
     private final TextField idField;
@@ -67,11 +72,15 @@ public final class IsolationPage extends VBox implements WizardPage {
         setSpacing(10);
         setPadding(new Insets(16));
 
-        getChildren().add(new Label(i18n("xenon.install.isolation.title")));
+        VBox body = new VBox(10, new Label(i18n("xenon.install.isolation.title")));
+        ScrollPane scroll = new ScrollPane(body);
+        scroll.setFitToWidth(true);
+        VBox.setVgrow(scroll, Priority.ALWAYS);
+        getChildren().add(scroll);
 
         idField = new TextField();
         idField.setPromptText(i18n("xenon.install.isolation.id.prompt"));
-        getChildren().addAll(new Label(i18n("xenon.install.isolation.id.label")), idField);
+        body.getChildren().addAll(new Label(i18n("xenon.install.isolation.id.label")), idField);
 
         policyGroup = new ToggleGroup();
         isolated = new RadioButton(i18n("xenon.install.isolation.isolated"));
@@ -86,7 +95,7 @@ public final class IsolationPage extends VBox implements WizardPage {
         customDir.setPromptText(i18n("xenon.install.isolation.custom.prompt"));
         customDir.disableProperty().bind(custom.selectedProperty().not());
 
-        getChildren().addAll(new Label(i18n("xenon.install.isolation.policy.label")),
+        body.getChildren().addAll(new Label(i18n("xenon.install.isolation.policy.label")),
                 isolated, global, custom, customDir);
 
         // Optional: seed the new instance from an existing one. The copy runs
@@ -106,11 +115,17 @@ public final class IsolationPage extends VBox implements WizardPage {
         });
         copySourceBox.setMaxWidth(320);
         copySourceBox.disableProperty().bind(copyToggle.selectedProperty().not());
-        getChildren().addAll(copyToggle, copySourceBox);
+        MigrationOptions migration = new MigrationOptions();
+        VBox copyPanel = new VBox(6, copySourceBox, migration);
+        copyPanel.visibleProperty().bind(copyToggle.selectedProperty());
+        copyPanel.managedProperty().bind(copyPanel.visibleProperty());
+        body.getChildren().addAll(copyToggle, copyPanel);
 
         Button next = new Button(i18n("wizard.next"));
         next.setDefaultButton(true);
         next.setOnAction(e -> {
+            SettingsMap settings = controller.getSettings();
+            WizardKeys.resetDestination(settings);
             String id = idField.getText() == null ? "" : idField.getText().trim();
             if (!XenonGameRepository.isValidId(id)) {
                 Controllers.showToast(i18n("install.new_game.malformed"));
@@ -125,23 +140,42 @@ public final class IsolationPage extends VBox implements WizardPage {
                 idField.requestFocus();
                 return;
             }
-            DataDirectoryPolicy policy = isolated.isSelected() ? DataDirectoryPolicy.ISOLATED
-                    : global.isSelected() ? DataDirectoryPolicy.GLOBAL
-                    : DataDirectoryPolicy.CUSTOM;
-            controller.getSettings().put(WizardKeys.VERSION_ID, id);
-            controller.getSettings().put(WizardKeys.DATA_DIR_POLICY, policy);
-            if (copyToggle.isSelected() && copySourceBox.getValue() != null) {
-                controller.getSettings().put(WizardKeys.COPY_FROM, copySourceBox.getValue().getId());
+            boolean copy = copyToggle.isSelected();
+            MindustryVersion source = copySourceBox.getValue();
+            if (copy && source == null) {
+                Controllers.showToast(i18n("xenon.mindustry.migrate.choose_source"));
+                copySourceBox.requestFocus();
+                return;
             }
+            DataDirectoryPolicy policy = isolated.isSelected() || copy && migration.separate()
+                    ? DataDirectoryPolicy.ISOLATED : global.isSelected() ? DataDirectoryPolicy.GLOBAL
+                    : DataDirectoryPolicy.CUSTOM;
+            MindustryVersion target = new MindustryVersion();
+            target.setId(id);
+            target.setDataDirPolicy(policy);
             if (policy == DataDirectoryPolicy.CUSTOM) {
                 String dir = customDir.getText() == null ? "" : customDir.getText().trim();
                 if (dir.isEmpty()) {
                     customDir.requestFocus();
                     return;
                 }
-                controller.getSettings().put(WizardKeys.CUSTOM_DATA_DIR, dir);
+                target.setCustomDataDir(dir);
+                settings.put(WizardKeys.CUSTOM_DATA_DIR, dir);
             }
-            controller.onNext();
+            settings.put(WizardKeys.VERSION_ID, id);
+            settings.put(WizardKeys.DATA_DIR_POLICY, policy);
+            if (!copy) {
+                controller.onNext();
+                return;
+            }
+            setDisable(true);
+            migration.preview(repository, source, target, plan -> {
+                setDisable(false);
+                var pages = controller.getPages();
+                if (pages.isEmpty() || pages.get(pages.size() - 1) != this) return;
+                settings.put(WizardKeys.COPY_PLAN, plan);
+                controller.onNext();
+            }, () -> setDisable(false));
         });
         HBox bottom = new HBox(8, next);
         getChildren().add(bottom);
@@ -149,6 +183,7 @@ public final class IsolationPage extends VBox implements WizardPage {
 
     @Override
     public void onNavigate(SettingsMap settings) {
+        WizardKeys.resetDestination(settings);
         MindustryRemoteVersion ver = settings.get(WizardKeys.REMOTE_VERSION);
         if (ver != null && (idField.getText() == null || idField.getText().isEmpty())) {
             idField.setText(ver.getVariant().name().toLowerCase(Locale.ROOT) + "-" + ver.getBuild());
@@ -156,7 +191,11 @@ public final class IsolationPage extends VBox implements WizardPage {
         determination.xenon.mindustry.XenonGameRepository repository =
                 MindustryImportFlow.currentRepository();
         repository.refresh();
+        MindustryVersion previous = copySourceBox.getValue();
         copySourceBox.getItems().setAll(repository.all());
+        if (previous != null && previous.getId() != null) {
+            copySourceBox.setValue(repository.get(previous.getId()).orElse(null));
+        }
     }
 
     @Override

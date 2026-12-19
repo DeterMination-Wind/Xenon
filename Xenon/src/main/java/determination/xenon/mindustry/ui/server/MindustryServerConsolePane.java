@@ -23,6 +23,8 @@ import determination.xenon.mindustry.server.ServerConsoleSession;
 import determination.xenon.mindustry.server.ServerInstance;
 import determination.xenon.mindustry.server.ServerInstanceManager;
 import determination.xenon.mindustry.server.ServerRuntimeHandle;
+import determination.xenon.mindustry.server.ServerDataMigration;
+import determination.xenon.task.Schedulers;
 import determination.xenon.ui.Controllers;
 import determination.xenon.ui.FXUtils;
 import determination.xenon.ui.construct.MessageDialogPane;
@@ -145,13 +147,51 @@ public final class MindustryServerConsolePane extends BorderPane {
     private void startServer() {
         appendInfo(i18n("xenon.mindustry.server.console.starting"));
         try {
-            runtime.start();
-            syncButtons();
+            startReviewed(inst, manager, runtime, this::syncButtons);
         } catch (RuntimeException ex) {
             LOG.warning("Failed to start server " + inst.getId(), ex);
             Controllers.dialog(ex.getMessage(),
                     i18n("message.error"), MessageDialogPane.MessageType.ERROR);
         }
+    }
+
+    /// Both launch buttons require the same explicit review before importing old server data.
+    static void startReviewed(ServerInstance instance, ServerInstanceManager manager,
+                              ServerRuntimeHandle handle, Runnable refresh) {
+        Schedulers.io().execute(() -> {
+            try {
+                var plan = ServerDataMigration.preview(instance, manager.getServerRoot(instance.getId()));
+                Runnable start = () -> Schedulers.io().execute(() -> {
+                    try {
+                        ServerDataMigration.apply(instance, manager, plan);
+                        handle.start();
+                        Platform.runLater(refresh);
+                    } catch (IOException | RuntimeException failure) {
+                        reportStartFailure(failure);
+                    }
+                });
+                if (plan.external()) {
+                    Platform.runLater(() -> Controllers.confirm(i18n("xenon.mindustry.server.migrate.external",
+                                    plan.source(), plan.target()),
+                            i18n("message.warning"), MessageDialogPane.MessageType.WARNING, start, null));
+                } else if (plan.additions().isEmpty() && plan.conflicts().isEmpty()) {
+                    start.run();
+                } else {
+                    Platform.runLater(() -> Controllers.confirm(i18n("xenon.mindustry.server.migrate",
+                                    plan.source(), plan.target(), plan.additions().size(), plan.additions().stream().limit(12).toList(),
+                                    plan.conflicts().size(), plan.conflicts().stream().limit(12).toList()),
+                            i18n("message.warning"), MessageDialogPane.MessageType.WARNING, start, null));
+                }
+            } catch (IOException | RuntimeException failure) {
+                reportStartFailure(failure);
+            }
+        });
+    }
+
+    private static void reportStartFailure(Exception failure) {
+        LOG.warning("Failed to prepare server", failure);
+        Platform.runLater(() -> Controllers.dialog(failure.getMessage(), i18n("message.error"),
+                MessageDialogPane.MessageType.ERROR));
     }
 
     private void stopServer() {

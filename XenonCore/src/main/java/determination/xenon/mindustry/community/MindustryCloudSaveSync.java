@@ -309,6 +309,15 @@ public final class MindustryCloudSaveSync {
 
     /// Builds a [CloudHeads] source over the real cloud-save client.
     ///
+    /// Timestamp order does not identify the head after restoring an older snapshot.
+    public static @Nullable Snapshot currentHead(MdtbbsCloudSavesClient.Slot slot, List<Snapshot> snapshots) {
+        if (!slot.currentSnapshotId().isBlank()) {
+            return snapshots.stream().filter(item -> slot.currentSnapshotId().equals(item.id()))
+                    .findFirst().orElse(null);
+        }
+        return snapshots.stream().max(Comparator.comparing(Snapshot::createdAt)).orElse(null);
+    }
+
     /// One head per slot, taken from that slot's newest snapshot. The newest
     /// snapshot is what a restore offers, so it is the only cloud state worth
     /// comparing a local file against.
@@ -327,10 +336,8 @@ public final class MindustryCloudSaveSync {
                     if (slot.id().isBlank()) continue;
                     List<Snapshot> snapshots = client.snapshots(slot.id());
                     if (snapshots.isEmpty()) continue;
-                    Snapshot newest = snapshots.stream()
-                            .max(Comparator.comparing(Snapshot::createdAt))
-                            .orElse(null);
-                    if (newest == null) continue;
+                    Snapshot newest = currentHead(slot, snapshots);
+                    if (newest == null || !newest.singleSave()) continue;
                     heads.add(new CloudHead(slot.id(), slot.name(),
                             newest.fileName(), newest.size(), newest.sha256(),
                             newest.createdAt()));

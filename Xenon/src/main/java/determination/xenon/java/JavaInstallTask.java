@@ -59,6 +59,11 @@ public final class JavaInstallTask extends Task<JavaManifest> {
 
     @Override
     public void execute() throws Exception {
+        setResult(extract());
+    }
+
+    /// Extract and describe one JDK in a private staging directory.
+    JavaManifest extract() throws IOException {
         JavaInfo info;
 
         try (ArchiveFileTree<?, ?> tree = ArchiveFileTree.open(archiveFile)) {
@@ -66,7 +71,7 @@ public final class JavaInstallTask extends Task<JavaManifest> {
             copyDirContent(tree, targetDir);
         }
 
-        setResult(new JavaManifest(info, update, files));
+        return new JavaManifest(info, update, files);
     }
 
     private <F, E extends ArchiveEntry> void copyDirContent(ArchiveFileTree<F, E> tree, Path targetDir) throws IOException {
@@ -83,6 +88,7 @@ public final class JavaInstallTask extends Task<JavaManifest> {
         }
 
         for (Map.Entry<String, E> pair : dir.getFiles().entrySet()) {
+            if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException();
             String name = pair.getKey();
             if (name.contains("/") || name.contains("\\") || name.equals(".") || name.equals("..")) {
                 throw new IOException("Unsafe archive entry name: " + name);

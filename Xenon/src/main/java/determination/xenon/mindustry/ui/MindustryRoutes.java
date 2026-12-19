@@ -25,13 +25,16 @@ import determination.xenon.mindustry.MindustryLaunchService;
 import determination.xenon.mindustry.MindustryLogFinder;
 import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.mindustry.XenonGameRepository;
+import determination.xenon.mindustry.cloud.MindustryCloudArchiveInstaller;
 import determination.xenon.mindustry.mod.MindustryCrashRecovery;
 import determination.xenon.mindustry.modpack.XenonModpackPacker;
 import determination.xenon.mindustry.playtime.MindustryPlaytimeStore;
 import determination.xenon.mindustry.save.MindustryLaunchSaveService;
 import determination.xenon.mindustry.save.SaveBackupService;
 import determination.xenon.mindustry.ui.MindustryCloudArchiveService.Outcome;
-import determination.xenon.setting.ConfigHolder;
+import determination.xenon.mindustry.DataLease;
+import determination.xenon.mindustry.save.FullDataBackup;
+import determination.xenon.mindustry.uuid.SettingsRecovery;
 import determination.xenon.setting.Profile;
 import determination.xenon.setting.Profiles;
 import determination.xenon.task.FetchTask;
@@ -91,6 +94,7 @@ public final class MindustryRoutes {
 
     /// Cover IO before and after the runtime registry owns a live child process.
     private static final Set<Path> PREPARING = ConcurrentHashMap.newKeySet();
+    private static final Map<Path, DataLease> LEASES = new ConcurrentHashMap<>();
     private static final Set<Path> FINISHING = ConcurrentHashMap.newKeySet();
 
     @NotNullByDefault
@@ -179,7 +183,9 @@ public final class MindustryRoutes {
                                 repo.getVersionRoot(version), version))) {
                             throw new IllegalStateException(i18n("xenon.mindustry.launch.data_busy"));
                         }
-                        setResult(XenonModpackPacker.pack(repo, version, output, monitor, true));
+                        try (var lease = DataLease.acquire(repo.getVersionRoot(version), dataDir)) {
+                            setResult(XenonModpackPacker.pack(repo, version, output, monitor, true));
+                        }
                     }
                 }.setName(i18n("modpack.export"));
         Task<?> export = exportTask.whenComplete(Schedulers.javafx(), (manifest, exception) -> {
@@ -332,29 +338,17 @@ public final class MindustryRoutes {
         }
 
         Path versionRoot = repo.getVersionRoot(version);
-        boolean dataInRoot = version.resolveDataDir(versionRoot).toAbsolutePath().normalize()
-                .startsWith(versionRoot.toAbsolutePath().normalize());
-
         PromptDialogPane.Builder builder = new PromptDialogPane.Builder(
                 i18n("xenon.mindustry.instance.duplicate.title"), (res, handler) -> {
             String targetId = ((PromptDialogPane.Builder.StringQuestion) res.get(1)).getValue();
-            boolean copyData = dataInRoot
-                    && res.get(2) instanceof PromptDialogPane.Builder.BooleanQuestion dataQuestion
-                    && Boolean.TRUE.equals(dataQuestion.getValue());
+            boolean copyData = Boolean.TRUE.equals(((PromptDialogPane.Builder.BooleanQuestion) res.get(2)).getValue());
+            boolean fresh = Boolean.TRUE.equals(((PromptDialogPane.Builder.BooleanQuestion) res.get(3)).getValue());
             handler.resolve();
-
-            Runnable startCopy = () -> startDuplicateTask(
-                    profile, repo, currentId, targetId, copyData);
-            if (copyData && ACTIVE_SESSIONS.containsKey(versionRoot)) {
-                // Mindustry rewrites saves and settings while it runs, so copying
-                // a live instance can produce a half-written duplicate.
-                Controllers.confirm(i18n("xenon.mindustry.instance.duplicate.running"),
-                        i18n("message.warning"), MessageDialogPane.MessageType.WARNING,
-                        startCopy, () -> {
-                        });
+            if (ACTIVE_SESSIONS.containsKey(versionRoot)) {
+                Controllers.showToast(i18n("xenon.mindustry.launch.data_busy"));
                 return;
             }
-            startCopy.run();
+            startDuplicateTask(profile, repo, currentId, targetId, copyData, !fresh);
         })
                 .addQuestion(new PromptDialogPane.Builder.HintQuestion(
                         i18n("xenon.mindustry.instance.duplicate.prompt", version.getName())))
@@ -362,20 +356,17 @@ public final class MindustryRoutes {
                         new Validator(i18n("install.new_game.malformed"), XenonGameRepository::isValidId),
                         new Validator(i18n("install.new_game.already_exists"), name -> name != null
                                 && !repo.has(name))));
-        if (dataInRoot) {
-            builder.addQuestion(new PromptDialogPane.Builder.BooleanQuestion(
-                    i18n("xenon.mindustry.instance.duplicate.data"), false));
-        } else {
-            builder.addQuestion(new PromptDialogPane.Builder.HintQuestion(
-                    i18n("xenon.mindustry.instance.duplicate.shared_data")));
-        }
+        builder.addQuestion(new PromptDialogPane.Builder.BooleanQuestion(
+                i18n("xenon.mindustry.instance.duplicate.data"), true));
+        builder.addQuestion(new PromptDialogPane.Builder.BooleanQuestion(
+                i18n("xenon.duplicate.fresh"), !determination.xenon.setting.ConfigHolder.globalConfig()
+                .isDuplicateInstanceCopiesSettings()));
         Controllers.prompt(builder);
     }
 
     /// Runs {@link XenonGameRepository#copyVersion} off the FX thread and updates the UI.
     private static void startDuplicateTask(@Nullable Profile profile, XenonGameRepository repo,
-                                           String currentId, String targetId, boolean copyData) {
-        boolean copySettings = ConfigHolder.globalConfig().isDuplicateInstanceCopiesSettings();
+                                           String currentId, String targetId, boolean copyData, boolean copySettings) {
         Task<MindustryVersion> copy = Task.supplyAsync(Schedulers.io(),
                         () -> repo.copyVersion(currentId, targetId, copyData, copySettings))
                 .setName(i18n("xenon.mindustry.instance.duplicate.title"));
@@ -453,6 +444,7 @@ public final class MindustryRoutes {
                     return;
                 }
                 try {
+                    MindustryLaunchService.preflight(versionRoot, version);
                     if (!syncCloudArchiveBeforeLaunch(version, versionRoot)) {
                         return;
                     }
@@ -468,6 +460,10 @@ public final class MindustryRoutes {
             } catch (Throwable ex) {
                 LOG.warning("Mindustry launch failed", ex);
                 Platform.runLater(() -> {
+                    if (ex instanceof SettingsRecovery || ex instanceof MindustryLaunchSaveService.ChangedArchive) {
+                        confirmRepair(repo, version, ex, directConnectAddress);
+                        return;
+                    }
                     if (MindustryJavaMissingPrompt.showIfMissing(ex)) {
                         return;
                     }
@@ -477,6 +473,66 @@ public final class MindustryRoutes {
                 });
             }
         });
+    }
+
+    private static void confirmRepair(XenonGameRepository repo, MindustryVersion version, Throwable problem,
+                                      @Nullable String address) {
+        Path root = repo.getVersionRoot(version);
+        Path data = MindustryLaunchSaveService.resolveLaunchDataDir(root, version);
+        String selected = version.getLaunchSaveFile();
+        String message;
+        if (problem instanceof SettingsRecovery recovery) {
+            if (recovery.candidate() == null) {
+                Controllers.dialog(i18n("xenon.recovery.missing", recovery.preserved()),
+                        i18n("message.error"), MessageDialogPane.MessageType.ERROR);
+                return;
+            }
+            message = i18n("xenon.recovery.confirm", recovery.before(), recovery.after(),
+                    recovery.candidate(), recovery.preserved());
+        } else {
+            message = i18n("xenon.recovery.archive", selected, data);
+        }
+        java.util.function.Consumer<String> repair = action -> Schedulers.io().execute(() -> {
+            try (var lease = DataLease.acquire(root, data)) {
+                if (!data.equals(MindustryLaunchSaveService.resolveLaunchDataDir(root, version))) return;
+                if (problem instanceof MindustryLaunchSaveService.ChangedArchive changed) changed.check(root, selected);
+                if (problem instanceof SettingsRecovery recovery) {
+                    if (!data.equals(recovery.directory())) return;
+                    recovery.confirm();
+                } else if ("keep".equals(action)) {
+                    MindustryLaunchSaveService.keepRuntime(root, selected);
+                } else if ("separate".equals(action)) {
+                    var archive = MindustryLaunchSaveService.importArchive(root,
+                            MindustryLaunchSaveService.archivesDir(root).resolve(selected));
+                    version.setLaunchSaveFile(archive.file().getFileName().toString());
+                    try {
+                        repo.save(version);
+                    } catch (IOException | RuntimeException failed) {
+                        version.setLaunchSaveFile(selected);
+                        throw failed;
+                    }
+                } else {
+                    FullDataBackup.protect(root, data, "switch-zip");
+                    MindustryLaunchSaveService.prepare(root, version.resolveDataDir(root), selected);
+                }
+            } catch (IOException failure) {
+                Platform.runLater(() -> Controllers.dialog(failure.getMessage(), i18n("message.error"),
+                        MessageDialogPane.MessageType.ERROR));
+                return;
+            }
+            Platform.runLater(() -> launch(version, address));
+        });
+        if (problem instanceof SettingsRecovery) {
+            Controllers.confirm(message, i18n("message.warning"), MessageDialogPane.MessageType.WARNING,
+                    () -> repair.accept("recover"), () -> {});
+        } else {
+            Controllers.dialog(new MessageDialogPane.Builder(message, i18n("message.warning"),
+                    MessageDialogPane.MessageType.WARNING)
+                    .addAction(i18n("xenon.recovery.keep"), () -> repair.accept("keep"))
+                    .addAction(i18n("xenon.recovery.separate"), () -> repair.accept("separate"))
+                    .addAction(i18n("xenon.recovery.switch"), () -> repair.accept("switch"))
+                    .addCancel(null).build());
+        }
     }
 
     /// The registry covers live processes, the set covers IO before launch.
@@ -498,6 +554,17 @@ public final class MindustryRoutes {
         return reservePaths(root, dataDir, true);
     }
 
+    /// Only release once both the launch callback and any post-exit work have completed.
+    private static void releaseIfIdle(Path root) {
+        var registry = MindustryClientRuntimeRegistry.shared();
+        synchronized (registry) {
+            if (registry.handleFor(root) == null && !PREPARING.contains(root) && !FINISHING.contains(root)) {
+                DataLease lease = LEASES.remove(root);
+                if (lease != null) lease.close();
+            }
+        }
+    }
+
     private static boolean isReserved(Path root, Path dataDir) {
         return PREPARING.contains(root) || PREPARING.contains(dataDir)
                 || FINISHING.contains(root) || FINISHING.contains(dataDir);
@@ -508,6 +575,12 @@ public final class MindustryRoutes {
         synchronized (registry) {
             if (isReserved(root, dataDir) || (editing && ACTIVE_SESSIONS.containsKey(root))
                     || registry.handleFor(root) != null || registry.isDataDirRunning(dataDir)) {
+                return false;
+            }
+            try {
+                LEASES.put(root, DataLease.acquire(root, dataDir));
+            } catch (IOException busy) {
+                LOG.warning("Cannot reserve game directory " + dataDir, busy);
                 return false;
             }
             PREPARING.add(root);
@@ -521,6 +594,7 @@ public final class MindustryRoutes {
         synchronized (MindustryClientRuntimeRegistry.shared()) {
             PREPARING.remove(root);
             PREPARING.remove(dataDir);
+            releaseIfIdle(root);
         }
     }
 
@@ -615,10 +689,11 @@ public final class MindustryRoutes {
         copy.setLaunchSaveFile(version.getLaunchSaveFile());
         copy.setCloudMode(version.getCloudMode());
         copy.setCloudAutoSync(version.isCloudAutoSync());
-        copy.setCloudArchiveSlotId(version.getCloudArchiveSlotId());
+        copy.bindCloudArchive(version.getCloudArchiveOwner(), version.getCloudArchiveSlotId());
         copy.setAutoBackupEnabled(version.isAutoBackupEnabled());
         copy.setAutoBackupMinMinutes(version.getAutoBackupMinMinutes());
         copy.setAutoBackupKeep(version.getAutoBackupKeep());
+        copy.setBackupBudgetMiB(version.getBackupBudgetMiB());
         return copy;
     }
 
@@ -629,23 +704,29 @@ public final class MindustryRoutes {
         Duration elapsed = Duration.between(startedAt, Instant.now());
         Path dataDir = exit.dataDir().toAbsolutePath().normalize();
         boolean upload = canUpload(policy, root, exit);
-        if (!upload && (!policy.isAutoBackupEnabled() || elapsed.toMinutes() < policy.getAutoBackupMinMinutes())) {
-            return;
-        }
         FINISHING.add(root);
         FINISHING.add(dataDir);
         CompletableFuture.runAsync(() -> {
             try {
+                if (exit.exitCode() == 0 && !exit.terminationRequested()) {
+                    FullDataBackup.automatic(root, dataDir, policy);
+                }
                 SaveBackupService.backupAfterExit(policy, dataDir, elapsed);
             } catch (IOException e) {
                 LOG.warning("Automatic save backup failed for " + policy.getId(), e);
+                Platform.runLater(() -> Controllers.dialog(i18n("xenon.backup.failed", e.getMessage()),
+                        i18n("message.error"), MessageDialogPane.MessageType.ERROR));
+                return;
             }
             if (upload) {
                 syncCloudArchiveAfterExit(policy, root);
             }
         }, Schedulers.io()).whenComplete((unused, error) -> {
-            FINISHING.remove(root);
-            FINISHING.remove(dataDir);
+            synchronized (MindustryClientRuntimeRegistry.shared()) {
+                FINISHING.remove(root);
+                FINISHING.remove(dataDir);
+                releaseIfIdle(root);
+            }
             if (error != null) {
                 LOG.warning("Post-exit tasks failed for " + policy.getId(), error);
             }
@@ -654,7 +735,24 @@ public final class MindustryRoutes {
 
     /// Missing Mods after a restore require explicit attention before playing.
     /// A network outage still permits an offline launch.
+    private static boolean checkCloudRestore(Path dataDir) {
+        try {
+            List<String> pending = MindustryCloudArchiveInstaller.pendingMods(dataDir);
+            if (pending.isEmpty()) return true;
+            Platform.runLater(() -> Controllers.dialog(
+                    i18n("xenon.cloud.archive.missing", String.join(", ", pending)),
+                    i18n("message.warning"), MessageDialogPane.MessageType.WARNING));
+        } catch (IOException error) {
+            Platform.runLater(() -> Controllers.dialog(
+                    i18n("xenon.cloud.archive.failed", MdtbbsMessages.describe(error)),
+                    i18n("message.error"), MessageDialogPane.MessageType.ERROR));
+        }
+        return false;
+    }
+
     private static boolean syncCloudArchiveBeforeLaunch(MindustryVersion version, Path versionRoot) {
+        Path dataDir = MindustryLaunchSaveService.resolveLaunchDataDir(versionRoot, version);
+        if (!checkCloudRestore(dataDir)) return false;
         if (!version.isCloudAutoSync() || DEV_RESTARTS.containsKey(versionRoot)) {
             return true;
         }
@@ -672,11 +770,13 @@ public final class MindustryRoutes {
                 Platform.runLater(() -> Controllers.showToast(
                         i18n("xenon.cloud.archive.restored")));
             } else if (result.outcome() == Outcome.CONFLICT) {
-                Platform.runLater(() -> Controllers.showToast(
-                        i18n("xenon.cloud.archive.conflict")));
+                Platform.runLater(() -> Controllers.confirm(i18n("xenon.cloud.archive.conflict"),
+                        i18n("xenon.cloud.title"), () -> MdtbbsCloudSaveDialog.show(version, versionRoot), null));
+                return false;
             }
         } catch (IOException e) {
             LOG.warning("Cloud archive pre-launch sync failed", e);
+            if (!checkCloudRestore(dataDir)) return false;
             Platform.runLater(() -> Controllers.showToast(
                     i18n("xenon.cloud.archive.failed", MdtbbsMessages.describe(e))));
         }
@@ -753,7 +853,7 @@ public final class MindustryRoutes {
         MindustryClientRuntimeRegistry.shared().launch(versionRoot, id, opts,
                 event -> onClientEvent(versionRoot, policy, event),
                 line -> LOG.info("[mindustry] " + line),
-                line -> LOG.warning("[mindustry] " + line));
+                line -> LOG.warning("[mindustry] " + line), MindustryImportFlow.repositoryForVersion(version));
     }
 
     /// Builds launch options and spawns the client process.
@@ -878,6 +978,7 @@ public final class MindustryRoutes {
                     + ", code=" + exited.exitCode());
             PendingRestart restart = DEV_RESTARTS.remove(versionRoot);
             if (restart != null && restart.pid() == exited.pid()) {
+                releaseIfIdle(versionRoot);
                 startDevelopmentClient(restart.repository(), restart.version(), versionRoot);
                 return;
             }
@@ -887,11 +988,14 @@ public final class MindustryRoutes {
             SessionStart session = closePlaytimeSession(versionRoot, exited.id());
             if (session != null) {
                 finishGameData(policy, versionRoot, session.time(), exited);
+            } else {
+                releaseIfIdle(versionRoot);
             }
             refreshOpenModPanes(exited.id());
             if (exited.exitCode() != 0 && !exited.terminationRequested()) {
                 Platform.runLater(() -> Controllers.dialog(new MessageDialogPane.Builder(
-                                i18n("xenon.mindustry.launch.exited_abnormally", exited.exitCode())
+                                (exited.exitCode() == -1 ? i18n("xenon.launch.exit_unknown")
+                                        : i18n("xenon.mindustry.launch.exited_abnormally", exited.exitCode()))
                                         + formatRecentLines(exited.recentLines()),
                                 i18n("message.error"), MessageDialogPane.MessageType.ERROR)
                         .addAction(i18n("xenon.mindustry.launch.open_log"),
@@ -939,6 +1043,7 @@ public final class MindustryRoutes {
             // A relaunch may fail before the replacement starts; close the
             // still-open session so it cannot absorb a later play run.
             closePlaytimeSession(versionRoot, failed.id());
+            releaseIfIdle(versionRoot);
             if (failed.replacement()) {
                 // The caller that started the original run already returned, so
                 // nothing else reports this one: the game just vanished after

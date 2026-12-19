@@ -109,6 +109,7 @@ public final class MindustryDownloadTask extends Task<Void>
                 ? null : expectedHash.toLowerCase(java.util.Locale.ROOT);
         setName(target.getFileName().toString());
         getProperties().put(CONTROL_PROPERTY, control);
+        getProperties().put(Task.ON_CANCEL, (Runnable) control::cancel);
     }
 
     /// The pause/resume/cancel state of this download.

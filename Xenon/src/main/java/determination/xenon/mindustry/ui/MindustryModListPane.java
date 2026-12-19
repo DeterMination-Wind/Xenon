@@ -301,7 +301,7 @@ public final class MindustryModListPane extends BorderPane implements PageAware 
             return;
         }
         Schedulers.io().execute(() -> {
-            try {
+            try (var lease = determination.xenon.mindustry.DataLease.acquire(dataDir)) {
                 MindustryCrashRecovery.RestoreResult result =
                         MindustryCrashRecovery.restore(dataDir, snapshot);
                 Platform.runLater(() -> {
@@ -447,7 +447,7 @@ public final class MindustryModListPane extends BorderPane implements PageAware 
                 }
                 Schedulers.io().execute(() -> {
                     @Nullable String failure = null;
-                    try {
+                    try (var lease = determination.xenon.mindustry.DataLease.acquire(dataDir)) {
                         if (mod.isEnabled()) manager.disable(mod); else manager.enable(mod);
                     } catch (IOException | RuntimeException ex) {
                         failure = messageOf(ex);
@@ -470,7 +470,7 @@ public final class MindustryModListPane extends BorderPane implements PageAware 
             }
             Path file = mod.getFile();
             Schedulers.io().execute(() -> {
-                try {
+                try (var lease = determination.xenon.mindustry.DataLease.acquire(dataDir)) {
                     manager.delete(mod);
                     Platform.runLater(() -> {
                         selectedFiles.remove(file);
@@ -608,16 +608,20 @@ public final class MindustryModListPane extends BorderPane implements PageAware 
             return;
         }
         Schedulers.io().execute(() -> {
-            List<MindustryCompatibility.Issue> before = evaluateAfterInstall();
-            MindustryModManager.BatchResult result = manager.setEnabled(targets, enabled);
-            List<MindustryCompatibility.Issue> issues =
-                    MindustryCompatibility.newlyIntroduced(before, evaluateAfterInstall());
-            Platform.runLater(() -> {
-                selectedFiles.clear();
-                reload();
-                reportBatch(result);
-                showIssues(issues);
-            });
+            try (var lease = determination.xenon.mindustry.DataLease.acquire(dataDir)) {
+                List<MindustryCompatibility.Issue> before = evaluateAfterInstall();
+                MindustryModManager.BatchResult result = manager.setEnabled(targets, enabled);
+                List<MindustryCompatibility.Issue> issues =
+                        MindustryCompatibility.newlyIntroduced(before, evaluateAfterInstall());
+                Platform.runLater(() -> {
+                    selectedFiles.clear();
+                    reload();
+                    reportBatch(result);
+                    showIssues(issues);
+                });
+            } catch (IOException failed) {
+                Platform.runLater(() -> showError(failed));
+            }
         });
     }
 
@@ -633,12 +637,16 @@ public final class MindustryModListPane extends BorderPane implements PageAware 
         JFXButton confirm = new JFXButton(i18n("button.delete"));
         confirm.getStyleClass().add("dialog-error");
         confirm.setOnAction(e -> Schedulers.io().execute(() -> {
-            MindustryModManager.BatchResult result = manager.deleteAll(targets);
-            Platform.runLater(() -> {
-                selectedFiles.clear();
-                reload();
-                reportBatch(result);
-            });
+            try (var lease = determination.xenon.mindustry.DataLease.acquire(dataDir)) {
+                MindustryModManager.BatchResult result = manager.deleteAll(targets);
+                Platform.runLater(() -> {
+                    selectedFiles.clear();
+                    reload();
+                    reportBatch(result);
+                });
+            } catch (IOException failed) {
+                Platform.runLater(() -> showError(failed));
+            }
         }));
         Controllers.confirmAction(
                 i18n("xenon.mindustry.modlist.batch.delete.confirm", targets.size()),
@@ -740,7 +748,7 @@ public final class MindustryModListPane extends BorderPane implements PageAware 
         java.io.File f = FXUtils.showOpenDialog(chooser, Controllers.getStage());
         if (f == null) return;
         Schedulers.io().execute(() -> {
-            try {
+            try (var lease = determination.xenon.mindustry.DataLease.acquire(dataDir)) {
                 Files.createDirectories(modsDir);
                 InstallSummary summary = runInstall(List.of(f.toPath()));
                 Platform.runLater(() -> {
@@ -794,24 +802,28 @@ public final class MindustryModListPane extends BorderPane implements PageAware 
         }
         status.setText(i18n("xenon.mindustry.modlist.drop.importing"));
         Schedulers.io().execute(() -> {
-            List<Path> archives = new ArrayList<>();
-            for (File file : dropped) {
-                collectArchives(file.toPath(), archives, DROP_DIRECTORY_DEPTH);
-            }
-            if (archives.isEmpty()) {
+            try (var lease = determination.xenon.mindustry.DataLease.acquire(dataDir)) {
+                List<Path> archives = new ArrayList<>();
+                for (File file : dropped) {
+                    collectArchives(file.toPath(), archives, DROP_DIRECTORY_DEPTH);
+                }
+                if (archives.isEmpty()) {
+                    Platform.runLater(() -> {
+                        status.setText(i18n("xenon.mindustry.modlist.drop.empty"));
+                        Controllers.dialog(i18n("xenon.mindustry.modlist.drop.empty.hint"),
+                                i18n("message.warning"), MessageDialogPane.MessageType.WARNING);
+                    });
+                    return;
+                }
+                InstallSummary summary = runInstall(archives);
                 Platform.runLater(() -> {
-                    status.setText(i18n("xenon.mindustry.modlist.drop.empty"));
-                    Controllers.dialog(i18n("xenon.mindustry.modlist.drop.empty.hint"),
-                            i18n("message.warning"), MessageDialogPane.MessageType.WARNING);
+                    reload();
+                    showDropSummary(summary);
+                    showIssues(summary.issues);
                 });
-                return;
+            } catch (IOException failed) {
+                Platform.runLater(() -> showError(failed));
             }
-            InstallSummary summary = runInstall(archives);
-            Platform.runLater(() -> {
-                reload();
-                showDropSummary(summary);
-                showIssues(summary.issues);
-            });
         });
     }
 

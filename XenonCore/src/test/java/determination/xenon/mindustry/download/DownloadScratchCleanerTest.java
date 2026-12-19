@@ -37,12 +37,11 @@ public final class DownloadScratchCleanerTest {
     /// A staging folder left by a crash is reclaimed; resumable sidecars are kept.
     @Test
     public void removesStaleStagingButKeepsResumablePart(@TempDir Path tempDir) throws IOException {
-        Path instance = Files.createDirectories(tempDir.resolve("instance"));
-        Path part = write(instance.resolve("Mindustry.jar.part"), 16, Duration.ofHours(3));
-        Path meta = write(instance.resolve("Mindustry.jar.part.meta"), 8, Duration.ofHours(3));
-        Path staging = Files.createDirectories(
-                instance.resolve(MindustryDownloadPolicy.STAGING_DIR_NAME));
-        Path archive = write(staging.resolve("Mindustry.jar.zip"), 32, Duration.ofHours(3));
+        Path instance = slot(tempDir, "instance");
+        Path part = write(instance.resolve("client.jar.part"), 16, Duration.ofHours(3));
+        Path meta = write(instance.resolve("client.jar.part.meta"), 8, Duration.ofHours(3));
+        Path staging = slot(tempDir, "other");
+        Path archive = write(staging.resolve("bundle.zip"), 32, Duration.ofHours(3));
 
         DownloadScratchCleaner.Report report = DownloadScratchCleaner.clean(tempDir);
 
@@ -58,8 +57,8 @@ public final class DownloadScratchCleanerTest {
     /// Sidecars past the hard TTL are removed with their stale directory.
     @Test
     public void removesSidecarsPastHardTtl(@TempDir Path tempDir) throws IOException {
-        Path part = write(tempDir.resolve("Mindustry.jar.part"), 16, Duration.ofDays(9));
-        Path meta = write(tempDir.resolve("Mindustry.jar.part.meta"), 8, Duration.ofDays(9));
+        Path part = write(slot(tempDir, "a").resolve("client.jar.part"), 16, Duration.ofDays(9));
+        Path meta = write(slot(tempDir, "a").resolve("client.jar.part.meta"), 8, Duration.ofDays(9));
 
         DownloadScratchCleaner.Report report = DownloadScratchCleaner.clean(tempDir);
 
@@ -72,7 +71,7 @@ public final class DownloadScratchCleanerTest {
     /// A transfer that is still writing its part file is left alone.
     @Test
     public void keepsRecentScratch(@TempDir Path tempDir) throws IOException {
-        Path part = write(tempDir.resolve("Mindustry.jar.part"), 16, Duration.ofMinutes(1));
+        Path part = write(slot(tempDir, "a").resolve("client.jar.part"), 16, Duration.ofMinutes(1));
 
         DownloadScratchCleaner.Report report = DownloadScratchCleaner.clean(tempDir);
 
@@ -84,9 +83,9 @@ public final class DownloadScratchCleanerTest {
     /// The size budget removes the oldest eligible file first.
     @Test
     public void sizeBudgetDropsOldestFirst(@TempDir Path tempDir) throws IOException {
-        Path oldest = write(tempDir.resolve("a.part"), 1024, Duration.ofHours(5));
-        Path newer = write(tempDir.resolve("b.part"), 1024, Duration.ofHours(4));
-        Path newest = write(tempDir.resolve("c.part"), 1024, Duration.ofHours(2));
+        Path oldest = write(slot(tempDir, "a").resolve("client.jar.part"), 1024, Duration.ofHours(5));
+        Path newer = write(slot(tempDir, "b").resolve("client.jar.part"), 1024, Duration.ofHours(4));
+        Path newest = write(slot(tempDir, "c").resolve("client.jar.part"), 1024, Duration.ofHours(2));
 
         DownloadScratchCleaner.Report report = DownloadScratchCleaner.clean(
                 tempDir, Duration.ofHours(1), Duration.ofDays(7), 2048);
@@ -100,7 +99,7 @@ public final class DownloadScratchCleanerTest {
     /// Anything past the hard TTL is removed even when the budget allows it.
     @Test
     public void hardTtlRemovesRegardlessOfBudget(@TempDir Path tempDir) throws IOException {
-        Path ancient = write(tempDir.resolve("a.part"), 8, Duration.ofDays(9));
+        Path ancient = write(slot(tempDir, "a").resolve("client.jar.part"), 8, Duration.ofDays(9));
 
         DownloadScratchCleaner.Report report = DownloadScratchCleaner.clean(
                 tempDir, Duration.ofHours(1), Duration.ofDays(7), Long.MAX_VALUE);
@@ -122,6 +121,27 @@ public final class DownloadScratchCleanerTest {
     }
 
     /// Creates a file of {@code size} bytes with an age of {@code age}.
+    @Test
+    void neverTouchesPlayerFilesOrActiveSlots(@TempDir Path root) throws Exception {
+        Path collision = Files.createDirectories(root.resolve(MindustryDownloadPolicy.STAGING_DIR_NAME));
+        Path save = write(collision.resolve("world.msav"), 12, Duration.ofDays(30));
+        Path mod = write(root.resolve("mod.part"), 16, Duration.ofDays(30));
+        Path busy = slot(root, "busy");
+        Path part = write(busy.resolve("client.jar.part"), 16, Duration.ofDays(30));
+        try (var lease = determination.xenon.mindustry.DataLease.acquire(busy)) {
+            assertFalse(DownloadScratchCleaner.clean(root).changed());
+        }
+        assertTrue(Files.exists(save));
+        assertTrue(Files.exists(mod));
+        assertTrue(Files.exists(part));
+    }
+
+    private static Path slot(Path root, String id) throws IOException {
+        Path slot = DownloadScratchCleaner.workspace(root, root.resolve(id), "url");
+        DownloadScratchCleaner.prepare(slot);
+        return slot;
+    }
+
     private static Path write(Path file, long size, Duration age) throws IOException {
         Files.write(file, new byte[(int) size]);
         FileTime stamp = FileTime.from(Instant.now().minus(age));

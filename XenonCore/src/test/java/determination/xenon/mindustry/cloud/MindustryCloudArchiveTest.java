@@ -17,6 +17,7 @@
  */
 package determination.xenon.mindustry.cloud;
 
+import determination.xenon.mindustry.uuid.MindustrySettingsBin;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -64,7 +65,7 @@ public final class MindustryCloudArchiveTest {
 
         assertEquals("v157", restored.manifest().gameVersion());
         assertEquals("wave-7", Files.readString(target.resolve("saves/world.msav")));
-        assertEquals("settings", Files.readString(target.resolve("settings.bin")));
+        assertEquals("settings", MindustrySettingsBin.readForUpdate(target).get("name"));
         assertTrue(Files.isRegularFile(target.resolve("mods/test-mod.zip")));
         assertTrue(restored.missingMods().isEmpty());
         assertTrue(Files.isDirectory(restored.backupDir()));
@@ -72,18 +73,18 @@ public final class MindustryCloudArchiveTest {
 
     /// Indexed Mods are listed but their bytes stay out of the archive.
     @Test
-    public void skipsIndexedModBytes(@TempDir Path dir) throws Exception {
+    public void keepsIndexedModOriginalWithoutExactRelease(@TempDir Path dir) throws Exception {
         Path source = dataDir(dir.resolve("source"));
         Path archive = dir.resolve("instance.zip");
         MindustryCloudArchivePacker.Result result = MindustryCloudArchivePacker.pack(
                 source, archive,
                 new MindustryCloudArchivePacker.Options("v157", 157, Set.of("test-mod")),
                 null, null);
-        assertTrue(result.manifest().mods().get(0).packed() == false);
+        assertTrue(result.manifest().mods().get(0).packed());
         Path target = Files.createDirectories(dir.resolve("target"));
         MindustryCloudArchiveInstaller.RestoreResult restored =
                 MindustryCloudArchiveInstaller.install(archive, target, dir.resolve("backups"));
-        assertEquals(List.of("test-mod"), restored.missingMods());
+        assertTrue(restored.missingMods().isEmpty());
     }
 
     /// Missing entries and wrong versions/digests need a warning even after an id-based install.
@@ -249,7 +250,7 @@ public final class MindustryCloudArchiveTest {
         Files.createDirectories(root.resolve("schematics"));
         Files.createDirectories(root.resolve("mods"));
         Files.writeString(root.resolve("saves/world.msav"), "wave-7");
-        Files.writeString(root.resolve("settings.bin"), "settings");
+        MindustrySettingsBin.writeFile(root.resolve("settings.bin"), java.util.Map.of("name", "settings"));
         try (ZipOutputStream zip = new ZipOutputStream(
                 Files.newOutputStream(root.resolve("mods/test-mod.zip")))) {
             zip.putNextEntry(new ZipEntry("mod.hjson"));
@@ -259,5 +260,54 @@ public final class MindustryCloudArchiveTest {
             zip.closeEntry();
         }
         return root;
+    }
+
+    /// A complete empty world tree must replace the last old save while
+    /// local history and unrelated files survive. No fallback may resurrect it.
+    @Test
+    public void restoresAnEmptyCategoryAndIsolatesRecoveryFiles(@TempDir Path root) throws IOException {
+        Path source = Files.createDirectory(root.resolve("source"));
+        MindustrySettingsBin.writeFile(source.resolve("settings.bin"), java.util.Map.of("turn", 5));
+        Path cache = Files.createDirectories(source.resolve("assetCache/audio"));
+        Files.writeString(cache.resolve("sample"), "music");
+        Path archive = root.resolve("archive.zip");
+        MindustryCloudArchivePacker.pack(source, archive,
+                new MindustryCloudArchivePacker.Options("v157", 157, Set.of()), null, null);
+        Path target = dataDir(root.resolve("target"));
+        Path history = Files.createDirectories(target.resolve("saves/backups"));
+        Files.writeString(history.resolve("history.msav"), "keep");
+        Files.writeString(target.resolve("settings_backup.bin"), "old");
+        Files.writeString(Files.createDirectories(target.resolve("settings_backups")).resolve("arc.bin"), "older");
+        Files.writeString(Files.createDirectories(target.resolve("settings-backups")).resolve("launcher.bin"), "oldest");
+        var restored = MindustryCloudArchiveInstaller.install(archive, target, root.resolve("backups"));
+        assertFalse(Files.exists(target.resolve("saves/world.msav")));
+        assertEquals("keep", Files.readString(history.resolve("history.msav")));
+        assertEquals("music", Files.readString(target.resolve("assetCache/audio/sample")));
+        assertEquals(5, MindustrySettingsBin.readForUpdate(target).get("turn"));
+        assertEquals(-1, Files.mismatch(target.resolve("settings.bin"), target.resolve("settings_backup.bin")));
+        assertFalse(Files.exists(target.resolve("settings_backups")));
+        assertFalse(Files.exists(target.resolve("settings-backups")));
+        assertEquals("older", Files.readString(restored.backupDir().resolve("settings_backups/arc.bin")));
+        assertEquals("oldest", Files.readString(restored.backupDir().resolve("settings-backups/launcher.bin")));
+        assertEquals(MindustryCloudSyncService.fingerprint(source), MindustryCloudSyncService.fingerprint(target));
+        Files.writeString(cache.resolve("sample"), "changed");
+        assertFalse(MindustryCloudSyncService.fingerprint(source).equals(MindustryCloudSyncService.fingerprint(target)));
+    }
+
+    /// A truncated settings table or interrupted switch must not authorize launch.
+    @Test
+    public void rejectsInvalidSettingsAndIncompleteSwaps(@TempDir Path root) throws IOException {
+        Path source = dataDir(root.resolve("source"));
+        Path target = dataDir(root.resolve("target"));
+        Files.write(source.resolve("settings.bin"), new byte[4]);
+        Files.writeString(target.resolve("saves/world.msav"), "local");
+        Path archive = root.resolve("incomplete.zip");
+        MindustryCloudArchivePacker.pack(source, archive,
+                new MindustryCloudArchivePacker.Options("v157", 157, Set.of()), null, null);
+        assertThrows(IOException.class, () ->
+                MindustryCloudArchiveInstaller.install(archive, target, root.resolve("backups")));
+        assertEquals("local", Files.readString(target.resolve("saves/world.msav")));
+        Files.writeString(target.resolve(".xenon-cloud-commit"), "interrupted");
+        assertThrows(IOException.class, () -> MindustryCloudArchiveInstaller.pendingMods(target));
     }
 }

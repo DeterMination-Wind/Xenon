@@ -24,6 +24,8 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonSyntaxException;
 import determination.xenon.util.io.FileUtils;
+import determination.xenon.mindustry.uuid.MindustrySettingsBin;
+import java.util.LinkedHashMap;
 import determination.xenon.util.logging.Logger;
 import org.jetbrains.annotations.Nullable;
 
@@ -38,12 +40,9 @@ import java.util.Objects;
  * Reads / writes the Mindustry dedicated-server {@code config.json} for
  * one {@link ServerInstance}.
  *
- * <p>The file lives at {@code <dataDir>/config/config.json}, where
- * {@code <dataDir>} is whatever {@link ServerInstance#resolveDataDir(Path)}
- * resolves to for the instance's server-root directory. Missing files
- * are treated as a default-valued {@link ServerConfig} rather than as
- * an error, since Mindustry only writes the file once a player tweaks
- * a setting.</p>
+ * <p>The launcher stores the editable values in {@code <serverRoot>/config/config.json}
+ * and merges only those keys into Arc settings before starting the server.
+ * Unrelated server state is retained.</p>
  *
  * <p>{@link #save(ServerConfig)} also nudges the running
  * {@link ServerProcess} (if any) with Mindustry's real
@@ -63,7 +62,7 @@ public final class ServerConfigManager {
         this.instance = Objects.requireNonNull(inst, "inst");
         this.manager = Objects.requireNonNull(mgr, "mgr");
         Path dataDir = inst.resolveDataDir(mgr.getServerRoot(inst.getId()));
-        this.configFile = dataDir.resolve("config").resolve("config.json");
+        this.configFile = dataDir.resolve("config.json");
     }
 
     /** Absolute path to the {@code config/config.json} this manager binds to. */
@@ -84,6 +83,22 @@ public final class ServerConfigManager {
     }
 
     /// Refuse to overwrite malformed user settings with defaults.
+    /// Apply only explicitly persisted values before the server reads startup-only settings.
+    /// Match Administration.Config keys (some differ from their console command names).
+    void prepareLaunch() throws IOException {
+        Map<String, Object> values = new LinkedHashMap<>();
+        load().toCommandValues().forEach((key, value) -> values.put(switch (key) {
+            case "name" -> "servername";
+            case "socketInput" -> "socket";
+            case "allowCustomClients" -> "allow-custom";
+            default -> key;
+        }, value));
+        Path data = configFile.getParent();
+        Map<String, Object> current = MindustrySettingsBin.readForUpdate(data);
+        values.entrySet().removeIf(entry -> Objects.equals(current.get(entry.getKey()), entry.getValue()));
+        if (!values.isEmpty()) MindustrySettingsBin.putValuesOrThrow(data, values);
+    }
+
     private JsonObject parse(String text) throws IOException {
         if (text.isBlank()) return new JsonObject();
         try {

@@ -285,7 +285,7 @@ public final class MindustryMapListPane extends BorderPane implements PageAware 
                     int deleted = 0;
                     List<String> errors = new ArrayList<>();
                     for (Path file : targets) {
-                        try {
+                        try (var lease = determination.xenon.mindustry.DataLease.acquire(mapsDir.getParent())) {
                             trash.trash(file, ResourceKind.MAPS.trashKind());
                             deleted++;
                         } catch (IOException ex) {
@@ -315,7 +315,7 @@ public final class MindustryMapListPane extends BorderPane implements PageAware 
             return;
         }
         Schedulers.io().execute(() -> {
-            try {
+            try (var lease = determination.xenon.mindustry.DataLease.acquire(mapsDir.getParent())) {
                 Files.createDirectories(mapsDir);
                 int imported = 0;
                 for (File f : files) {

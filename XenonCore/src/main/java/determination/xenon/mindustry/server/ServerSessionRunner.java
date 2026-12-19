@@ -38,14 +38,14 @@ import java.util.function.Consumer;
  * new {@link ServerConsoleSession}. The same {@code Consumer<ConsoleEvent>}
  * is reused across restarts so the UI sees a single seamless log.</p>
  *
- * <p>{@link #stop()} performs a graceful shutdown: writes {@code "stop"}
+ * <p>{@link #stop()} performs a graceful shutdown: writes {@code "exit"}
  * to the server's stdin (Mindustry's built-in shutdown command), waits
  * up to 3 s, then falls back to {@code destroyForcibly}. Stopping also
  * disables auto-restart for the remainder of this runner's life.</p>
  */
 public final class ServerSessionRunner {
 
-    /** Grace period for the polite {@code stop\n} command before SIGKILL. */
+    /** Grace period for the polite {@code exit\n} command before SIGKILL. */
     private static final long GRACEFUL_STOP_MS = 3_000L;
 
     private final ServerInstance inst;
@@ -82,23 +82,22 @@ public final class ServerSessionRunner {
     }
 
     /**
-     * Request a graceful shutdown. Sends {@code "stop"} to the server,
+     * Request a graceful shutdown. Sends {@code "exit"} to the server,
      * waits up to 3 s, then forces termination. Suppresses any future
      * auto-restart even if the policy would otherwise allow one.
      */
     public synchronized void stop() {
         stopRequested = true;
-        Thread sup = supervisor;
-        if (sup != null) {
-            sup.interrupt();
-        }
+        // Wake only the delay between sessions. The process watcher must deliver
+        // the actual exit code even if stop() closed the console.
+        notifyAll();
         ServerConsoleSession session = current.get();
         if (session == null || !session.isRunning()) return;
 
         // Try the in-game shutdown first.
         boolean politeSent = false;
         try {
-            session.sendCommand("stop");
+            session.sendCommand("exit");
             politeSent = true;
         } catch (RuntimeException ex) {
             Logger.LOG.warning("polite stop failed for " + inst.getId() + ": " + ex);
@@ -123,8 +122,14 @@ public final class ServerSessionRunner {
 
     /** Whether the supervised process is currently alive. */
     public boolean isRunning() {
-        ServerConsoleSession s = current.get();
-        return s != null && s.isRunning();
+        Thread worker = supervisor;
+        return worker != null && worker.isAlive() && !finished;
+    }
+
+    private volatile boolean finished;
+
+    boolean isStopRequested() {
+        return stopRequested;
     }
 
     /** Most recent live session, or {@code null} if the runner has never started. */
@@ -134,55 +139,73 @@ public final class ServerSessionRunner {
 
     // ---------- supervisor loop ----------
 
+    private void complete(Consumer<ConsoleEvent> ui, Exited event) {
+        finished = true;
+        ui.accept(event);
+    }
+
     private void supervise(Consumer<ConsoleEvent> ui) {
         int attempt = 0;
-        while (!stopRequested) {
+        int previousExit = 0;
+        while (true) {
             ExitWatcher watcher = new ExitWatcher();
             ServerConsoleSession session = new ServerConsoleSession(inst, mgr);
-            current.set(session);
-            if (stopRequested) {
-                ui.accept(new Exited(0));
-                return;
-            }
-            try {
-                session.start(event -> {
-                    if (event instanceof Exited e) {
-                        watcher.complete(e.code());
-                        // Don't re-emit Exited here yet; the supervisor decides
-                        // whether the user should see Exited or Restarted.
-                        return;
-                    }
-                    ui.accept(event);
-                });
-            } catch (RuntimeException ex) {
-                Logger.LOG.warning("failed to start server " + inst.getId() + ": " + ex);
-                ui.accept(new Exited(-1));
-                return;
+            // Publish and start under the stop lock, so stop cannot miss a new process.
+            synchronized (this) {
+                current.set(session);
+                if (stopRequested) {
+                    complete(ui, new Exited(previousExit));
+                    return;
+                }
+                try {
+                    session.start(event -> {
+                        if (event instanceof Exited e) {
+                            watcher.complete(e.code());
+                            // Don't re-emit Exited here yet; the supervisor decides
+                            // whether the user should see Exited or Restarted.
+                            return;
+                        }
+                        ui.accept(event);
+                    });
+                } catch (RuntimeException ex) {
+                    Logger.LOG.warning("failed to start server " + inst.getId() + ": " + ex);
+                    complete(ui, new Exited(-1));
+                    return;
+                }
+
             }
 
             int code = watcher.await();
+            previousExit = code;
 
             if (stopRequested) {
-                ui.accept(new Exited(code));
+                complete(ui, new Exited(code));
                 return;
             }
             if (!policy.shouldRestart(code, attempt)) {
-                ui.accept(new Exited(code));
+                complete(ui, new Exited(code));
                 return;
             }
 
             long delay = policy.restartDelaySec();
             if (delay > 0) {
                 try {
-                    TimeUnit.SECONDS.sleep(delay);
+                    synchronized (this) {
+                        long remaining = TimeUnit.SECONDS.toNanos(delay);
+                        long start = System.nanoTime();
+                        while (!stopRequested && remaining > 0) {
+                            TimeUnit.NANOSECONDS.timedWait(this, remaining);
+                            remaining = TimeUnit.SECONDS.toNanos(delay) - (System.nanoTime() - start);
+                        }
+                    }
                 } catch (InterruptedException ex) {
                     Thread.currentThread().interrupt();
-                    ui.accept(new Exited(code));
+                    complete(ui, new Exited(code));
                     return;
                 }
             }
             if (stopRequested) {
-                ui.accept(new Exited(code));
+                complete(ui, new Exited(code));
                 return;
             }
             attempt++;
@@ -212,14 +235,15 @@ public final class ServerSessionRunner {
 
         int await() {
             synchronized (lock) {
+                boolean interrupted = false;
                 while (!done) {
                     try {
                         lock.wait();
                     } catch (InterruptedException ex) {
-                        Thread.currentThread().interrupt();
-                        return -1;
+                        interrupted = true;
                     }
                 }
+                if (interrupted) Thread.currentThread().interrupt();
                 return code;
             }
         }

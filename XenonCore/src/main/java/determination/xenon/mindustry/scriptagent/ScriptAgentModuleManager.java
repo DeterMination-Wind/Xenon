@@ -35,7 +35,7 @@ import java.util.stream.Stream;
 
 /**
  * Discover and toggle ScriptAgent {@code .kts} modules sitting under
- * {@code <data>/config/scripts/}, plus issue ScriptAgent console commands
+ * {@code <data>/scripts/}, plus issue ScriptAgent console commands
  * ({@code sa scan}, {@code sa load}, {@code sa hotReload}) against a
  * running {@link ServerProcess}.
  *
@@ -48,7 +48,7 @@ import java.util.stream.Stream;
  */
 public final class ScriptAgentModuleManager {
 
-    private static final String SCRIPTS_REL = "config/scripts";
+    private static final String SCRIPTS_REL = "scripts";
     private static final String KTS_SUFFIX = ".kts";
     /** Matches {@code @Module} (optionally with whitespace and trailing args). */
     private static final Pattern MODULE_ANNOTATION = Pattern.compile("@Module\\b");
@@ -62,7 +62,7 @@ public final class ScriptAgentModuleManager {
     }
 
     /**
-     * Recursively scan {@code <data>/config/scripts} for {@code .kts}
+     * Recursively scan {@code <data>/scripts} for {@code .kts}
      * files and return one {@link ScriptAgentModule} per file. Returns
      * an empty list if the scripts directory does not exist yet.
      */
@@ -162,7 +162,7 @@ public final class ScriptAgentModuleManager {
         proc.sendCommand("sa load " + moduleName);
     }
 
-    /** Resolved scripts directory ({@code <dataDir>/config/scripts}). */
+    /** Resolved scripts directory ({@code <dataDir>/scripts}). */
     public Path scriptsDir() {
         Path serverRoot = manager.getServerRoot(instance.getId());
         return instance.resolveDataDir(serverRoot).resolve(SCRIPTS_REL);

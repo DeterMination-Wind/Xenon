@@ -146,7 +146,8 @@ public final class MindustryLaunchService {
             v.setBuildType(buildType);
         }
         if (v.getJarPath() == null || v.getJarPath().isBlank()) v.setJarPath(id + ".jar");
-        if (template == null || v.getJavaReq() <= 0) v.setJavaReq(v.getBuild() > 0 && v.getBuild() < 140 ? 8 : 17);
+        if (template == null || v.getJavaReq() <= 0) v.setJavaReq(v.getVariant() != VersionVariant.MINDUSTRY_X
+                && v.getBuild() > 0 && v.getBuild() < 140 ? 8 : 17);
 
         // A non-Mindustry or damaged manifest is invisible to repo.has().
         // Reserve the directory atomically and only clean files we created.
@@ -206,28 +207,77 @@ public final class MindustryLaunchService {
                                                    @Nullable UuidProfile playerProfile,
                                                    @Nullable String directConnectAddress)
             throws IOException, InterruptedException {
+        return options(repo, version, playerProfile, directConnectAddress, true);
+    }
+
+    /// A preview never unpacks a save, mutates settings or creates a launch log.
+    public static LaunchOptions scriptOptions(XenonGameRepository repo, MindustryVersion version)
+            throws IOException, InterruptedException {
+        return options(repo, version, null, null, false);
+    }
+
+    /// A Steam client always writes under its working directory, ignoring the environment override.
+    public static void checkSteamTarget(Path root, MindustryVersion version, Path directory) throws IOException {
+        Path jar = version.resolveJar(root);
+        if (!Files.isRegularFile(jar)) return;
+        String modifier = MindustryJarMetadata.read(jar).modifier();
+        Path steam = version.resolveWorkingDirectory(root).resolve("saves");
+        if (modifier != null && modifier.contains("steam")
+                && !DataLease.canonical(directory).equals(DataLease.canonical(steam))) {
+            throw new IOException(determination.xenon.util.i18n.I18n.i18n("xenon.launch.steam_target", steam));
+        }
+    }
+
+    public static Path preflight(Path root, MindustryVersion version) throws IOException {
+        Path directory = MindustryLaunchSaveService.resolveLaunchDataDir(root, version);
+        checkSteamTarget(root, version, directory);
+        String selected = version.getLaunchSaveFile();
+        Path prepared = selected != null && !selected.toLowerCase(Locale.ROOT).endsWith(".zip")
+                ? version.resolveDataDir(root) : MindustryLaunchSaveService.ensureLaunchDataDir(root, version);
+        if (!prepared.equals(directory)) throw new IOException("Launch target changed");
+        determination.xenon.mindustry.save.DataTransaction.check(prepared);
+        MindustrySettingsBin.readForUpdate(prepared);
+        return prepared;
+    }
+
+    private static LaunchOptions options(XenonGameRepository repo, MindustryVersion version,
+                                         @Nullable UuidProfile playerProfile, @Nullable String directConnectAddress,
+                                         boolean launching) throws IOException, InterruptedException {
         Path versionRoot = repo.getVersionRoot(version);
         Path jar = version.resolveJar(versionRoot);
         if (!Files.isRegularFile(jar)) {
             throw new IOException("Mindustry jar missing: " + jar);
         }
+        if (launching && version.getVariant() == VersionVariant.MINDUSTRY_X) {
+            // Older manifests stored the X release suffix as the upstream build.
+            var metadata = MindustryJarMetadata.read(jar);
+            int previousBuild = version.getBuild();
+            int previousJava = version.getJavaReq();
+            if (metadata.build() != null && metadata.build() > 0) version.setBuild(metadata.build());
+            version.setJavaReq(Math.max(previousJava, 17));
+            if (previousBuild != version.getBuild() || previousJava != version.getJavaReq()) {
+                try {
+                    repo.save(version);
+                } catch (IOException | RuntimeException failed) {
+                    version.setBuild(previousBuild);
+                    version.setJavaReq(previousJava);
+                    throw failed;
+                }
+            }
+        }
         Path java = MindustryJavaPicker.resolveJavaExecutable(version, versionRoot);
         String launchSaveFile = version.getLaunchSaveFile();
-        if (launchSaveFile != null && !launchSaveFile.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+        if (launching && launchSaveFile != null && !launchSaveFile.toLowerCase(Locale.ROOT).endsWith(".zip")) {
             version.setLaunchSaveFile(null);
             repo.save(version);
             launchSaveFile = null;
         }
-        Path dataDir = MindustryLaunchSaveService.prepare(
-                versionRoot,
-                version.resolveDataDir(versionRoot),
-                launchSaveFile);
-
-        // Keep a launcher-side copy of the process output: Mindustry only
-        // creates its own last_log.txt once the JVM reached the game's file
-        // logger, so an early crash would otherwise leave the log actions
-        // pointing at a file that does not exist.
-        @Nullable Path launchLog = MindustryLaunchLog.newLaunchLog(versionRoot);
+        Path dataDir = launching ? preflight(versionRoot, version)
+                : MindustryLaunchSaveService.resolveLaunchDataDir(versionRoot, version);
+        if (launching && !determination.xenon.mindustry.cloud.MindustryCloudArchiveInstaller.pendingMods(dataDir).isEmpty()) {
+            throw new IOException("Missing required cloud save mods: " + dataDir);
+        }
+        @Nullable Path launchLog = launching ? MindustryLaunchLog.newLaunchLog(versionRoot) : null;
 
         LaunchOptions.Builder builder = LaunchOptions.builder()
                 .javaExecutable(java)
@@ -261,7 +311,7 @@ public final class MindustryLaunchService {
             settingsUpdates.put("ip", normalizedAddress);
         }
         if (!settingsUpdates.isEmpty()) {
-            MindustrySettingsBin.putValues(dataDir, settingsUpdates);
+            MindustrySettingsBin.putValuesOrThrow(dataDir, settingsUpdates);
         }
         return builder.build();
     }

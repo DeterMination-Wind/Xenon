@@ -28,6 +28,7 @@ import determination.xenon.mindustry.cloud.MindustryCloudArchivePacker.PlannedFi
 import determination.xenon.mindustry.cloud.MindustryCloudManifestPlan.Decision;
 import determination.xenon.mindustry.cloud.MindustryCloudManifestPlan.Mode;
 import determination.xenon.mindustry.community.MdtbbsCloudSavesClient.Quota;
+import determination.xenon.mindustry.uuid.MindustrySettingsBin;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -79,7 +80,7 @@ public final class MindustryCloudManifestTest {
                 .map(PlannedFile::archivePath)
                 .toList();
         assertEquals(List.of("saves/world.msav", "maps/arena.msav",
-                "schematics/base.msch", "settings.bin", "mods/private-mod.zip"),
+                "schematics/base.msch", "settings.bin", "mods/private-mod.zip", "mods/public-mod.zip"),
                 plannedPaths);
         assertEquals(plannedPaths, result.manifest().files().stream()
                 .map(FileEntry::path).toList());
@@ -96,7 +97,7 @@ public final class MindustryCloudManifestTest {
         assertTrue(plan.mods().stream()
                 .anyMatch(mod -> mod.id().equals("private-mod") && mod.packed()));
         assertTrue(plan.mods().stream()
-                .anyMatch(mod -> mod.id().equals("public-mod") && !mod.packed()));
+                .anyMatch(mod -> mod.id().equals("public-mod") && mod.packed()));
 
         List<String> expectedEntries = new ArrayList<>(plannedPaths);
         expectedEntries.add(MindustryCloudArchiveManifest.ENTRY_NAME);
@@ -115,21 +116,36 @@ public final class MindustryCloudManifestTest {
         }
     }
 
+    /// Metadata consumes a ZIP entry and shares the extraction byte budget.
+    @Test
+    public void reservesTheManifestBeforeOpeningAnySource(@TempDir Path dir) throws IOException {
+        Path output = dir.resolve("instance.zip");
+        Files.writeString(output, "old");
+        var options = new MindustryCloudArchivePacker.Options("v157", 157, Set.of());
+        PlannedFile file = new PlannedFile("assetCache/图片.png", dir.resolve("missing"),
+                MindustryCloudArchiveInstaller.MAX_TOTAL_BYTES, "a".repeat(64));
+        Plan sizeLimit = plan(List.of(file));
+        IOException size = assertThrows(IOException.class,
+                () -> MindustryCloudArchivePacker.pack(dir, output, options, sizeLimit, null, null));
+        assertTrue(size.getMessage().contains("manifest"));
+        Plan countLimit = plan(java.util.Collections.nCopies(MindustryCloudArchiveInstaller.MAX_ENTRIES, file));
+        IOException count = assertThrows(IOException.class,
+                () -> MindustryCloudArchivePacker.pack(dir, output, options, countLimit, null, null));
+        assertTrue(count.getMessage().contains("too many entries"));
+        assertEquals("old", Files.readString(output));
+    }
+
     /// A file rewritten after planning is recorded with the bytes actually written.
     @Test
-    public void packHashesWrittenBytesWhenSourceChanges(@TempDir Path dir) throws Exception {
+    public void abortsWhenSourceChanges(@TempDir Path dir) throws Exception {
         Path source = instance(dir.resolve("source"));
         MindustryCloudArchivePacker.Options options =
                 new MindustryCloudArchivePacker.Options("v157", 157, Set.of());
-        Plan plan = MindustryCloudArchivePacker.plan(source, options);
-        PlannedFile stale = plan.files().stream()
-                .filter(file -> file.archivePath().equals("maps/arena.msav"))
-                .findFirst().orElseThrow();
         Path arena = source.resolve("maps/arena.msav");
         AtomicInteger callbacks = new AtomicInteger();
 
         Path archive = dir.resolve("instance.zip");
-        MindustryCloudArchivePacker.Result result = MindustryCloudArchivePacker.pack(
+        assertThrows(IOException.class, () -> MindustryCloudArchivePacker.pack(
                 source, archive, options, (bytesRead, total) -> {
                     if (callbacks.incrementAndGet() == 1) {
                         try {
@@ -138,23 +154,8 @@ public final class MindustryCloudManifestTest {
                             throw new UncheckedIOException(e);
                         }
                     }
-                }, null);
-
-        FileEntry packed = result.manifest().files().stream()
-                .filter(file -> file.path().equals("maps/arena.msav"))
-                .findFirst().orElseThrow();
-        byte[] content = Files.readAllBytes(arena);
-        assertEquals(content.length, packed.size());
-        assertEquals(sha256(content), packed.sha256());
-        assertFalse(stale.sha256().equals(packed.sha256()),
-                "the manifest must not reuse the stale plan hash");
-        try (ZipFile zip = new ZipFile(archive.toFile())) {
-            ZipEntry entry = zip.getEntry("maps/arena.msav");
-            assertNotNull(entry);
-            try (var input = zip.getInputStream(entry)) {
-                assertEquals(sha256(input.readAllBytes()), packed.sha256());
-            }
-        }
+                }, null));
+        assertFalse(Files.exists(archive));
     }
 
     /// Every degradation path returns a zip decision with its stable reason.
@@ -189,6 +190,9 @@ public final class MindustryCloudManifestTest {
         ModEntry disabled = new ModEntry("test", "Test", "1", "", false, "", false);
         Plan disabledMod = new Plan(List.of(file("saves/world.msav", 10)), List.of(disabled));
         assertZipFallback("disabled_mod", MindustryCloudManifestPlan.decide(disabledMod, supported, true, true));
+        ModEntry enabled = new ModEntry("test", "Test", "1", "", true, "test.jar", true);
+        Plan many = new Plan(disabledMod.files(), java.util.Collections.nCopies(101, enabled));
+        assertZipFallback("too_many_mods", MindustryCloudManifestPlan.decide(many, supported, true, true));
     }
 
     /// Every condition violated at once reports the first documented reason.
@@ -278,6 +282,9 @@ public final class MindustryCloudManifestTest {
         assertFalse(MindustryCloudManifestPlan.isRestorablePath("a\\b"));
         assertFalse(MindustryCloudManifestPlan.isRestorablePath("C:/x"));
         assertFalse(MindustryCloudManifestPlan.isRestorablePath("config/x"));
+        assertFalse(MindustryCloudManifestPlan.isRestorablePath("saves/backups/a.msav"));
+        assertFalse(MindustryCloudManifestPlan.isRestorablePath("maps/CON.msav"));
+        assertTrue(MindustryCloudManifestPlan.isRestorablePath("assetCache/image"));
     }
 
     /// Windows device names and trailing dots/spaces are rejected.
@@ -305,7 +312,7 @@ public final class MindustryCloudManifestTest {
         write(staging, "saves/world.msav", "new-wave");
         write(staging, "maps/arena.msav", "arena");
         write(staging, "schematics/base.msch", "schematic");
-        write(staging, "settings.bin", "new-settings");
+        MindustrySettingsBin.writeFile(staging.resolve("settings.bin"), java.util.Map.of("name", "new-settings"));
         List<FileEntry> expected = List.of(
                 entry(staging, "saves/world.msav"),
                 entry(staging, "maps/arena.msav"),
@@ -321,7 +328,7 @@ public final class MindustryCloudManifestTest {
         assertEquals("new-wave", Files.readString(data.resolve("saves/world.msav")));
         assertEquals("arena", Files.readString(data.resolve("maps/arena.msav")));
         assertEquals("schematic", Files.readString(data.resolve("schematics/base.msch")));
-        assertEquals("new-settings", Files.readString(data.resolve("settings.bin")));
+        assertEquals("new-settings", MindustrySettingsBin.readForUpdate(data).get("name"));
         assertEquals("log", Files.readString(data.resolve("crashes/last_log.txt")));
         assertEquals("old-wave",
                 Files.readString(restored.backupDir().resolve("saves/world.msav")));

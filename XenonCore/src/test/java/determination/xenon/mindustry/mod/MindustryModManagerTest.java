@@ -763,4 +763,24 @@ public final class MindustryModManagerTest {
                 .findFirst()
                 .orElseThrow();
     }
+
+    /// Archive and game flag cannot disagree after one member of the same ID fails.
+    @Test
+    public void rollsBackSameIdGroupAfterCollision(@TempDir Path tempDir) throws IOException {
+        Path dir = tempDir.resolve("mods");
+        writeMod(dir.resolve("a.jar.disabled"), "same", "A");
+        writeMod(dir.resolve("b.jar.disabled"), "same", "B");
+        MindustrySettingsBin.putValuesOrThrow(tempDir, Map.of("mod-same-enabled", false));
+        MindustryModManager manager = new MindustryModManager(dir);
+        var mods = manager.scanAll();
+        assertEquals(2, mods.size());
+        writeMod(dir.resolve("b.jar"), "other", "Other");
+        var result = manager.setEnabled(mods, true);
+        assertEquals(2, result.failures().size());
+        assertTrue(result.applied().isEmpty());
+        assertTrue(Files.isRegularFile(dir.resolve("a.jar.disabled")));
+        assertTrue(Files.isRegularFile(dir.resolve("b.jar.disabled")));
+        assertFalse(Files.exists(dir.resolve("a.jar")));
+        assertFalse(MindustrySettingsBin.getBool(tempDir, "mod-same-enabled", true));
+    }
 }

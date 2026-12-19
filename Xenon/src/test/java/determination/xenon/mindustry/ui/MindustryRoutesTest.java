@@ -62,8 +62,10 @@ public final class MindustryRoutesTest {
         version.setId("world");
         version.setCloudMode(MindustryVersion.CloudMode.INSTANCE_ARCHIVE);
         version.setCloudAutoSync(true);
-        version.setCloudArchiveSlotId("slot-a");
+        version.setCloudArchiveSlotId("base-slot");
         version.setLaunchSaveFile("first.zip");
+        assertTrue(version.getCloudArchiveSlotId().isEmpty());
+        version.bindCloudArchive(51, "slot-a");
         version.setAutoBackupKeep(17);
         Path runtime = MindustryLaunchSaveService.resolveLaunchDataDir(a, version);
         MindustryVersion captured = MindustryRoutes.exitPolicy(version, a);
@@ -73,6 +75,7 @@ public final class MindustryRoutesTest {
         version.setLaunchSaveFile("other.zip");
         version.setAutoBackupKeep(2);
         assertEquals("slot-a", captured.getCloudArchiveSlotId());
+        assertEquals(51, captured.getCloudArchiveOwner());
         assertEquals(a.getParent(), captured.getRepositoryRoot());
         assertEquals("first.zip", captured.getLaunchSaveFile());
         assertEquals(17, captured.getAutoBackupKeep());
@@ -90,5 +93,24 @@ public final class MindustryRoutesTest {
                 new Exited("world", 42, 0, List.of(), captured.resolveDataDir(a), null, false)));
         captured.setCloudArchiveSlotId("");
         assertFalse(MindustryRoutes.canUpload(captured, a, normal));
+    }
+
+    @Test
+    void steamPreflightRejectsAnIgnoredZipBeforeExtraction(@TempDir Path root) throws Exception {
+        MindustryVersion version = new MindustryVersion();
+        version.setId("steam");
+        version.setJarPath("steam.jar");
+        try (var zip = new java.util.zip.ZipOutputStream(java.nio.file.Files.newOutputStream(root.resolve("steam.jar")))) {
+            zip.putNextEntry(new java.util.zip.ZipEntry("version.properties"));
+            zip.write("build=159\nmodifier=steam\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
+        version.setDataDirPolicy(determination.xenon.mindustry.DataDirectoryPolicy.CUSTOM);
+        version.setCustomDataDir(root.resolve("saves").toString());
+        assertEquals(root.resolve("saves"), determination.xenon.mindustry.MindustryLaunchService.preflight(root, version));
+        version.setLaunchSaveFile("selected.zip");
+        org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException.class,
+                () -> determination.xenon.mindustry.MindustryLaunchService.preflight(root, version));
+        assertFalse(java.nio.file.Files.exists(MindustryLaunchSaveService.runtimesDir(root)));
     }
 }

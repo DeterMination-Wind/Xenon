@@ -22,7 +22,6 @@ import determination.xenon.mindustry.cloud.MindustryCloudArchiveManifest.ModEntr
 import determination.xenon.mindustry.download.ProgressCallback;
 import determination.xenon.mindustry.mod.MindustryLocalMod;
 import determination.xenon.mindustry.mod.MindustryModManager;
-import determination.xenon.util.logging.Logger;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
@@ -55,10 +54,9 @@ import java.util.zip.ZipOutputStream;
 
 /// Packs one Mindustry instance into a restorable cloud archive.
 ///
-/// The archive contains `saves/`, `maps/`, `schematics/`, `settings.bin` and a
-/// [MindustryCloudArchiveManifest]. Mods known to the public index are listed
-/// but not packed (the restore side re-downloads them); private Mods are packed
-/// while the configured byte budget allows and are otherwise listed as missing.
+/// The manifest includes private data, external asset references and every
+/// installed Mod original. A catalog entry does not prove that the same release
+/// will still be available when the snapshot is restored.
 ///
 /// The archive is written to a sibling temp file and moved into place only when
 /// it is complete, so a cancellation or failure never leaves a half archive.
@@ -70,7 +68,7 @@ import java.util.zip.ZipOutputStream;
 public final class MindustryCloudArchivePacker {
 
     /// Includable top-level directories, in archive order.
-    private static final List<String> DIRECTORIES = List.of("saves", "maps", "schematics");
+    private static final List<String> DIRECTORIES = List.of("saves", "maps", "schematics", "assetCache");
 
     /// Shared I/O buffer size used for streaming reads and buffered zip writes.
     private static final int IO_BUFFER_SIZE = 64 * 1024;
@@ -79,19 +77,19 @@ public final class MindustryCloudArchivePacker {
     ///
     /// @param gameVersion  game version such as `v157`, or empty
     /// @param build        game build number, or 0
-    /// @param indexedMods  internal names the public index can restore
-    /// @param maxModBytes  byte budget for private Mod archives
+    /// @param indexedMods  retained for compatibility with older callers
+    /// @param maxModBytes  total byte budget for all Mod originals
     /// @param maxTotalBytes hard upper bound for the finished archive, or 0
     public record Options(String gameVersion, int build, Set<String> indexedMods,
                           long maxModBytes, long maxTotalBytes) {
 
-        /// Builds options with a 64 MiB private-Mod budget.
+        /// Uses the same size ceiling as the installer.
         ///
         /// @param gameVersion game version
         /// @param build       game build
-        /// @param indexedMods public-indexed internal names
+        /// @param indexedMods legacy public index hint
         public Options(String gameVersion, int build, Set<String> indexedMods) {
-            this(gameVersion, build, indexedMods, 64L * 1024 * 1024, 0);
+            this(gameVersion, build, indexedMods, MindustryCloudArchiveInstaller.MAX_TOTAL_BYTES, 0);
         }
 
         /// Copies the indexed set and normalises names for lookup.
@@ -138,10 +136,8 @@ public final class MindustryCloudArchivePacker {
 
     /// Selects every file and Mod the archive will contain.
     ///
-    /// The walk order is the archive order: `saves/`, `maps/`, `schematics/`
-    /// sorted by path, then `settings.bin`, then the private Mods that fit the
-    /// byte budget. Hashes are computed here as a prediction; [#pack] re-hashes
-    /// the bytes it writes and records those actual values in the manifest.
+    /// Sorted gameplay files and external assets precede settings and Mod originals.
+    /// [#pack] hashes the outgoing bytes again to detect concurrent changes.
     ///
     /// Mod descriptors may omit `displayName` and `version`, so the recorded
     /// Mod name and version are normalised to non-empty values here: both the
@@ -178,33 +174,30 @@ public final class MindustryCloudArchivePacker {
             files.add(plannedFile(settings, "settings.bin", cancelled));
         }
         List<ModEntry> mods = new ArrayList<>();
-        long modBudget = options.maxModBytes();
+        // A public index name cannot reproduce the exact bytes, version or disabled state.
+        // Keep originals until a source can guarantee those properties.
+        Map<Path, PlannedFile> originals = new HashMap<>();
+        long remaining = options.maxModBytes();
+        for (PlannedFile file : planDirectory(dataDir.resolve("mods"), "mods", cancelled)) {
+            if (file.size() > remaining) {
+                throw new IOException("Mod originals exceed the configured size limit");
+            }
+            remaining -= file.size();
+            files.add(file);
+            originals.put(file.source().toAbsolutePath().normalize(), file);
+        }
         for (MindustryLocalMod mod : scanMods(dataDir)) {
             checkCancelled(cancelled);
-            String key = key(mod.getInternalName().isBlank()
-                    ? mod.getName() : mod.getInternalName());
-            boolean indexed = options.indexedMods().contains(key);
-            boolean packed = false;
-            String fileName = "";
-            @Nullable String packedDigest = null;
-            if (!indexed && mod.isEnabled() && mod.getFile() != null
-                    && Files.isRegularFile(mod.getFile())) {
-                long size = Files.size(mod.getFile());
-                if (size <= modBudget) {
-                    String entryName = "mods/" + mod.getFile().getFileName();
-                    packedDigest = fileDigest(mod.getFile(), cancelled);
-                    files.add(new PlannedFile(entryName, mod.getFile(), size, packedDigest));
-                    modBudget -= size;
-                    packed = true;
-                    fileName = mod.getFile().getFileName().toString();
-                }
+            Path source = mod.getFile();
+            PlannedFile original = originals.get(source.toAbsolutePath().normalize());
+            if (original == null && !Files.isDirectory(source)) {
+                throw new IOException("Mod changed while planning: " + source);
             }
-            String modSha = packedDigest != null ? packedDigest
-                    : mod.getFile() == null ? "" : sha256(mod.getFile(), cancelled);
             String modVersion = mod.getVersion();
             mods.add(new ModEntry(mod.getInternalName(), mod.displayName(),
-                    modVersion == null ? "" : modVersion, modSha, packed, fileName,
-                    mod.isEnabled()));
+                    modVersion == null ? "" : modVersion, original == null ? "" : original.sha256(),
+                    true, source.getFileName().toString(),
+                    mod.isEnabled() && !mod.isUnparsable() && !mod.isIgnoredByDuplicate()));
         }
         validatePlan(files);
         return new Plan(files, mods);
@@ -215,17 +208,20 @@ public final class MindustryCloudArchivePacker {
     /// @param files planned files in archive order
     /// @throws IOException when an entry is not restorable or a cap is exceeded
     private static void validatePlan(List<PlannedFile> files) throws IOException {
-        if (files.size() > MindustryCloudArchiveInstaller.MAX_ENTRIES) {
+        if (files.size() >= MindustryCloudArchiveInstaller.MAX_ENTRIES) {
             throw new IOException("cloud archive has too many entries");
         }
         long total = 0;
+        Set<Path> distinct = new java.util.HashSet<>();
         for (PlannedFile file : files) {
             if (!MindustryCloudManifestPlan.isRestorablePath(file.archivePath())) {
                 throw new IOException("cloud archive entry is not restorable: "
                         + file.archivePath());
             }
-            MindustryCloudArchiveInstaller.validateEntryName(file.archivePath());
-            if (file.size() > MindustryCloudArchiveInstaller.MAX_TOTAL_BYTES - total) {
+            if (!distinct.add(Path.of(file.archivePath()).normalize())) {
+                throw new IOException("Duplicate cloud file: " + file.archivePath());
+            }
+            if (file.size() < 0 || file.size() > MindustryCloudArchiveInstaller.MAX_TOTAL_BYTES - total) {
                 throw new IOException("cloud archive is too large");
             }
             total += file.size();
@@ -236,7 +232,7 @@ public final class MindustryCloudArchivePacker {
     ///
     /// The manifest records the size and SHA-256 of the bytes actually written,
     /// not the values predicted by [#plan]. When a written file differs from its
-    /// planned entry, the divergence is logged and packing continues.
+    /// planned entry, the staged copy is discarded.
     ///
     /// @param dataDir   instance data directory
     /// @param target    archive destination
@@ -257,8 +253,7 @@ public final class MindustryCloudArchivePacker {
     /// The manifest records the size and SHA-256 of the bytes actually written,
     /// not the values predicted by [#plan]; packed Mod entries are rebuilt from
     /// those written digests so `mods[]` and `files[]` cannot disagree. When a
-    /// written file differs from its planned entry, the divergence is logged and
-    /// packing continues.
+    /// written file differs from its planned entry, the staged copy is discarded.
     ///
     /// @param dataDir   instance data directory
     /// @param target    archive destination
@@ -271,36 +266,42 @@ public final class MindustryCloudArchivePacker {
     public static Result pack(Path dataDir, Path target, Options options, Plan plan,
                               @Nullable ProgressCallback progress,
                               @Nullable AtomicBoolean cancelled) throws IOException {
+        checkCancelled(cancelled);
+        if (plan.files().isEmpty()) throw new IOException("Empty cloud archive");
+        validatePlan(plan.files());
+        List<FileEntry> files = plan.files().stream()
+                .map(file -> new FileEntry(file.archivePath(), file.size(), file.sha256())).toList();
+        MindustryCloudArchiveManifest manifest = new MindustryCloudArchiveManifest(
+                MindustryCloudArchiveManifest.SCHEMA, options.gameVersion(), options.build(), Instant.now(),
+                writtenModEntries(plan.mods(), files), files);
+        byte[] manifestBytes = manifest.toJson().toString().getBytes(StandardCharsets.UTF_8);
+        long plannedBytes = plan.files().stream().mapToLong(PlannedFile::size).sum();
+        if (manifestBytes.length > MindustryCloudArchiveInstaller.MAX_MANIFEST_BYTES
+                || manifestBytes.length > MindustryCloudArchiveInstaller.MAX_TOTAL_BYTES - plannedBytes
+                || options.maxTotalBytes() > 0 && plannedBytes + manifestBytes.length > options.maxTotalBytes()) {
+            throw new IOException("cloud archive exceeds the restore limit including its manifest");
+        }
         Path parent = target.toAbsolutePath().getParent();
         if (parent != null) Files.createDirectories(parent);
         checkCancelled(cancelled);
-        Path temp = target.resolveSibling(target.getFileName() + ".tmp-"
-                + Long.toHexString(System.nanoTime()));
+        Path temp = Files.createTempFile(target.toAbsolutePath().getParent(), ".xenon-cloud-", ".part");
         long written = 0;
-        MindustryCloudArchiveManifest manifest;
         try {
             byte[] buffer = new byte[IO_BUFFER_SIZE];
             MessageDigest digest = digest();
             try (ZipOutputStream zip = new ZipOutputStream(
                     new BufferedOutputStream(Files.newOutputStream(temp), IO_BUFFER_SIZE))) {
-                List<FileEntry> files = new ArrayList<>(plan.files().size());
                 for (PlannedFile file : plan.files()) {
                     WrittenFile packed = writePlannedFile(zip, file, written, options,
                             buffer, digest, progress, cancelled);
                     written = packed.written();
                     if (packed.entry().size() != file.size()
                             || !packed.entry().sha256().equalsIgnoreCase(file.sha256())) {
-                        Logger.LOG.warning("Cloud archive content changed while packing "
+                        throw new IOException("Cloud archive content changed while packing "
                                 + file.archivePath());
                     }
-                    files.add(packed.entry());
                 }
-                List<ModEntry> mods = writtenModEntries(plan.mods(), files);
-                manifest = new MindustryCloudArchiveManifest(
-                        MindustryCloudArchiveManifest.SCHEMA, options.gameVersion(),
-                        options.build(), Instant.now(), mods, files);
-                byte[] manifestBytes = manifest.toJson().toString()
-                        .getBytes(StandardCharsets.UTF_8);
+                checkCancelled(cancelled);
                 zip.setLevel(Deflater.DEFAULT_COMPRESSION);
                 zip.putNextEntry(new ZipEntry(MindustryCloudArchiveManifest.ENTRY_NAME));
                 zip.write(manifestBytes);
@@ -313,6 +314,7 @@ public final class MindustryCloudArchivePacker {
                 zip.finish();
             }
             long size = Files.size(temp);
+            checkCancelled(cancelled);
             moveIntoPlace(temp, target);
             return new Result(target, manifest, size);
         } catch (IOException | RuntimeException e) {
@@ -326,12 +328,13 @@ public final class MindustryCloudArchivePacker {
                                                    @Nullable AtomicBoolean cancelled)
             throws IOException {
         checkCancelled(cancelled);
-        if (!Files.isDirectory(root)) {
-            return List.of();
+        if (Files.notExists(root)) return List.of();
+        if (!Files.isDirectory(root) || Files.isSymbolicLink(root)) {
+            throw new IOException("Invalid archive source directory: " + root);
         }
         List<Path> paths;
         try (Stream<Path> stream = Files.walk(root)) {
-            paths = stream.filter(Files::isRegularFile)
+            paths = stream.filter(path -> !Files.isDirectory(path) || Files.isSymbolicLink(path))
                     .sorted(Comparator.comparing(Path::toString))
                     .toList();
         }
@@ -352,6 +355,9 @@ public final class MindustryCloudArchivePacker {
     private static PlannedFile plannedFile(Path file, String entryName,
                                            @Nullable AtomicBoolean cancelled) throws IOException {
         checkCancelled(cancelled);
+        if (Files.isSymbolicLink(file) || !Files.isRegularFile(file)) {
+            throw new IOException("Invalid archive source: " + file);
+        }
         return new PlannedFile(entryName, file, Files.size(file),
                 fileDigest(file, cancelled));
     }
@@ -374,7 +380,12 @@ public final class MindustryCloudArchivePacker {
         zip.setLevel(isAlreadyCompressed(file.archivePath())
                 ? Deflater.NO_COMPRESSION
                 : Deflater.DEFAULT_COMPRESSION);
-        zip.putNextEntry(new ZipEntry(file.archivePath()));
+        ZipEntry entry = new ZipEntry(file.archivePath());
+        // Load order for duplicate Mod IDs depends on last modification time.
+        if (file.archivePath().startsWith("mods/")) {
+            entry.setLastModifiedTime(Files.getLastModifiedTime(file.source()));
+        }
+        zip.putNextEntry(entry);
         digest.reset();
         long total = written;
         long size = 0;
@@ -382,6 +393,7 @@ public final class MindustryCloudArchivePacker {
             int read;
             while ((read = input.read(buffer)) > 0) {
                 checkCancelled(cancelled);
+                if (read > file.size() - size) throw new IOException("Cloud source grew during transfer");
                 zip.write(buffer, 0, read);
                 digest.update(buffer, 0, read);
                 size += read;
@@ -435,7 +447,7 @@ public final class MindustryCloudArchivePacker {
     }
 
     /// Scans the instance Mods, tolerating a missing directory.
-    private static List<MindustryLocalMod> scanMods(Path dataDir) {
+    private static List<MindustryLocalMod> scanMods(Path dataDir) throws IOException {
         Path modsDir = dataDir.resolve("mods");
         if (!Files.isDirectory(modsDir)) {
             return List.of();
@@ -443,14 +455,8 @@ public final class MindustryCloudArchivePacker {
         try {
             return new MindustryModManager(modsDir, dataDir).scanAll();
         } catch (RuntimeException e) {
-            Logger.LOG.info("Cannot scan Mods for the cloud archive: " + e.getMessage());
-            return List.of();
+            throw new IOException("Cannot scan Mods for the cloud archive", e);
         }
-    }
-
-    /// Normalises a Mod key for the public-index lookup.
-    private static String key(@Nullable String value) {
-        return value == null ? "" : value.toLowerCase(Locale.ROOT);
     }
 
     /// Throws when the caller cancelled the pack.
@@ -476,19 +482,6 @@ public final class MindustryCloudArchivePacker {
             return MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException e) {
             throw new IOException("SHA-256 is not available", e);
-        }
-    }
-
-    /// Computes a file digest, returning an empty string when it cannot be read.
-    ///
-    /// A cancellation interrupt is propagated instead of being swallowed.
-    private static String sha256(Path file, @Nullable AtomicBoolean cancelled) throws IOException {
-        try {
-            return fileDigest(file, cancelled);
-        } catch (InterruptedIOException e) {
-            throw e;
-        } catch (IOException e) {
-            return "";
         }
     }
 

@@ -152,7 +152,7 @@ public final class MindustryMapBrowserPane extends BorderPane implements PageAwa
                 if (version == null) return "";
                 String name = version.getName() == null ? version.getId() : version.getName();
                 String build = MindustryVersionDisplay.buildLabel(
-                        version.getVariant(), version.getBuild(), version.getBuildType());
+                        version.getVariant(), version.getBuild(), version.getBuildType(), version.getReleaseTag());
                 if (!build.isBlank()) {
                     return name + "  ·  " + version.getVariant().getDisplayName() + "  ·  " + build;
                 }
@@ -756,7 +756,7 @@ public final class MindustryMapBrowserPane extends BorderPane implements PageAwa
             builder.addAction(i18n("button.save_as"), () -> {
                 Path chosen = chooseSavePath(existingDirectory(mapsDir), map.suggestedFileName());
                 if (chosen != null) {
-                    runInstallPipeline(map, chosen, target, true);
+                    runInstallPipeline(map, chosen, mapsDir.equals(chosen.getParent()) ? target : null, true);
                 }
             });
             builder.addCancel(null);
@@ -777,13 +777,20 @@ public final class MindustryMapBrowserPane extends BorderPane implements PageAwa
         Task<Path> download = new MapDownloadTask(map, staging);
         Task<Void> install = download.thenComposeAsync(Schedulers.io(), file ->
                 Task.runAsync(Schedulers.io(), () -> {
-                    try {
+                    Path owner = targetVersion == null ? targetPath
+                            : MindustryImportFlow.repositoryForVersion(targetVersion).getVersionRoot(targetVersion);
+                    Path active = targetVersion == null ? targetPath
+                            : MindustryLaunchSaveService.resolveLaunchDataDir(owner, targetVersion);
+                    try (var lease = determination.xenon.mindustry.DataLease.acquire(owner, active)) {
                         if (targetVersion != null) {
                             if (!Objects.equals(selected, targetVersion.getLaunchSaveFile())) {
                                 throw new IOException("The target archive changed during installation");
                             }
                             Path root = MindustryImportFlow.repositoryForVersion(targetVersion).getVersionRoot(targetVersion);
-                            MindustryLaunchSaveService.ensureLaunchDataDir(root, targetVersion);
+                            if (!active.equals(MindustryLaunchSaveService.ensureLaunchDataDir(root, targetVersion))
+                                    || !active.resolve("maps").equals(targetPath.getParent())) {
+                                throw new IOException("Target game data changed");
+                            }
                         }
                         SaveFileReader.readHeaderLenient(file);
                         Path parent = targetPath.getParent();

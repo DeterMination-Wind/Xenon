@@ -85,7 +85,7 @@ public final class MindustryXVersionList extends MindustryVersionList {
         // minutes of a TinyLake release. We try this first and only fall
         // back to GitHub when it's unreachable. "Official only" skips it
         // because it is a domestic mirror.
-        if (source.allowsDomesticFeed()) {
+        if (source.prefersDomesticFeed()) {
             try {
                 List<MindustryRemoteVersion> alist = new AlistMindustryXVersionList().refresh();
                 if (!alist.isEmpty()) {
@@ -195,7 +195,7 @@ public final class MindustryXVersionList extends MindustryVersionList {
         return null;
     }
 
-    private static int extractBuild(String tag, String assetName) {
+    static int extractBuild(String tag, String assetName) {
         // Modern MindustryX tags carry the build as a trailing X## / B##
         // token (the year-based prefix is calendar metadata). Try that
         // shape first — both on the tag and on the asset name — before

@@ -99,13 +99,39 @@ public record RemoteVersion(UpdateChannel channel, String version,
                     .followRedirects(HttpClient.Redirect.NORMAL).build()
                     .send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() != 200) throw new IOException("Update metadata HTTP " + response.statusCode());
-            return parse(channel, preview, JsonUtils.fromNonNullJson(response.body(), JsonObject.class));
+            return selectRelease(channel, preview, JsonUtils.fromNonNullJson(response.body(), JsonElement.class));
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             throw new IOException("Update check interrupted", interrupted);
         } catch (JsonParseException | IllegalArgumentException | IllegalStateException e) {
             throw new IOException("Malformed response", e);
         }
+    }
+
+    /// GitHub returns releases newest first. Match the requested channel before
+    /// accepting an asset. A custom endpoint may still return a single object.
+    static RemoteVersion selectRelease(UpdateChannel channel, boolean preview, JsonElement document) throws IOException {
+        if (document instanceof JsonObject single) return parse(channel, preview, single);
+        if (!(document instanceof JsonArray releases)) throw new IOException("Invalid release list");
+        for (JsonElement element : releases) {
+            if (!(element instanceof JsonObject candidate) || flag(candidate, "draft")) continue;
+            boolean accept = accepts(channel, preview, candidate);
+            if (accept) return parse(channel, preview, candidate);
+        }
+        throw new IOException("No matching releases for " + channel);
+    }
+
+    /// Use the same channel filter for a singleton response and a release list.
+    private static boolean accepts(UpdateChannel channel, boolean preview, JsonObject candidate) {
+        String tag = text(candidate, "tag_name");
+        if (tag == null || flag(candidate, "draft")) return false;
+        boolean prerelease = flag(candidate, "prerelease");
+        boolean nightly = tag.toLowerCase(Locale.ROOT).contains("nightly");
+        return switch (channel) {
+            case STABLE -> !nightly && (preview || !prerelease);
+            case DEVELOPMENT -> !nightly && prerelease;
+            case NIGHTLY -> nightly;
+        };
     }
 
     private static @Nullable String text(JsonObject object, String key) {
@@ -145,6 +171,8 @@ public record RemoteVersion(UpdateChannel channel, String version,
         String tag = text(response, "tag_name");
         if (tag != null && response.get("assets") instanceof JsonArray assets) {
             String version = tag.startsWith("v") ? tag.substring(1) : tag;
+            if (!accepts(channel, preview, response))
+                throw new IOException("Unexpected release channel: " + tag);
             if (version.isBlank()) throw new IOException("Missing release version");
             boolean isPrerelease = flag(response, "prerelease");
             String body = text(response, "body");

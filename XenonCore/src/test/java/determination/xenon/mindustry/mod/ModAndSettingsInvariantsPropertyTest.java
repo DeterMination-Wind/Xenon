@@ -192,7 +192,7 @@ public final class ModAndSettingsInvariantsPropertyTest {
     /// `Float` including `NaN`/`-0.0f`/`±Infinity`/`MAX_VALUE`/`MIN_VALUE`, Unicode
     /// `String` keys & values, and empty/random `byte[]`), as well as an empty map.
     @Test
-    public void settingsBinRoundTripsAllSixTypesAndEmptyMap(@TempDir Path tempDir) throws IOException {
+    public void settingsBinRoundTripsAllSixTypesAndRejectsEmptyMap(@TempDir Path tempDir) throws IOException {
         Random rng = new Random(SEED_SETTINGS);
         float[] extremeFloats = {
                 0.0f, -0.0f, 1.0f, -1.0f,
@@ -248,12 +248,9 @@ public final class ModAndSettingsInvariantsPropertyTest {
         // 2. Empty map round-trip invariant: write(empty) then read() should return empty map.
         Path emptyDir = tempDir.resolve("empty-map");
         LinkedHashMap<String, Object> empty = new LinkedHashMap<>();
-        MindustrySettingsBin.replaceWith(emptyDir, empty);
-        MindustrySettingsBin.ReadResult emptyResult = MindustrySettingsBin.read(emptyDir);
-        assertEquals(MindustrySettingsBin.ReadStatus.OK, emptyResult.status(),
-                "Empty map round-trip must return ReadStatus.OK");
-        assertTrue(emptyResult.values().isEmpty(),
-                "Empty map round-trip must return empty values, got: " + emptyResult.values());
+        org.junit.jupiter.api.Assertions.assertThrows(IOException.class,
+                () -> MindustrySettingsBin.replaceWith(emptyDir, empty));
+        assertTrue(java.nio.file.Files.notExists(emptyDir.resolve("settings.bin")));
     }
 
     /// [SanitizedSettings] privacy invariants:

@@ -453,22 +453,36 @@ public final class MindustryModManager {
         // reported, the rest of the batch still applies.
         List<MindustryLocalMod> applied = new ArrayList<>();
         Map<String, Object> restoreSettings = new LinkedHashMap<>();
+        Map<Object, List<MindustryLocalMod>> groups = new LinkedHashMap<>();
         for (MindustryLocalMod mod : targets) {
-            String fileName = mod.getFile().getFileName().toString();
-            if (settingsPhaseFailed && failures.containsKey(fileName)) {
-                // The game-side flag could not be written; a suffix rename
-                // alone would leave the two signals inconsistent.
-                continue;
-            }
+            String key = enabledSettingKey(mod);
+            if (settingsPhaseFailed && key != null) continue;
+            groups.computeIfAbsent(key == null ? mod.getFile() : key, ignored -> new ArrayList<>()).add(mod);
+        }
+        for (List<MindustryLocalMod> group : groups.values()) {
+            Map<Path, Path> undo = new LinkedHashMap<>();
             try {
-                renameArchive(mod, enabled);
-                applied.add(mod);
-            } catch (IOException | RuntimeException ex) {
-                failures.put(fileName, messageOf(ex));
-                String key = enabledSettingKey(mod);
-                if (key != null && previousSettings.containsKey(key)) {
-                    restoreSettings.put(key, previousSettings.get(key));
+                for (MindustryLocalMod mod : group) {
+                    Path changed = renameArchive(mod, enabled);
+                    if (changed != null) undo.put(changed, mod.getFile());
                 }
+                applied.addAll(group);
+            } catch (IOException | RuntimeException ex) {
+                String message = messageOf(ex);
+                for (var move : undo.entrySet()) {
+                    try {
+                        Files.move(move.getKey(), move.getValue());
+                        invalidateArchive(move.getKey());
+                        invalidateArchive(move.getValue());
+                    } catch (IOException | RuntimeException rollback) {
+                        message += " (archive restore failed: " + messageOf(rollback) + ")";
+                    }
+                }
+                for (MindustryLocalMod mod : group) {
+                    failures.put(mod.getFile().getFileName().toString(), message);
+                }
+                String key = enabledSettingKey(group.get(0));
+                if (key != null) restoreSettings.put(key, previousSettings.get(key));
             }
         }
 
@@ -752,12 +766,12 @@ public final class MindustryModManager {
     }
 
     /// Renames the archive so its `.disabled` suffix reflects `enabled`.
-    private static void renameArchive(MindustryLocalMod mod, boolean enabled) throws IOException {
+    private static @Nullable Path renameArchive(MindustryLocalMod mod, boolean enabled) throws IOException {
         Path src = mod.getFile();
         String name = src.getFileName().toString();
         boolean disabled = name.toLowerCase(Locale.ROOT).endsWith(".disabled");
         if (enabled == !disabled) {
-            return;
+            return null;
         }
         Path dst = enabled
                 ? src.resolveSibling(name.substring(0, name.length() - ".disabled".length()))
@@ -766,6 +780,7 @@ public final class MindustryModManager {
         Files.move(src, dst);
         PARSE_CACHE.remove(src.toAbsolutePath().normalize());
         PARSE_CACHE.remove(dst.toAbsolutePath().normalize());
+        return dst;
     }
 
     /// Returns a displayable failure text for a batch result.

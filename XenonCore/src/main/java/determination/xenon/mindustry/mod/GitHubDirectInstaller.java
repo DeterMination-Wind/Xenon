@@ -26,7 +26,6 @@ import determination.xenon.util.logging.Logger;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -38,16 +37,8 @@ import java.util.Objects;
  * hands the file off to a {@link MindustryModManager} for placement in
  * the user's {@code mods/} folder.
  *
- * <p>Asset selection is intentionally simple: the first {@code .zip} or
- * {@code .jar} that is <em>not</em> a source bundle (heuristic
- * {@code -source} / {@code -sources}) wins. {@code .zip} is preferred
- * when both are present because Mindustry mods historically ship as
- * zips while plugins ship as jars; if a repo offers both they're
- * usually interchangeable.</p>
- *
- * <p>The installer is stateless beyond the references it holds, so a
- * single instance can be reused across installs and shared between
- * threads.</p>
+ * <p>Uses the browser candidate order and delegates descriptor validation,
+ * wrapper extraction and transactional publication to the local manager.</p>
  */
 public final class GitHubDirectInstaller {
 
@@ -89,36 +80,24 @@ public final class GitHubDirectInstaller {
             throw new IOException("No published releases for " + ownerRepo);
         }
 
-        GitHubAsset asset = pickAsset(release.getAssets());
-        if (asset == null) {
-            throw new IOException("No installable .zip/.jar asset in "
-                    + ownerRepo + " release " + release.getTagName());
+        IOException failure = new IOException("No installable asset in "
+                + ownerRepo + " release " + release.getTagName());
+        for (GitHubAsset asset : pickAssets(release.getAssets())) {
+            Path tmp = Files.createTempFile("xenon-mod-", extensionOf(asset.getName()));
+            try {
+                client.downloadAsset(asset, tmp, cb);
+                target.install(tmp, asset.getName());
+                Logger.LOG.info("Installed " + asset.getName() + " from " + ownerRepo);
+                return;
+            } catch (IOException rejected) {
+                if (Thread.currentThread().isInterrupted()) throw rejected;
+                failure.addSuppressed(rejected);
+                Logger.LOG.warning("Skipping " + asset.getName() + " from " + ownerRepo, rejected);
+            } finally {
+                safeDelete(tmp);
+            }
         }
-
-        Path tmp = stagingFile(ownerRepo, release.getTagName(), asset.getName());
-        Path parent = tmp.getParent();
-        if (parent != null) Files.createDirectories(parent);
-
-        Logger.LOG.info("Downloading " + asset.getName() + " from " + ownerRepo
-                + " (tag " + release.getTagName() + ") to " + tmp);
-        try {
-            client.downloadAsset(asset, tmp, cb);
-        } catch (IOException e) {
-            safeDelete(tmp);
-            throw new IOException("Failed to download " + asset.getName()
-                    + " from " + ownerRepo + ": " + e.getMessage(), e);
-        }
-
-        try {
-            target.install(tmp);
-        } catch (IOException e) {
-            throw new IOException("Failed to install " + asset.getName()
-                    + " into " + target.getModsDir() + ": " + e.getMessage(), e);
-        } finally {
-            safeDelete(tmp);
-        }
-        Logger.LOG.info("Installed " + asset.getName() + " from " + ownerRepo
-                + " into " + target.getModsDir());
+        throw failure;
     }
 
     /**
@@ -132,23 +111,8 @@ public final class GitHubDirectInstaller {
      * triggering a download (e.g. confirmation UI).</p>
      */
     public static GitHubAsset pickAsset(List<GitHubAsset> assets) {
-        if (assets == null || assets.isEmpty()) return null;
-        GitHubAsset zip = null;
-        GitHubAsset jar = null;
-        for (GitHubAsset a : assets) {
-            if (a == null || a.getName() == null) continue;
-            String name = a.getName().toLowerCase(Locale.ROOT);
-            if (isSourceBundle(name)) continue;
-            if (zip == null && name.endsWith(".zip")) {
-                zip = a;
-            } else if (jar == null && name.endsWith(".jar")) {
-                jar = a;
-            }
-        }
-        // Prefer .zip — Mindustry mods are zips by convention; jars are
-        // usually plugins or library duplicates.
-        if (zip != null) return zip;
-        return jar;
+        List<GitHubAsset> ordered = pickAssets(assets);
+        return ordered.isEmpty() ? null : ordered.get(0);
     }
 
     /**
@@ -201,37 +165,12 @@ public final class GitHubDirectInstaller {
         return stem.endsWith("-source") || stem.endsWith("-sources") || stem.endsWith("sources");
     }
 
-    private static Path stagingFile(String ownerRepo, String tag, String assetName) {
-        String tmpDir = System.getProperty("java.io.tmpdir", ".");
-        String[] parts = ownerRepo.split("/", 2);
-        String owner = sanitize(parts[0]);
-        String repo = parts.length > 1 ? sanitize(parts[1]) : "repo";
-        String safeTag = sanitize(tag == null ? "latest" : tag);
-        String ext = extensionOf(assetName);
-        String name = "xenon-mod-" + owner + "-" + repo + "-" + safeTag + ext;
-        return Paths.get(tmpDir, name);
-    }
-
     private static String extensionOf(String assetName) {
         if (assetName == null) return ".zip";
         String lower = assetName.toLowerCase(Locale.ROOT);
         if (lower.endsWith(".jar")) return ".jar";
         if (lower.endsWith(".zip")) return ".zip";
         return ".zip";
-    }
-
-    private static String sanitize(String s) {
-        if (s == null || s.isEmpty()) return "x";
-        StringBuilder out = new StringBuilder(s.length());
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (Character.isLetterOrDigit(c) || c == '.' || c == '-' || c == '_') {
-                out.append(c);
-            } else {
-                out.append('_');
-            }
-        }
-        return out.length() == 0 ? "x" : out.toString();
     }
 
     private static void safeDelete(Path file) {

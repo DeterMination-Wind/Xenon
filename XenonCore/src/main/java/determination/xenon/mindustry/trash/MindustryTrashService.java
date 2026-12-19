@@ -197,24 +197,6 @@ public final class MindustryTrashService {
         }
 
         Instant deletedAt = Instant.now();
-        if (Files.isDirectory(absolute, LinkOption.NOFOLLOW_LINKS)) {
-            boolean hadContent = directoryHasChildren(absolute);
-            moveTree(absolute, directory);
-            try {
-                writeManifest(directory, absolute, safeKind, deletedAt, null, hadContent);
-                return new Entry(directory, absolute, deletedAt, safeKind, null, hadContent);
-            } catch (IOException ex) {
-                try {
-                    moveTree(directory, absolute);
-                } catch (IOException rollbackEx) {
-                    ex.addSuppressed(rollbackEx);
-                }
-                throw ex;
-            }
-        }
-
-        // Single regular file or symlink: wrap inside entryDir/payload/<filename>
-        // so manifest.json lives beside payload/ without colliding with the file itself.
         Path payloadDir = directory.resolve(PAYLOAD_DIR);
         Files.createDirectories(payloadDir);
         String originalName = baseFileName == null ? "file" : baseFileName.toString();

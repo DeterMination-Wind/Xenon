@@ -27,7 +27,7 @@ import org.jetbrains.annotations.Nullable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.DirectoryNotEmptyException;
+import determination.xenon.mindustry.DataLease;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -121,7 +121,7 @@ public final class MindustryDownloadPolicy {
                         + " source for " + target.getFileName() + " after: " + messageOf(lastError));
             }
             try {
-                attemptDownload(attempt.url(), target, expectedSize, cachesRoot, archive,
+                attemptDownload(attempt.url(), target, expectedSize, cachesRoot, archive, source,
                         hash, control, progress);
                 return;
             } catch (ResumableDownloader.DownloadCancelledException cancelled) {
@@ -129,11 +129,6 @@ public final class MindustryDownloadPolicy {
                 throw cancelled;
             } catch (IOException e) {
                 lastError = e;
-                if (hasCause(e, ArtifactIntegrityException.class)) {
-                    // Resuming from a corrupt artifact would reproduce it, so
-                    // drop it before the retry.
-                    discardArtifact(target);
-                }
                 Logger.LOG.warning("Mindustry download attempt " + (index + 1) + "/"
                         + attempts.size() + " failed for " + attempt.url()
                         + ": " + e.getMessage());
@@ -183,50 +178,78 @@ public final class MindustryDownloadPolicy {
     /// @param progress     optional progress callback
     /// @throws IOException when the transfer or the integrity check fails
     private static void attemptDownload(String url, Path target, long expectedSize,
-                                        Path cachesRoot, boolean archive,
+                                        Path cachesRoot, boolean archive, MindustryDownloadSource source,
                                         @Nullable String hash,
                                         @Nullable DownloadControl control,
                                         @Nullable ProgressCallback progress) throws IOException {
-        if (!archive) {
-            new MirrorDownloader(cachesRoot).download(url, target, expectedSize, hash, progress, control);
-            verify(target, url, expectedSize, hash);
-            return;
-        }
-
-        Path parent = target.getParent();
-        if (parent == null) throw new IOException("Mindustry target has no parent: " + target);
-        Path staging = parent.resolve(STAGING_DIR_NAME);
-        Files.createDirectories(staging);
-        Path zip = staging.resolve(target.getFileName() + ".zip");
-        boolean completed = false;
-        boolean integrityFailed = false;
-        try {
-            new ResumableDownloader().download(url, zip, expectedSize, hash, progress, control);
-            // Archive mode checks the zip itself: the manifest describes the
-            // archive, and the extracted jar is derived from it.
-            verify(zip, url, expectedSize, hash);
-            extractMindustryJar(zip, target);
-            Files.createDirectories(target.getParent());
-            completed = true;
-            Logger.LOG.info("Extracted Mindustry.jar from " + url);
-        } catch (IOException e) {
-            if (hasCause(e, ArtifactIntegrityException.class)) {
-                integrityFailed = true;
-            }
-            throw e;
-        } finally {
-            // Keep the staging archive (and its `.part` resume data) after a
-            // transfer failure so the next attempt continues; clean up on
-            // success, integrity failure, or cancellation.
-            if (completed || integrityFailed || (control != null && control.isCancelled())) {
-                Files.deleteIfExists(zip);
+        Path slot = DownloadScratchCleaner.workspace(cachesRoot, target, url);
+        try (var lease = DataLease.acquire(slot)) {
+            DownloadScratchCleaner.prepare(slot);
+            Path candidate = slot.resolve("client.jar");
+            Path payload = archive ? slot.resolve("bundle.zip") : candidate;
+            try {
+                checkCancelled(control);
+                if (source == MindustryDownloadSource.OFFICIAL_ONLY ||
+                        MindustryDownloadSource.current() == MindustryDownloadSource.OFFICIAL_ONLY) {
+                    ResumableDownloader.official().download(url, payload, expectedSize, hash, progress, control);
+                } else if (archive) {
+                    new ResumableDownloader().download(url, payload, expectedSize, hash, progress, control);
+                } else {
+                    new MirrorDownloader(cachesRoot).download(url, payload, expectedSize, hash, progress, control);
+                }
+                checkCancelled(control);
+                verify(payload, url, expectedSize, hash);
+                if (archive) extractMindustryJar(payload, candidate);
+                validateClient(candidate);
+                Path parent = Files.createDirectories(target.toAbsolutePath().getParent());
+                Path tmp = Files.createTempFile(parent, ".xenon-game-", ".tmp");
                 try {
-                    Files.deleteIfExists(staging);
-                } catch (DirectoryNotEmptyException ignored) {
-                    // A leftover partial file keeps the staging directory alive.
+                    Files.copy(candidate, tmp, StandardCopyOption.REPLACE_EXISTING);
+                    checkCancelled(control);
+                    publish(tmp, target);
+                } finally {
+                    Files.deleteIfExists(tmp);
+                }
+            } catch (IOException failure) {
+                if (hasCause(failure, ArtifactIntegrityException.class)) discardArtifact(payload);
+                if (control != null && control.isCancelled()) {
+                    discardArtifact(payload);
+                    checkCancelled(control);
+                }
+                throw failure;
+            } finally {
+                try {
+                    Files.deleteIfExists(candidate);
+                    if (archive) Files.deleteIfExists(payload);
+                    Files.deleteIfExists(slot);
+                } catch (IOException ignored) {
+                    // A resumable payload may remain for the next attempt.
                 }
             }
         }
+    }
+
+    /// Never opt into a non-atomic replacement of an existing client.
+    static void publish(Path candidate, Path target) throws IOException {
+        try {
+            Files.move(candidate, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException unsupported) {
+            Files.move(candidate, target);
+        }
+    }
+
+    /// A hash-less manifest still needs a runnable client.
+    private static void validateClient(Path path) throws IOException {
+        try {
+            GameJar.inspect(path);
+        } catch (IOException invalid) {
+            throw new ArtifactIntegrityException("Invalid Mindustry JAR: " + invalid.getMessage());
+        }
+    }
+
+    private static void checkCancelled(@Nullable DownloadControl control) throws IOException {
+        if ((control != null && control.isCancelled()) || Thread.currentThread().isInterrupted())
+            throw new ResumableDownloader.DownloadCancelledException("Game download cancelled");
     }
 
     /// Verifies a finished file against the source manifest.
@@ -263,11 +286,8 @@ public final class MindustryDownloadPolicy {
         try {
             Files.copy(source, tmp, StandardCopyOption.REPLACE_EXISTING);
             verify(tmp, "local game jar", artifact.getSize(), digest);
-            try {
-                Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException unsupported) {
-                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
-            }
+            validateClient(tmp);
+            publish(tmp, target);
             return true;
         } catch (ArtifactIntegrityException mismatch) {
             return false;
@@ -321,7 +341,7 @@ public final class MindustryDownloadPolicy {
     /// @param file file to hash
     /// @return the digest as lowercase hex
     /// @throws IOException when the file cannot be read or SHA-256 is missing
-    private static String sha256Hex(Path file) throws IOException {
+    static String sha256Hex(Path file) throws IOException {
         MessageDigest digest;
         try {
             digest = MessageDigest.getInstance("SHA-256");

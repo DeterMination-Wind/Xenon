@@ -132,6 +132,14 @@ public final class XenonModpackPacker {
         manifest.version = "1";
         manifest.variant = version.getVariant();
         manifest.minBuild = version.getBuild();
+        manifest.javaRelease = version.getJavaReq();
+        manifest.releaseTag = version.getReleaseTag();
+        manifest.buildType = version.getBuildType();
+        if (!sanitize) {
+            MindustrySettingsBin.readForUpdate(dataDir);
+            manifest.keep = version.getAutoBackupKeep();
+            manifest.budgetMiB = version.getBackupBudgetMiB();
+        }
         manifest.exportedAt = Instant.now().toString();
         manifest.sanitized = sanitize;
 
@@ -149,13 +157,22 @@ public final class XenonModpackPacker {
         }
         entries.add(new PendingEntry(jar, GAME_JAR, Files.size(jar)));
 
-        for (String dir : List.of("mods", "saves", "schematics", "maps")) {
+        List<String> content = new ArrayList<>(List.of("mods", "saves", "schematics", "maps", "assetCache", "replays"));
+        if (!sanitize) {
+            content.add("settings_backups");
+            content.add("settings-backups");
+            Path backup = dataDir.resolve("settings_backup.bin");
+            if (Files.isRegularFile(backup)) entries.add(new PendingEntry(backup, "settings_backup.bin", Files.size(backup)));
+        }
+        for (String dir : content) {
             Path src = dataDir.resolve(dir);
+            if (Files.isSymbolicLink(src)) throw new IOException("Linked content directory: " + src);
             if (!Files.isDirectory(src)) continue;
             try (Stream<Path> files = Files.walk(src)) {
                 for (Path file : files.filter(Files::isRegularFile)
                         .sorted(Comparator.comparing(Path::toString))
                         .toList()) {
+                    if (Files.isSymbolicLink(file)) throw new IOException("Linked content: " + file);
                     String relative = src.relativize(file).toString().replace('\\', '/');
                     String entryName = dir + "/" + relative;
                     // A prior export may itself contain private settings and backups.
@@ -206,24 +223,23 @@ public final class XenonModpackPacker {
         try {
             if (Files.isRegularFile(settings)) {
                 if (sanitize) {
-                    @Nullable SanitizedSettings filtered = null;
-                    try {
-                        filtered = SanitizedSettings.filter(MindustrySettingsBin.read(dataDir).values());
-                    } catch (IOException unreadable) {
-                        LOG.warning("Skipping unreadable settings.bin in export");
-                    }
-                    if (filtered != null) {
-                        // Always use the inspected snapshot, even when no key needed removal.
-                        stagedSettings = Files.createTempFile("xenon-settings", ".bin");
+                    SanitizedSettings filtered = SanitizedSettings.filter(MindustrySettingsBin.readForUpdate(dataDir));
+                    if (!filtered.values().isEmpty()) {
+                        stagedSettings = Files.createTempFile(parent, ".xenon-settings-", ".bin");
                         MindustrySettingsBin.writeFile(stagedSettings, filtered.values());
-                        for (String key : filtered.removedKeys()) {
-                            // usid- keys include the actual address of a private server.
-                            manifest.removedSettingsKeys.add(key.regionMatches(true, 0, "usid-", 0, 5) ? "usid-*" : key);
-                        }
                         entries.add(new PendingEntry(stagedSettings, "settings.bin", Files.size(stagedSettings)));
+                    }
+                    for (String key : filtered.removedKeys()) {
+                        // usid- keys include the actual address of a private server.
+                        manifest.removedSettingsKeys.add(key.regionMatches(true, 0, "usid-", 0, 5) ? "usid-*" : key);
                     }
                 } else {
                     entries.add(new PendingEntry(settings, "settings.bin", Files.size(settings)));
+                }
+            }
+            if (replacing) {
+                for (PendingEntry entry : entries) {
+                    if (Files.isSameFile(output, entry.file())) throw new IOException("Cannot overwrite instance data");
                 }
             }
             long totalBytes = entries.stream().mapToLong(PendingEntry::size).sum();
@@ -332,6 +348,11 @@ public final class XenonModpackPacker {
         public @Nullable String version;
         public @Nullable VersionVariant variant;
         public int minBuild;
+        public int javaRelease;
+        public @Nullable String releaseTag;
+        public @Nullable String buildType;
+        public int keep;
+        public int budgetMiB;
         public @Nullable String exportedAt;
         public final List<Entry> files = new ArrayList<>();
         public final Map<String, String> settings = new LinkedHashMap<>();

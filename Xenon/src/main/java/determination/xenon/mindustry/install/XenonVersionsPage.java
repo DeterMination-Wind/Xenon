@@ -215,7 +215,7 @@ public final class XenonVersionsPage extends VBox implements WizardPage, Refresh
         // whose download is guaranteed to be refused.
         MindustryDownloadSource source = MindustryDownloadSource.current();
         List<MindustryRemoteVersion> cached = VersionCache
-                .load(target, MindustryImportFlow.cachesDirectory()).stream()
+                .load(target, versionCacheRoot(source)).stream()
                 .filter(version -> version.isServableUnder(source))
                 .toList();
         if (!cached.isEmpty()) {
@@ -229,11 +229,13 @@ public final class XenonVersionsPage extends VBox implements WizardPage, Refresh
 
         Schedulers.io().execute(() -> {
             try {
-                MindustryVersionList vl = VersionListFactory.listFor(target, client);
-                List<MindustryRemoteVersion> versions = vl.refresh();
+                MindustryVersionList vl = VersionListFactory.listFor(target, client, source);
+                List<MindustryRemoteVersion> versions = vl.refresh().stream()
+                        .filter(version -> version.isServableUnder(source)).toList();
+                if (source != MindustryDownloadSource.current()) return;
                 // Persist before publishing to UI so a subsequent UI
                 // navigation always reads a self-consistent cache.
-                VersionCache.save(target, MindustryImportFlow.cachesDirectory(), versions);
+                VersionCache.save(target, versionCacheRoot(source), versions);
                 Platform.runLater(() -> {
                     if (variant != target) return; // user navigated away
                     list.getItems().setAll(versions);
@@ -279,6 +281,11 @@ public final class XenonVersionsPage extends VBox implements WizardPage, Refresh
     }
 
     /// HMCL-style rich row: title (filename or tag) + subtitle + tags + arrow.
+    /// Avoid loading release metadata fetched through mirrors in official-only mode.
+    private static java.nio.file.Path versionCacheRoot(MindustryDownloadSource source) {
+        return MindustryImportFlow.cachesDirectory().resolve(source.name());
+    }
+
     private final class VersionCell extends ListCell<MindustryRemoteVersion> {
         private final TwoLineListItem twoLine = new TwoLineListItem();
         private final StackPane pane = new StackPane();

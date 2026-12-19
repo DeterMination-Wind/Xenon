@@ -35,9 +35,25 @@ public final class DownloadControl {
     /// Whether the stream should abort and clean up.
     private volatile boolean cancelled;
 
+    private final java.util.Set<java.io.InputStream> streams = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /// Cancellation must also wake a worker blocked in a read, including a lost wake-up at registration.
+    void register(java.io.InputStream stream) throws java.io.IOException {
+        streams.add(stream);
+        if (cancelled) {
+            streams.remove(stream);
+            stream.close();
+            throw new ResumableDownloader.DownloadCancelledException("Cancelled");
+        }
+    }
+
+    void unregister(java.io.InputStream stream) {
+        streams.remove(stream);
+    }
+
     /// Requests a pause; the stream parks at the next chunk boundary.
-    public void pause() {
-        paused = true;
+    public synchronized void pause() {
+        if (!cancelled) paused = true;
     }
 
     /// Resumes a paused stream.
@@ -59,6 +75,13 @@ public final class DownloadControl {
             cancelled = true;
             paused = false;
             notifyAll();
+        }
+        for (var stream : streams) {
+            try {
+                stream.close();
+            } catch (java.io.IOException ignored) {
+                // The transfer's closing path reports failures.
+            }
         }
     }
 

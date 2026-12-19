@@ -41,17 +41,18 @@ public final class MindustryTrashServiceTest {
     public void trashesAndRestores(@TempDir Path dir) throws Exception {
         Path instance = Files.createDirectories(dir.resolve("versions/inst"));
         Files.writeString(instance.resolve("version.json"), "{}");
+        Files.writeString(instance.resolve(MindustryTrashService.MANIFEST), "own");
         MindustryTrashService trash = new MindustryTrashService(dir);
 
         var entry = trash.trash(instance, "instance");
         assertFalse(Files.exists(instance));
-        assertTrue(Files.isRegularFile(entry.directory().resolve("version.json")));
+        assertTrue(Files.isRegularFile(entry.directory().resolve(entry.payloadRelativePath()).resolve("version.json")));
         assertTrue(trash.canRestore(entry));
         assertEquals(1, trash.list().size());
 
         trash.restore(entry);
         assertTrue(Files.isRegularFile(instance.resolve("version.json")));
-        assertFalse(Files.exists(instance.resolve(MindustryTrashService.MANIFEST)));
+        assertEquals("own", Files.readString(instance.resolve(MindustryTrashService.MANIFEST)));
         assertEquals(0, trash.list().size());
     }
 
@@ -147,6 +148,7 @@ public final class MindustryTrashServiceTest {
     public void refusesRestoreConflict(@TempDir Path dir) throws Exception {
         Path instance = Files.createDirectories(dir.resolve("versions/inst"));
         Files.writeString(instance.resolve("version.json"), "{}");
+        Files.writeString(instance.resolve(MindustryTrashService.MANIFEST), "own");
         MindustryTrashService trash = new MindustryTrashService(dir);
         var entry = trash.trash(instance, "instance");
         Files.createDirectories(instance);

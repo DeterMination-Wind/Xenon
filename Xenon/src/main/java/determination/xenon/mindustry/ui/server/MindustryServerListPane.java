@@ -213,7 +213,8 @@ public final class MindustryServerListPane extends BorderPane {
                 if (handle.isRunning()) {
                     handle.stop();
                 } else {
-                    handle.start();
+                    MindustryServerConsolePane.startReviewed(inst, manager, handle, this::reload);
+                    return;
                 }
                 Platform.runLater(this::reload);
             } catch (IOException ex) {

@@ -97,7 +97,7 @@ final class ExecutableHeaderHelper {
                 FileChannel out = FileChannel.open(to, CREATE, WRITE, TRUNCATE_EXISTING);
                 ZipFile zip = new ZipFile(from.toFile())
         ) {
-            in.transferTo(detectHeaderLength(zip, in), Long.MAX_VALUE, out);
+            copyPayload(in, out, detectHeaderLength(zip, in));
         }
     }
 
@@ -114,11 +114,31 @@ final class ExecutableHeaderHelper {
             if (suffix.isPresent()) {
                 Optional<byte[]> header = readHeader(zip, suffix.get());
                 if (header.isPresent()) {
-                    out.write(ByteBuffer.wrap(header.get()));
+                    writeFully(out, ByteBuffer.wrap(header.get()));
                 }
             }
 
-            in.transferTo(detectHeaderLength(zip, in), Long.MAX_VALUE, out);
+            copyPayload(in, out, detectHeaderLength(zip, in));
         }
+    }
+
+    private static void writeFully(FileChannel out, ByteBuffer bytes) throws IOException {
+        while (bytes.hasRemaining()) {
+            if (out.write(bytes) <= 0) throw new IOException("Short launcher write");
+        }
+    }
+
+    private static void copyPayload(FileChannel in, FileChannel out, long start) throws IOException {
+        long size = in.size();
+        long expected = out.position() + size - start;
+        ByteBuffer buffer = ByteBuffer.allocate(64 * 1024);
+        in.position(start);
+        while (in.position() < size) {
+            buffer.clear();
+            if (in.read(buffer) <= 0) throw new IOException("Short launcher read");
+            writeFully(out, buffer.flip());
+        }
+        out.force(true);
+        if (out.size() != expected || in.size() != size) throw new IOException("Launcher size mismatch");
     }
 }

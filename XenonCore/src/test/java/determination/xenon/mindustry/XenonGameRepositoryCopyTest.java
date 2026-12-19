@@ -43,6 +43,23 @@ public final class XenonGameRepositoryCopyTest {
     private static final String SOURCE_ID = "shared-campaign";
     private static final String TARGET_ID = "shared-campaign-copy";
 
+    /// A publication failure after the jar was moved must restore both names.
+    @Test
+    public void renameFailureRestoresDirectoryAndJar(@TempDir Path versions) throws IOException {
+        XenonGameRepository repo = repositoryWithSource(versions, version -> version.setJarPath(SOURCE_ID + ".jar"));
+        Path root = versions.resolve(SOURCE_ID);
+        Path jar = root.resolve(SOURCE_ID + ".jar");
+        Files.writeString(jar, "game");
+        Path manifest = root.resolve("version.json");
+        Files.deleteIfExists(manifest);
+        Files.createDirectory(manifest);
+        Files.writeString(manifest.resolve("block"), "occupied");
+        assertFalse(repo.renameVersion(SOURCE_ID, TARGET_ID));
+        assertEquals("game", Files.readString(jar));
+        assertFalse(Files.exists(versions.resolve(TARGET_ID)));
+        assertEquals(SOURCE_ID + ".jar", repo.get(SOURCE_ID).orElseThrow().getJarPath());
+    }
+
     /// A full copy keeps the jar, saves, mods, settings and playtime journal.
     @Test
     public void copiesInstanceWithDataAndRenamesJar(@TempDir Path versionsRoot) throws IOException {
@@ -152,22 +169,36 @@ public final class XenonGameRepositoryCopyTest {
         assertFalse(Files.exists(versionsRoot.resolve(TARGET_ID).resolve(TARGET_ID + ".jar")));
     }
 
-    /// GLOBAL data directories live outside the root, so the copy shares them.
     @Test
-    public void sharesGlobalDataDir(@TempDir Path versionsRoot) throws IOException {
-        XenonGameRepository repository = repositoryWithSource(versionsRoot,
-                version -> version.setDataDirPolicy(DataDirectoryPolicy.GLOBAL));
-        Path sourceRoot = versionsRoot.resolve(SOURCE_ID);
-        Path targetRoot = versionsRoot.resolve(TARGET_ID);
+    public void freshIdentityExcludesNestedCustomDirectory(@TempDir Path versions) throws IOException {
+        Path custom = versions.resolve(SOURCE_ID).resolve("external-data");
+        var repo = repositoryWithSource(versions, version -> {
+            version.setDataDirPolicy(DataDirectoryPolicy.CUSTOM);
+            version.setCustomDataDir(custom.toString());
+        });
+        determination.xenon.mindustry.uuid.MindustrySettingsBin.replaceWith(custom,
+                java.util.Map.of("turn", 14, "uuid", "old-player"));
+        var copy = repo.copyVersion(SOURCE_ID, TARGET_ID, true, false);
+        Path target = repo.getVersionRoot(copy);
+        assertFalse(Files.exists(target.resolve("external-data/settings_backup.bin")));
+        assertEquals(java.util.Map.of("turn", 14),
+                determination.xenon.mindustry.uuid.MindustrySettingsBin.readForUpdate(copy.resolveDataDir(target)));
+    }
 
-        MindustryVersion copy = repository.copyVersion(SOURCE_ID, TARGET_ID, true, true);
-
-        assertEquals(DataDirectoryPolicy.GLOBAL, copy.getDataDirPolicy());
-        assertFalse(Files.exists(targetRoot.resolve(".data")));
-        assertEquals(MindustryVersion.defaultMindustryDataDir(),
-                copy.resolveDataDir(targetRoot));
-        assertEquals(repository.get(SOURCE_ID).orElseThrow().resolveDataDir(sourceRoot),
-                copy.resolveDataDir(targetRoot));
+    /// A shared source becomes a private copy without modifying the shared directory.
+    @Test
+    public void detachesSharedData(@TempDir Path versionsRoot) throws IOException {
+        Path shared = Files.createDirectories(versionsRoot.resolve("shared"));
+        Files.writeString(shared.resolve("server_list.json"), "server");
+        MindustryVersion copy = repositoryWithSource(versionsRoot, version -> {
+            version.setDataDirPolicy(DataDirectoryPolicy.CUSTOM);
+            version.setCustomDataDir(shared.toString());
+        }).copyVersion(SOURCE_ID, TARGET_ID, true, true);
+        assertEquals(DataDirectoryPolicy.ISOLATED, copy.getDataDirPolicy());
+        Path target = copy.resolveDataDir(versionsRoot.resolve(TARGET_ID)).resolve("server_list.json");
+        assertEquals("server", Files.readString(target));
+        Files.writeString(target, "new");
+        assertEquals("server", Files.readString(shared.resolve("server_list.json")));
     }
 
     /// An id that is already taken is rejected before anything is written.
@@ -226,7 +257,7 @@ public final class XenonGameRepositoryCopyTest {
         if (source.getDataDirPolicy() == DataDirectoryPolicy.ISOLATED) {
             Files.createDirectories(sourceRoot.resolve(".data").resolve("mods"));
             Files.write(sourceRoot.resolve(".data").resolve("mods").resolve("example.jar"), new byte[]{6});
-            Files.write(sourceRoot.resolve(".data").resolve("settings.bin"), new byte[]{7});
+            determination.xenon.mindustry.uuid.MindustrySettingsBin.writeFile(sourceRoot.resolve(".data/settings.bin"), java.util.Map.of("uuid", "old"));
         }
         Files.writeString(sourceRoot.resolve("xenon-playtime.jsonl"),
                 "{\"ms\":1}\n", StandardCharsets.UTF_8);

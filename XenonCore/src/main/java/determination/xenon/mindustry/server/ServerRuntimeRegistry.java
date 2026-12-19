@@ -100,8 +100,8 @@ public final class ServerRuntimeRegistry {
 
         @Override
         public boolean isRunning() {
-            ServerSessionRunner local = runner;
-            return local != null && local.isRunning();
+            // Retain ownership until the terminal event has updated this handle.
+            return runner != null;
         }
 
         @Override
@@ -130,7 +130,7 @@ public final class ServerRuntimeRegistry {
 
         @Override
         public synchronized void start() {
-            if (runner != null && runner.isRunning()) {
+            if (runner != null) {
                 return;
             }
             ServerInstance latest = manager.get(instance.getId()).orElse(instance);
@@ -147,7 +147,6 @@ public final class ServerRuntimeRegistry {
             if (local == null) {
                 return;
             }
-            updateState(ServerInstance.LifecycleState.STOPPED, lastExitCode, "Stopping");
             local.stop();
         }
 
@@ -181,10 +180,13 @@ public final class ServerRuntimeRegistry {
             } else if (event instanceof StderrLine line) {
                 buffer("[stderr] " + line.text());
             } else if (event instanceof Exited exited) {
-                ServerInstance.LifecycleState newState = exited.code() == 0
-                        ? ServerInstance.LifecycleState.STOPPED
-                        : ServerInstance.LifecycleState.CRASHED;
-                updateState(newState, exited.code(), "Exited (" + exited.code() + ")");
+                synchronized (this) {
+                    ServerInstance.LifecycleState newState = exited.code() == 0 || (runner != null && runner.isStopRequested())
+                            ? ServerInstance.LifecycleState.STOPPED
+                            : ServerInstance.LifecycleState.CRASHED;
+                    updateState(newState, exited.code(), "Exited (" + exited.code() + ")");
+                    runner = null;
+                }
                 buffer("[xenon] Exited (" + exited.code() + ")");
             }
             for (Consumer<ConsoleEvent> listener : listeners) {

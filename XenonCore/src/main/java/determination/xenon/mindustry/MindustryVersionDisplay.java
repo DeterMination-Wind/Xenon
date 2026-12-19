@@ -45,7 +45,9 @@ public final class MindustryVersionDisplay {
                                     @Nullable String buildType,
                                     String @Nullable ... sources) {
         String channel = detectMindustryXChannel(buildType, sources);
-        int parsedBuild = build > 0 ? build : extractMindustryXBuild(sources);
+        int tagged = extractMindustryXBuild(sources);
+        int parsedBuild = variant == VersionVariant.MINDUSTRY_X && tagged > 0 ? tagged
+                : build > 0 ? build : tagged;
         if (channel != null && parsedBuild > 0) {
             return channel + parsedBuild;
         }

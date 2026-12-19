@@ -60,7 +60,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public final class MindustryDownloadVerificationTest {
 
     /// Bytes the "good" artifact is made of.
-    private static final byte[] GOOD = "the-real-mindustry-jar".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] GOOD = clientJar();
 
     /// A wrong-length body: shorter than [MindustryDownloadVerificationTest#GOOD].
     private static final byte[] SHORT = "truncated".getBytes(StandardCharsets.UTF_8);
@@ -268,6 +268,52 @@ public final class MindustryDownloadVerificationTest {
     /// Flips one byte of the good payload, keeping the length identical.
     ///
     /// @return a same-length payload that only a hash check can reject
+    static byte[] clientJar() {
+        try (var bytes = new java.io.ByteArrayOutputStream()) {
+            var manifest = new java.util.jar.Manifest();
+            manifest.getMainAttributes().putValue("Manifest-Version", "1.0");
+            manifest.getMainAttributes().putValue("Main-Class", "mindustry.desktop.DesktopLauncher");
+            try (var jar = new java.util.jar.JarOutputStream(bytes, manifest);
+                 var in = MindustryDownloadVerificationTest.class.getResourceAsStream("MindustryDownloadVerificationTest.class")) {
+                jar.putNextEntry(new java.util.jar.JarEntry("mindustry/desktop/DesktopLauncher.class"));
+                in.transferTo(jar);
+                jar.closeEntry();
+                jar.putNextEntry(new java.util.jar.JarEntry("version.properties"));
+                jar.write("build=159.7\ntype=official\n".getBytes(StandardCharsets.UTF_8));
+                jar.closeEntry();
+            }
+            return bytes.toByteArray();
+        } catch (IOException ex) {
+            throw new AssertionError(ex);
+        }
+    }
+
+    @Test
+    void rejectsMaintenancePageAndPreservesOldTarget(@TempDir Path dir) throws Exception {
+        byte[] html = "<html>maintenance</html>".getBytes(StandardCharsets.UTF_8);
+        try (var server = new FakeSource(html, GOOD)) {
+            Path target = Files.write(dir.resolve("old.jar"), GOOD);
+            assertThrows(IOException.class, () -> MindustryDownloadPolicy.download(server.primaryUrl(), target,
+                    0, dir, false, null, null, new DownloadControl(), null));
+            assertArrayEquals(GOOD, Files.readAllBytes(target));
+            assertThrows(IOException.class, () -> download(server.primaryUrl(), target, html.length, sha256(GOOD), null));
+            assertArrayEquals(GOOD, Files.readAllBytes(target));
+        }
+    }
+
+    @Test
+    void usesEmbeddedBuildForXAndPreservesTag(@TempDir Path dir) throws Exception {
+        Path jar = Files.write(dir.resolve("client.jar"), GOOD);
+        var version = new determination.xenon.mindustry.MindustryVersion();
+        var x = determination.xenon.mindustry.VersionVariant.MINDUSTRY_X;
+        GameJar.inspect(jar).applyTo(version, new MindustryRemoteVersion(34, "X", x,
+                "https://github.com/owner/repo", java.time.Instant.EPOCH, GOOD.length, "v2026.05.X34", "desktop.jar"));
+        assertEquals(159, version.getBuild());
+        assertEquals("v2026.05.X34", version.getReleaseTag());
+        assertEquals(x, version.getVariant());
+        assertTrue(version.getJavaReq() >= 17);
+    }
+
     private static byte[] corruptCopyOfGood() {
         byte[] copy = GOOD.clone();
         copy[0] ^= 0x01;

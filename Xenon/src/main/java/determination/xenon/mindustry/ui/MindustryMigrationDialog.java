@@ -18,14 +18,13 @@
 package determination.xenon.mindustry.ui;
 
 import com.jfoenix.controls.JFXButton;
-import com.jfoenix.controls.JFXCheckBox;
 import com.jfoenix.controls.JFXComboBox;
 import com.jfoenix.controls.JFXDialogLayout;
 import determination.xenon.mindustry.MindustryImportFlow;
 import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.mindustry.XenonGameRepository;
-import determination.xenon.mindustry.migrate.InstanceDataMigration;
-import determination.xenon.mindustry.save.MindustryLaunchSaveService;
+import determination.xenon.mindustry.install.MigrationPlan;
+import determination.xenon.setting.Profiles;
 import determination.xenon.task.Schedulers;
 import determination.xenon.ui.Controllers;
 import determination.xenon.ui.construct.DialogCloseEvent;
@@ -38,11 +37,7 @@ import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
-import java.nio.file.Path;
-import java.util.EnumMap;
-import java.util.EnumSet;
 import java.util.List;
-import java.util.Map;
 
 import static determination.xenon.util.i18n.I18n.i18n;
 import static determination.xenon.util.logging.Logger.LOG;
@@ -50,19 +45,9 @@ import static determination.xenon.util.logging.Logger.LOG;
 /// Dialog that copies selected content from another instance into the
 /// instance it was opened for.
 ///
-/// The user picks a source instance, the content categories, and whether
-/// same-named files may be replaced; the copy then runs on the IO scheduler.
+/// Confirm whole-category changes before executing the migration on the IO scheduler.
 @NotNullByDefault
 public final class MindustryMigrationDialog extends JFXDialogLayout {
-
-    /// The stats keys shown as checkboxes, in display order.
-    private static final List<InstanceDataMigration.Category> CATEGORY_ORDER = List.of(
-            InstanceDataMigration.Category.SAVES,
-            InstanceDataMigration.Category.MODS,
-            InstanceDataMigration.Category.SCHEMATICS,
-            InstanceDataMigration.Category.MAPS,
-            InstanceDataMigration.Category.SETTINGS,
-            InstanceDataMigration.Category.PLAYTIME);
 
     /// Creates the dialog for one target instance.
     ///
@@ -97,18 +82,7 @@ public final class MindustryMigrationDialog extends JFXDialogLayout {
         }
         sourceBox.setMaxWidth(Double.MAX_VALUE);
 
-        Map<InstanceDataMigration.Category, JFXCheckBox> checks =
-                new EnumMap<>(InstanceDataMigration.Category.class);
-        for (InstanceDataMigration.Category category : CATEGORY_ORDER) {
-            JFXCheckBox check = new JFXCheckBox(i18n("xenon.mindustry.migrate.category."
-                    + category.name().toLowerCase(java.util.Locale.ROOT)));
-            check.setSelected(true);
-            checks.put(category, check);
-        }
-        // settings.bin carries the player name and UUID, so it starts off.
-        checks.get(InstanceDataMigration.Category.SETTINGS).setSelected(false);
-
-        JFXCheckBox overwrite = new JFXCheckBox(i18n("xenon.mindustry.migrate.overwrite"));
+        MigrationOptions options = new MigrationOptions();
 
         Label hint = new Label(i18n("xenon.mindustry.migrate.hint"));
         hint.setWrapText(true);
@@ -116,11 +90,7 @@ public final class MindustryMigrationDialog extends JFXDialogLayout {
         Label status = new Label();
         status.setWrapText(true);
 
-        VBox categoryBox = new VBox(6);
-        categoryBox.getChildren().addAll(checks.values());
-        categoryBox.getChildren().add(overwrite);
-
-        body.getChildren().addAll(sourceLabel, sourceBox, categoryBox, hint, status);
+        body.getChildren().addAll(sourceLabel, sourceBox, options, hint, status);
 
         ScrollPane scrollPane = new ScrollPane(body);
         scrollPane.setFitToWidth(true);
@@ -136,61 +106,53 @@ public final class MindustryMigrationDialog extends JFXDialogLayout {
             status.setText(i18n("xenon.mindustry.migrate.empty"));
             run.setDisable(true);
         } else {
-            run.setOnAction(e -> runMigration(target, repository, sourceBox.getValue(),
-                    collect(checks), overwrite.isSelected(), run, status));
+            run.setOnAction(e -> {
+                MindustryVersion source = sourceBox.getValue();
+                if (source == null) return;
+                boolean separate = options.separate();
+                MindustryVersion destination;
+                if (separate) {
+                    destination = new MindustryVersion();
+                    destination.setId(MindustryImportFlow.uniqueId(repository, target.getId() + "-copy"));
+                } else {
+                    destination = target;
+                }
+                setDisable(true);
+                status.setText(i18n("message.doing"));
+                options.preview(repository, source, destination, plan -> {
+                    runMigration(repository, target, plan, separate, status);
+                }, () -> {
+                    setDisable(false);
+                    status.setText("");
+                });
+            });
         }
 
         setActions(run, cancel);
     }
 
-    /// Collects the selected categories.
-    private static EnumSet<InstanceDataMigration.Category> collect(
-            Map<InstanceDataMigration.Category, JFXCheckBox> checks) {
-        EnumSet<InstanceDataMigration.Category> selected =
-                EnumSet.noneOf(InstanceDataMigration.Category.class);
-        for (Map.Entry<InstanceDataMigration.Category, JFXCheckBox> entry : checks.entrySet()) {
-            if (entry.getValue().isSelected()) {
-                selected.add(entry.getKey());
-            }
-        }
-        return selected;
-    }
-
-    /// Executes the copy on the IO scheduler and reports the outcome.
-    private void runMigration(MindustryVersion target,
-                              XenonGameRepository repository,
-                              @Nullable MindustryVersion source,
-                              EnumSet<InstanceDataMigration.Category> categories,
-                              boolean overwrite,
-                              JFXButton run, Label status) {
-        if (source == null) {
-            return;
-        }
-        if (categories.isEmpty()) {
-            status.setText(i18n("xenon.mindustry.migrate.select"));
-            return;
-        }
-        Path targetRoot = repository.getVersionRoot(target);
-        Path sourceRoot = repository.getVersionRoot(source);
-        run.setDisable(true);
-        status.setText(i18n("message.doing"));
+    /// Copy the destination game only after the user confirmed the proposed isolated id.
+    private void runMigration(XenonGameRepository repository, MindustryVersion target, MigrationPlan plan,
+                              boolean separate, Label status) {
+        var profile = Profiles.getSelectedProfile();
         Schedulers.io().execute(() -> {
             try {
-                Path targetData = MindustryLaunchSaveService.ensureLaunchDataDir(targetRoot, target);
-                Path sourceData = MindustryLaunchSaveService.ensureLaunchDataDir(sourceRoot, source);
-                InstanceDataMigration.Request request = new InstanceDataMigration.Request(
-                        sourceRoot, sourceData, targetRoot, targetData, categories, overwrite);
-                InstanceDataMigration.Result result = InstanceDataMigration.run(request, null);
+                if (separate) repository.copyVersion(target.getId(), plan.targetId(), false, false);
+                var result = plan.execute(repository);
                 Platform.runLater(() -> {
+                    if (separate && profile != null) {
+                        repository.get(plan.targetId()).ifPresent(copy -> MindustryImportFlow.selectVersion(profile, copy));
+                    }
                     Controllers.showToast(i18n("xenon.mindustry.migrate.done",
                             result.totalCopied(), result.totalSkipped()));
                     fireEvent(new DialogCloseEvent());
                 });
-            } catch (IOException ex) {
-                LOG.warning("Instance data migration failed for " + target.getId(), ex);
+            } catch (IOException | RuntimeException ex) {
+                LOG.warning("Instance data migration failed for " + plan.targetId(), ex);
                 Platform.runLater(() -> {
-                    status.setText(i18n("xenon.mindustry.migrate.failed", ex.getMessage()));
-                    run.setDisable(false);
+                    if (separate && profile != null) Profiles.notifyVersionsChanged(profile);
+                    status.setText(i18n("xenon.mindustry.migrate.failed", plan.targetId() + " — " + ex.getMessage()));
+                    setDisable(false);
                 });
             }
         });

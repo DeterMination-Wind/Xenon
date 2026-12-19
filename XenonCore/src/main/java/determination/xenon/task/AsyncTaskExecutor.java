@@ -93,6 +93,8 @@ public final class AsyncTaskExecutor extends TaskExecutor {
         }
 
         cancelled = true;
+        Object hook = firstTask.getProperties().get(Task.ON_CANCEL);
+        if (hook instanceof Runnable callback) callback.run();
     }
 
     private CompletableFuture<?> executeTasksExceptionally(Task<?> parentTask, Collection<? extends Task<?>> tasks) {

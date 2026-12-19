@@ -86,6 +86,88 @@ public final class MindustryClientRuntimeRegistryTest {
         }
     }
 
+    /// Require an exact restart signature for this JAR and data directory.
+    @Test
+    void handoverDoesNotCaptureForeignJavaProcess(@TempDir Path dir) throws Exception {
+        Path jar = childJar(dir);
+        String target = "-Dbecopy=" + jar;
+        String update = dir.resolve("data/be_builds/update.jar").toString();
+        GameHandover handover = new GameHandover(options(dir, jar));
+        assertTrue(handover.matches(List.of("-DlastBuild=1", "-Dberestart", target, "-jar", update)));
+        assertFalse(handover.matches(List.of("-Dberestart", target + ".other", "-jar", update)));
+        assertFalse(handover.matches(List.of("-Dberestart", target, "-jar", jar.toString())));
+        assertFalse(handover.matches(List.of(target, "-jar", update, "-Dberestart")));
+        assertFalse(handover.matches(List.of("-jar", update, "-Dberestart", target)));
+    }
+
+    /// The first JVM exits immediately after spawning the second, as BE does.
+    /// Only the final child exit can end the session or permit another writer.
+    @Test
+    void updateJvmRetainsDirectoryUntilItsOwnExit(@TempDir Path dir) throws Exception {
+        Path root = Files.createDirectory(dir.resolve("with spaces"));
+        Path data = Files.createDirectories(root.resolve("data"));
+        Path jar = childJar(root);
+        Path update = Files.createDirectories(data.resolve("be_builds")).resolve("new game.jar");
+        Files.copy(jar, update);
+        var registry = MindustryClientRuntimeRegistry.shared();
+        var exit = new CompletableFuture<MindustryClientRuntimeRegistry.Exited>();
+        var handle = registry.launch(root, "update", options(root, jar), event -> {
+            if (event instanceof MindustryClientRuntimeRegistry.Exited ended) exit.complete(ended);
+        }, null, null).handle();
+        long initial = handle.pid();
+        try {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+            while (handle.pid() == initial && !exit.isDone() && System.nanoTime() < deadline) {
+                Thread.sleep(50);
+            }
+            assertFalse(exit.isDone(), () -> handle.recentLines().toString());
+            assertTrue(handle.pid() != initial);
+            assertTrue(handle.isAlive());
+            assertTrue(registry.isDataDirRunning(data));
+            assertSame(handle, registry.launch(root, "update", options(root, jar), event -> {}, null, null).handle());
+        } finally {
+            Files.createFile(data.resolve("stop"));
+        }
+        var ended = exit.get(15, TimeUnit.SECONDS);
+        assertFalse(ended.allowsCloudUpload());
+        assertTrue(ended.exitCode() == 7 || ended.exitCode() == GameHandover.UNKNOWN_EXIT);
+        assertFalse(registry.isDataDirRunning(data));
+    }
+
+    /// A self-update can replace the JAR without changing its path. Persist
+    /// the actual embedded build while retaining the original fork.
+    @Test
+    void updatesEmbeddedBuildOnlyAfterJarChanges(@TempDir Path dir) throws Exception {
+        var repository = new XenonGameRepository(dir);
+        var version = new MindustryVersion();
+        version.setId("test");
+        version.setBuild(155);
+        version.setReleaseTag("X34");
+        version.setVariant(VersionVariant.MINDUSTRY_X);
+        Path root = repository.save(version);
+        Path jar = Files.move(childJar(root), version.resolveJar(root));
+        var handover = new GameHandover(options(root, jar));
+        assertFalse(handover.refresh(repository, "test"));
+        assertEquals("X34", version.getReleaseTag());
+        Manifest manifest = new Manifest();
+        manifest.getMainAttributes().put(Attributes.Name.MANIFEST_VERSION, "1.0");
+        manifest.getMainAttributes().put(Attributes.Name.MAIN_CLASS, "mindustry.desktop.DesktopLauncher");
+        try (var in = Objects.requireNonNull(Child.class.getResourceAsStream("/" +
+                Child.class.getName().replace('.', '/') + ".class"));
+             var out = new JarOutputStream(Files.newOutputStream(jar), manifest)) {
+            out.putNextEntry(new JarEntry("mindustry/desktop/DesktopLauncher.class"));
+            in.transferTo(out);
+            out.putNextEntry(new JarEntry("version.properties"));
+            out.write("build=159.2\ntype=official\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        assertTrue(handover.refresh(repository, "test"));
+        repository.refresh();
+        var actual = repository.get("test").orElseThrow();
+        assertEquals(159, actual.getBuild());
+        assertEquals(VersionVariant.MINDUSTRY_X, actual.getVariant());
+        assertTrue(actual.getReleaseTag().isEmpty());
+    }
+
     /// Restrict resource usage and keep the child fully isolated.
     private static LaunchOptions options(Path root, Path jar) {
         Path bin = Path.of(System.getProperty("java.home"), "bin");
@@ -117,8 +199,20 @@ public final class MindustryClientRuntimeRegistryTest {
         private Child() {
         }
 
-        public static void main(String[] args) throws InterruptedException {
-            Thread.sleep(30_000L);
+        public static void main(String[] args) throws Exception {
+            Path data = Path.of(System.getenv("MINDUSTRY_DATA_DIR"));
+            Path update = data.resolve("be_builds/new game.jar");
+            if (!Files.exists(update)) {
+                Thread.sleep(30_000L);
+            } else if (System.getProperty("berestart") == null) {
+                Path current = Path.of(Child.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+                String java = ProcessHandle.current().info().command().orElseThrow();
+                new ProcessBuilder(java, "-Xmx64m", "-DlastBuild=1", "-Dberestart", "-Dbecopy=" + current,
+                        "-jar", update.toString()).start();
+            } else {
+                for (int i = 0; i < 600 && !Files.exists(data.resolve("stop")); i++) Thread.sleep(50);
+                System.exit(7);
+            }
         }
     }
 }

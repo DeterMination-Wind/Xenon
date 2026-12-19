@@ -82,6 +82,15 @@ public final class ResumableDownloader {
     private static final long STALL_MIN_BYTES = 4 * 1024;
 
     private final HttpClient http;
+
+    /// Official assets redirect to the release CDN. Check every hop before connecting.
+    static ResumableDownloader official() {
+        return new ResumableDownloader(HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
+                .followRedirects(HttpClient.Redirect.NEVER).connectTimeout(CONNECT_TIMEOUT)
+                .proxy(ProxySelector.getDefault()).build(), STALL_WINDOW, STALL_MIN_BYTES, true);
+    }
+
+    private final boolean officialOnly;
     private final Duration stallWindow;
     private final long stallMinBytes;
 
@@ -106,6 +115,11 @@ public final class ResumableDownloader {
     /// @param stallWindow   how long one throughput window lasts
     /// @param stallMinBytes bytes that must arrive inside the window
     ResumableDownloader(HttpClient http, Duration stallWindow, long stallMinBytes) {
+        this(http, stallWindow, stallMinBytes, false);
+    }
+
+    private ResumableDownloader(HttpClient http, Duration stallWindow, long stallMinBytes, boolean officialOnly) {
+        this.officialOnly = officialOnly;
         this.http = Objects.requireNonNull(http, "http");
         this.stallWindow = Objects.requireNonNull(stallWindow, "stallWindow");
         this.stallMinBytes = Math.max(1L, stallMinBytes);
@@ -302,7 +316,21 @@ public final class ResumableDownloader {
             throw new DownloadCancelledException("Cancelled before starting " + url);
         }
         try {
-            return http.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
+            for (int redirects = 0; redirects < 6; redirects++) {
+                HttpRequest request = builder.build();
+                if (officialOnly && !MindustryDownloadSource.OFFICIAL_ONLY.allowsArtifactUrl(request.uri().toString()))
+                    throw new IOException("Non-official asset or redirect rejected");
+                if (control != null && control.isCancelled()) throw new DownloadCancelledException("Cancelled");
+                var response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+                if (!officialOnly || response.statusCode() / 100 != 3) return response;
+                closeQuietly(response);
+                String location = response.headers().firstValue("Location")
+                        .orElseThrow(() -> new IOException("Redirect without Location"));
+                builder.uri(request.uri().resolve(location));
+            }
+            throw new IOException("Too many asset redirects");
+        } catch (IllegalArgumentException malformed) {
+            throw new IOException("Invalid asset redirect", malformed);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new DownloadCancelledException("Interrupted downloading " + url);
@@ -340,6 +368,7 @@ public final class ResumableDownloader {
         try (InputStream in = response.body();
              OutputStream out = Files.newOutputStream(part,
                      options.toArray(new StandardOpenOption[0]))) {
+            if (control != null) control.register(in);
             watchdog = new TransferWatchdog(in, transferred::get,
                     control == null ? null : control::isPaused, stallWindow, stallMinBytes,
                     () -> Logger.LOG.warning("ResumableDownloader: closing a stalled transfer for "
@@ -354,6 +383,7 @@ public final class ResumableDownloader {
                         if (control.isPaused()) {
                             try {
                                 control.awaitResume();
+                                if (control.isCancelled()) throw new DownloadCancelledException("Cancelled");
                             } catch (InterruptedException e) {
                                 Thread.currentThread().interrupt();
                                 throw new DownloadCancelledException("Interrupted downloading " + target);
@@ -381,6 +411,7 @@ public final class ResumableDownloader {
                     report(progress, offset + written, total);
                 }
             } finally {
+                if (control != null) control.unregister(in);
                 watchdog.close();
             }
         } catch (DownloadCancelledException e) {
@@ -400,6 +431,10 @@ public final class ResumableDownloader {
                         + " bytes for " + target, e);
             }
             throw e;
+        }
+        if (control != null && control.isCancelled()) {
+            discardPartialQuietly(target);
+            throw new DownloadCancelledException("Cancelled");
         }
         return written;
     }

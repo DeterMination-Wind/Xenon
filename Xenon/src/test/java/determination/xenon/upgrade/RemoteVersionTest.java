@@ -228,45 +228,36 @@ public final class RemoteVersionTest {
         assertNull(UpdateHandler.findBootstrapExecutableIn(directory.resolve("other")));
     }
 
-    /// Replacing the outer executable swaps its bytes and leaves no staging file.
+    /// Missing original entry points never fall back to a side-by-side executable.
     @Test
-    public void executableReplacementOverwritesBootstrap(@TempDir Path directory) throws IOException {
-        byte[] payload = {1, 2, 3};
-        Path downloaded = directory.resolve("download.exe");
-        Files.write(downloaded, payload);
-        Path target = directory.resolve("Xenon-1.14.0.exe");
-        Files.write(target, new byte[]{9});
-
-        assertEquals(target, UpdateHandler.replaceExecutable(downloaded, target));
-        assertArrayEquals(payload, Files.readAllBytes(target));
-        assertFalse(Files.exists(directory.resolve("Xenon-1.14.0.exe.new")));
+    public void requiresAnInstalledLauncher(@TempDir Path directory) throws IOException {
+        assertThrows(IOException.class, () -> UpdateHandler.requireTarget(null));
+        assertThrows(IOException.class, () -> UpdateHandler.requireTarget(directory.resolve("absent.exe")));
+        Path actual = Files.writeString(directory.resolve("original.exe"), "launcher");
+        assertEquals(actual, UpdateHandler.requireTarget(actual));
+        assertThrows(IOException.class, () -> UpdateHandler.verifyDownload(actual, "0".repeat(64)));
     }
 
-    /// When the outer executable is unavailable the download keeps a visible
-    /// versioned name in the launcher directory.
+    /// The updater cannot propagate its own single-instance bypass to the real window.
     @Test
-    public void executableFallbackUsesVersionedName(@TempDir Path directory) throws IOException {
-        byte[] payload = {4, 5};
-        Path downloaded = directory.resolve("download.exe");
-        Files.write(downloaded, payload);
-        RemoteVersion version = release("https://example.com/Xenon.jar", "https://example.com/Xenon.exe");
-
-        Path installed = UpdateHandler.installExecutableFallback(downloaded, version, directory);
-
-        assertEquals(directory.resolve("Xenon-2.0.0.exe"), installed);
-        assertArrayEquals(payload, Files.readAllBytes(installed));
+    public void registrationIsRestored() {
+        assertFalse(UpdateHandler.forwardOption("-Dxenon.single_instance=skip"));
+        assertTrue(UpdateHandler.forwardOption("-Dxenon.single_instance=off"));
+        assertTrue(UpdateHandler.forwardOption("-Xmx512m"));
     }
 
-    /// A launcher directory that refuses the write fails the update instead of
-    /// starting the new version from a temporary directory.
+    /// GitHub list selection respects stable, preview and development settings.
     @Test
-    public void executableFallbackDoesNotUseATempDirectory(@TempDir Path directory) throws IOException {
-        Path downloaded = directory.resolve("download.exe");
-        Files.write(downloaded, new byte[]{6});
-        RemoteVersion version = release("https://example.com/Xenon.jar", "https://example.com/Xenon.exe");
-
-        assertThrows(IOException.class,
-                () -> UpdateHandler.installExecutableFallback(downloaded, version, directory.resolve("missing")));
+    public void previewChoosesMatchingRelease() throws IOException {
+        var response = JsonParser.parseString("""
+                [{"tag_name":"v5","draft":true},
+                 {"tag_name":"v4","prerelease":true,"assets":[{"name":"X.jar","browser_download_url":"https://example.com/a.jar"}]},
+                 {"tag_name":"v3","assets":[{"name":"X.jar","browser_download_url":"https://example.com/b.jar"}]}]
+                """);
+        assertEquals("3", RemoteVersion.selectRelease(UpdateChannel.STABLE, false, response).version());
+        assertEquals("4", RemoteVersion.selectRelease(UpdateChannel.STABLE, true, response).version());
+        assertEquals("4", RemoteVersion.selectRelease(UpdateChannel.DEVELOPMENT, false, response).version());
+        assertThrows(IOException.class, () -> RemoteVersion.selectRelease(UpdateChannel.NIGHTLY, true, response));
     }
 
     /// The packaged layout points from `app/` back to the outer bundle.
@@ -292,7 +283,7 @@ public final class RemoteVersionTest {
     /// Replacing an installed jar swaps its bytes, drops the staging file and
     /// renames the installed launcher to the running version.
     @Test
-    public void installedJarIsReplacedAndRenamed(@TempDir Path directory) throws IOException {
+    public void installedJarIsReplacedAtOriginalPath(@TempDir Path directory) throws IOException {
         Path self = directory.resolve("xenon-update-1234.jar");
         byte[] launcher = writeJar(self);
 
@@ -303,10 +294,7 @@ public final class RemoteVersionTest {
 
         assertArrayEquals(launcher, Files.readAllBytes(installed));
         assertFalse(Files.exists(directory.resolve("Xenon-1.0.0.jar.new")));
-        if (!installed.equals(target)) {
-            assertFalse(Files.exists(target));
-            assertTrue(installed.getFileName().toString().endsWith(".jar"));
-        }
+        assertEquals(target, installed);
     }
 
     /// A launcher without a version in its name is replaced but keeps its name.

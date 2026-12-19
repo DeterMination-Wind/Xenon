@@ -37,7 +37,14 @@ public final class WizardKeys {
     public static final SettingsMap.Key<String> CUSTOM_DATA_DIR = new SettingsMap.Key<>("xenon.custom_data_dir");
     public static final SettingsMap.Key<Boolean> OVERRIDE_EXISTING = new SettingsMap.Key<>("xenon.override_existing");
 
-    /// Optional source instance whose saves / mods / schematics / maps the new
-    /// instance should start with.
-    public static final SettingsMap.Key<String> COPY_FROM = new SettingsMap.Key<>("xenon.copy_from");
+    /// The source, selected categories, identity choice and destination are one confirmed unit.
+    public static final SettingsMap.Key<MigrationPlan> COPY_PLAN = new SettingsMap.Key<>("xenon.copy_plan");
+
+    /// Navigating back must not silently reuse an older confirmation.
+    static void resetDestination(SettingsMap settings) {
+        settings.remove(COPY_PLAN);
+        settings.remove(CUSTOM_DATA_DIR);
+        settings.remove(DATA_DIR_POLICY);
+        settings.remove(VERSION_ID);
+    }
 }

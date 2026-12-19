@@ -101,7 +101,7 @@ public final class MindustryLaunchSaveServiceTest {
 
     /// Removes `.msav` auto-load leftovers from the previous save implementation.
     @Test
-    public void removesLegacyAutoLoadFilesFromDefaultDataDirectory(@TempDir Path tempDir) throws IOException {
+    public void preservesUnownedLegacyNames(@TempDir Path tempDir) throws IOException {
         Path versionRoot = tempDir.resolve("version");
         Path defaultDataDir = tempDir.resolve("default-data");
         Path legacyMod = defaultDataDir.resolve("mods").resolve("xenon-launch-save-loader");
@@ -114,8 +114,8 @@ public final class MindustryLaunchSaveServiceTest {
         Path dataDir = MindustryLaunchSaveService.prepare(versionRoot, defaultDataDir, null);
 
         assertEquals(defaultDataDir, dataDir);
-        assertFalse(Files.exists(legacyMod));
-        assertFalse(Files.exists(legacySave));
+        assertTrue(Files.exists(legacyMod));
+        assertTrue(Files.exists(legacySave));
     }
 
     /// Resolves the effective launch data directory without extracting anything.
@@ -214,6 +214,12 @@ public final class MindustryLaunchSaveServiceTest {
         FileTime originalTime = Files.getLastModifiedTime(archive);
         writeDataArchive(archive, true);
         Files.setLastModifiedTime(archive, originalTime);
+        var version = new determination.xenon.mindustry.MindustryVersion();
+        version.setLaunchSaveFile("game.zip");
+        assertThrows(MindustryLaunchSaveService.ChangedArchive.class,
+                () -> MindustryLaunchSaveService.ensureLaunchDataDir(root, version));
+        assertFalse(MindustryLaunchSaveService.isLaunchDataDirReady(root, version, runtime));
+        assertEquals("wave-999", Files.readString(runtime.resolve("saves/sector.msav")));
         MindustryLaunchSaveService.prepare(root, base, "game.zip");
 
         assertEquals("sector", Files.readString(runtime.resolve("saves/sector.msav")));

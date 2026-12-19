@@ -139,6 +139,10 @@ public final class SingleInstanceManager {
         boolean forceNew = remaining.remove(NEW_INSTANCE_FLAG);
 
         Mode mode = resolveMode();
+        if (forceNew && System.getenv("XENON_UPDATE_READY") != null && mode != Mode.OFF) {
+            // The final window must register even when the helper inherited skip.
+            mode = Mode.ON;
+        }
         if (mode == Mode.OFF || mode == Mode.SKIP) {
             LOG.info(mode == Mode.SKIP
                     ? "Single-instance check skipped for an internal handover"
@@ -194,6 +198,9 @@ public final class SingleInstanceManager {
         }
         for (CompletableFuture<Boolean> waiter : waiters) {
             waiter.complete(Boolean.TRUE);
+        }
+        if (registry != null || resolveMode() == Mode.OFF) {
+            determination.xenon.upgrade.UpdateHandler.confirmReady();
         }
     }
 

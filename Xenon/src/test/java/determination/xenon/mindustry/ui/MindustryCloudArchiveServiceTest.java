@@ -121,7 +121,10 @@ public final class MindustryCloudArchiveServiceTest {
             server.formats = List.of("manifest");
             server.archiveHasSnapshot = true;
             Path baseLine = new MindustryCloudArchiveService(server.client(), version, root).baselineFile();
+            version.bindCloudArchive(1, "base-slot");
             version.setLaunchSaveFile("world.zip");
+            assertTrue(version.getCloudArchiveSlotId().isEmpty());
+            version.bindCloudArchive(1, "slot1");
             var service = new MindustryCloudArchiveService(server.client(), version, root);
             assertFalse(baseLine.equals(service.baselineFile()));
             assertEquals(Outcome.UPLOADED, service.uploadNow("manual").outcome());
@@ -455,12 +458,98 @@ public final class MindustryCloudArchiveServiceTest {
         }
     }
 
+    /// CUSTOM must not bypass the global or another instance's physical directory.
+    @Test
+    public void rejectsCustomPathsSharedWithOtherInstances(@TempDir Path dir) throws Exception {
+        var repository = new determination.xenon.mindustry.XenonGameRepository(dir);
+        MindustryVersion version = version();
+        Path root = repository.save(version);
+        MindustryVersion shared = version();
+        shared.setId("other");
+        Path separate = shared.resolveDataDir(repository.save(shared));
+        version.setDataDirPolicy(DataDirectoryPolicy.CUSTOM);
+        try (CloudServer server = CloudServer.start()) {
+            for (Path sharedTarget : List.of(dir, separate.resolve("child"), separate)) {
+                version.setCustomDataDir(sharedTarget.toString());
+                version.bindCloudArchive(1, "slot-" + sharedTarget.getFileName());
+                var service = new MindustryCloudArchiveService(server.client(), version, root);
+                assertThrows(IOException.class, service::restoreNow);
+                assertThrows(IOException.class, () -> service.uploadNow("manual"));
+                assertTrue(server.requests().isEmpty());
+            }
+        }
+    }
+
+    /// A new launch target has no inherited slot and explicit rebinding is mandatory.
+    @Test
+    public void isolatesLaunchTargetsAndAccounts(@TempDir Path root) throws Exception {
+        MindustryVersion version = version();
+        version.setLaunchSaveFile("A.zip");
+        version.bindCloudArchive(1, "archive-a");
+        version.setLaunchSaveFile("B.zip");
+        assertTrue(version.getCloudArchiveSlotId().isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> version.bindCloudArchive(1, "archive-a"));
+        version.bindCloudArchive(1, "archive-b");
+        version.setLaunchSaveFile("A.zip");
+        assertEquals("archive-a", version.getCloudArchiveSlotId());
+        version.setLaunchSaveFile(null);
+        assertEquals("slot1", version.getCloudArchiveSlotId());
+        version.bindCloudArchive(2, "slot1");
+        try (CloudServer server = CloudServer.start()) {
+            var service = new MindustryCloudArchiveService(server.client(), version, root);
+            assertThrows(IOException.class, () -> service.uploadNow("manual"));
+            assertTrue(writes(server).isEmpty());
+            assertThrows(IOException.class, service::restoreNow);
+            assertFalse(Files.exists(service.baselineFile()));
+        }
+    }
+
+    /// Manual transfers cannot race an active client or silently overwrite a changed head.
+    @Test
+    public void enforcesLeaseAndExpectedHead(@TempDir Path root) throws Exception {
+        MindustryVersion version = version();
+        seedInstance(root);
+        try (CloudServer server = CloudServer.start()) {
+            var service = new MindustryCloudArchiveService(server.client(), version, root);
+            try (var lease = determination.xenon.mindustry.DataLease.acquire(version.resolveDataDir(root))) {
+                assertThrows(IOException.class, () -> service.uploadNow("manual"));
+                assertThrows(IOException.class, service::restoreNow);
+                assertTrue(server.requests().isEmpty());
+            }
+            server.archiveHasSnapshot = true;
+            assertEquals(Outcome.CONFLICT, service.uploadNow("manual", "stale", false, 1).outcome());
+            assertThrows(IOException.class, () -> service.restoreNow(null, "stale", 1));
+            assertTrue(writes(server).isEmpty());
+        }
+    }
+
+    /// Missing originals block repeated launch attempts and preserve the last good baseline.
+    @Test
+    public void retainsIncompleteModStateAcrossRetries(@TempDir Path root) throws Exception {
+        MindustryVersion version = version();
+        seedInstance(root);
+        try (CloudServer server = CloudServer.start()) {
+            var service = new MindustryCloudArchiveService(server.client(), version, root);
+            assertEquals(Outcome.UPLOADED, service.uploadNow("manual").outcome());
+            byte[] prior = Files.readAllBytes(service.baselineFile());
+            server.archiveHasSnapshot = true;
+            server.archiveFiles = List.of(new FixtureFile("saves/a.msav", "remote".getBytes(StandardCharsets.UTF_8)));
+            server.requiresMod = true;
+            assertEquals(List.of("missing"), service.restoreNow().missingMods());
+            assertArrayEquals(prior, Files.readAllBytes(service.baselineFile()));
+            var next = new MindustryCloudArchiveService(server.client(), version, root);
+            assertEquals(List.of("missing"), next.preLaunch().missingMods());
+            assertThrows(IOException.class, next::postExit);
+            assertThrows(IOException.class, () -> next.uploadNow("manual"));
+        }
+    }
+
     /// Builds an instance descriptor pointed at the archive slot.
     private static MindustryVersion version() {
         MindustryVersion version = new MindustryVersion();
         version.setId("v157");
         version.setBuild(157);
-        version.setCloudArchiveSlotId("slot1");
+        version.bindCloudArchive(1, "slot1");
         version.setCloudMode(CloudMode.INSTANCE_ARCHIVE);
         version.setCloudAutoSync(true);
         return version;
@@ -547,6 +636,7 @@ public final class MindustryCloudArchiveServiceTest {
         volatile String manifestErrorCode = "";
         volatile boolean zipConflict;
         volatile boolean archiveHasSnapshot;
+        volatile boolean requiresMod;
         volatile int snapshotFileCount = -1;
         volatile String snapshotFormat = "manifest";
         volatile List<FixtureFile> archiveFiles = List.of();
@@ -617,6 +707,12 @@ public final class MindustryCloudArchiveServiceTest {
                 exchange.getResponseHeaders().add("Set-Cookie",
                         "csrf_token=cookie-1; Path=/");
                 respondJson(exchange, 200, envelope(new JsonObject()));
+                return;
+            }
+            if (path.equals("/api/v1/me")) {
+                JsonObject me = new JsonObject();
+                me.addProperty("id", 1);
+                respondJson(exchange, 200, envelope(me));
                 return;
             }
             if (path.equals("/api/v1/game-saves/quota") && method.equals("GET")) {
@@ -751,7 +847,14 @@ public final class MindustryCloudArchiveServiceTest {
             snapshot.addProperty("format", snapshotFormat);
             snapshot.addProperty("file_count", snapshotFileCount >= 0
                     ? snapshotFileCount : archiveFiles.size());
-            snapshot.add("mods", new JsonArray());
+            JsonArray mods = new JsonArray();
+            if (requiresMod) {
+                JsonObject mod = new JsonObject();
+                mod.addProperty("id", "missing");
+                mod.addProperty("version", "2");
+                mods.add(mod);
+            }
+            snapshot.add("mods", mods);
             return snapshot;
         }
 

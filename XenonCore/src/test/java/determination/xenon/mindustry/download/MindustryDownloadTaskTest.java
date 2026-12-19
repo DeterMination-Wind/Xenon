@@ -33,7 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public final class MindustryDownloadTaskTest {
     @Test
     public void copiesReusableJarBeforeNetwork(@TempDir Path tempDir) throws Exception {
-        byte[] content = "local".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] content = MindustryDownloadVerificationTest.clientJar();
         Path source = tempDir.resolve("source.jar");
         Path target = tempDir.resolve("target.jar");
         Files.write(source, content);
@@ -50,5 +50,33 @@ public final class MindustryDownloadTaskTest {
         assertFalse(MindustryDownloadPolicy.tryReuseJar(source, target, new MindustryRemoteVersion.Artifact(
                 "universal", artifact.getDownloadUrl(), content.length, "game.zip", true, null, hash)));
         assertArrayEquals(content, Files.readAllBytes(target));
+    }
+
+    @Test
+    void cancellingExecutorWakesPausedWorker(@TempDir Path dir) throws Exception {
+        var download = new MindustryDownloadTask("https://github.com/unused", dir.resolve("game.jar"), 0, dir);
+        var control = download.getDownloadControl();
+        var waiting = new java.util.concurrent.CountDownLatch(1);
+        var done = new java.util.concurrent.CountDownLatch(1);
+        control.pause();
+        var worker = determination.xenon.task.Task.runAsync(() -> {
+            waiting.countDown();
+            try {
+                control.awaitResume();
+            } finally {
+                done.countDown();
+            }
+        });
+        worker.getProperties().putAll(download.getProperties());
+        var executor = new determination.xenon.task.AsyncTaskExecutor(worker);
+        try {
+            executor.start();
+            assertTrue(waiting.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            executor.cancel();
+            assertTrue(done.await(2, java.util.concurrent.TimeUnit.SECONDS));
+            assertTrue(control.isCancelled());
+        } finally {
+            control.cancel();
+        }
     }
 }

@@ -22,6 +22,8 @@ import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -102,7 +104,11 @@ public final class MindustryVersion {
     /// Whether the instance automatically pulls before launch and pushes after exit.
     private boolean cloudAutoSync;
     /// Cloud slot used by the archive mode, or empty.
+    /// Read-only migration candidate. Its owner and launch target are ambiguous.
     private String cloudArchiveSlotId = "";
+    private Map<String, CloudSlot> cloudArchiveSlots = new HashMap<>();
+
+    private record CloudSlot(long owner, String id) {}
     /// Single-level user group, or empty.
     private String group = "";
     /// Whether a finished session creates an automatic save backup.
@@ -111,6 +117,13 @@ public final class MindustryVersion {
     private int autoBackupMinMinutes = 20;
     /// Number of automatic backups kept per instance.
     private int autoBackupKeep = 20;
+    private int backupBudgetMiB = 2048;
+
+    /// Upper bound for automatic snapshots, excluding the last known copy.
+    public int getBackupBudgetMiB() { return Math.max(1, backupBudgetMiB); }
+
+    public void setBackupBudgetMiB(int value) { backupBudgetMiB = Math.max(1, value); }
+
     /// Development project directory, or empty.
     private String devProjectDir = "";
     /// Shell command used to build the development project.
@@ -211,6 +224,27 @@ public final class MindustryVersion {
 
     public void setVariant(@Nullable VersionVariant variant) { this.variant = variant; }
 
+    /// Original remote release tag, independent of the game's embedded build.
+    private String releaseTag = "";
+
+    /// Previous immutable game binary. Rollback intentionally leaves data and preferences alone.
+    public record GameRevision(String jar, String sha256, VersionVariant variant, String tag,
+                               int build, String buildType, int javaReq) {}
+
+    private @Nullable GameRevision previousGame;
+
+    /// The last known working binary, when one is available.
+    public @Nullable GameRevision getPreviousGame() { return previousGame; }
+
+    /// Persisted in the same manifest as the active game, making the switch atomic.
+    public void setPreviousGame(@Nullable GameRevision previousGame) { this.previousGame = previousGame; }
+
+    /// Empty for older or manually imported versions.
+    public String getReleaseTag() { return releaseTag == null ? "" : releaseTag; }
+
+    /// Persist the label selected at installation or update.
+    public void setReleaseTag(String releaseTag) { this.releaseTag = releaseTag; }
+
     public int getBuild() { return build; }
 
     public void setBuild(int build) { this.build = build; }
@@ -295,14 +329,60 @@ public final class MindustryVersion {
     ///
     /// @return the slot id, or an empty string
     public String getCloudArchiveSlotId() {
+        CloudSlot slot = cloudSlot();
+        return slot == null ? "" : slot.id();
+    }
+
+    /// The last authenticated owner of this target, or zero for an unbound target.
+    public long getCloudArchiveOwner() {
+        CloudSlot slot = cloudSlot();
+        return slot == null ? 0 : slot.owner();
+    }
+
+    /// Never use an old shared slot for automatic synchronization.
+    public String getLegacyCloudArchiveSlotId() {
         return cloudArchiveSlotId == null ? "" : cloudArchiveSlotId;
+    }
+
+    private @Nullable CloudSlot cloudSlot() {
+        return cloudArchiveSlots == null ? null : cloudArchiveSlots.get(cloudTarget());
+    }
+
+    private String cloudTarget() {
+        if (launchSaveFile != null && !launchSaveFile.isBlank()) return "archive/" + launchSaveFile;
+        return switch (getDataDirPolicy()) {
+            case CUSTOM -> "custom/" + resolveDataDir(Path.of(".")).toAbsolutePath().normalize();
+            case GLOBAL -> "global";
+            case ISOLATED -> "isolated";
+        };
+    }
+
+    /// Bind only after a user decision or successful upload to a new slot.
+    public void bindCloudArchive(long owner, String slotId) {
+        if (cloudArchiveSlots == null) cloudArchiveSlots = new HashMap<>();
+        String target = cloudTarget();
+        if (slotId.isBlank()) {
+            cloudArchiveSlots.remove(target);
+        } else {
+            CloudSlot slot = new CloudSlot(owner, slotId);
+            if (cloudArchiveSlots.entrySet().stream().anyMatch(entry ->
+                    !target.equals(entry.getKey()) && slot.equals(entry.getValue()))) {
+                throw new IllegalArgumentException("Cloud slot already belongs to another launch target");
+            }
+            cloudArchiveSlots.put(target, slot);
+        }
     }
 
     /// Sets the archive-mode cloud slot.
     ///
     /// @param cloudArchiveSlotId slot id, or `null` to clear
     public void setCloudArchiveSlotId(@Nullable String cloudArchiveSlotId) {
-        this.cloudArchiveSlotId = cloudArchiveSlotId == null ? "" : cloudArchiveSlotId;
+        if (cloudArchiveSlotId == null) {
+            this.cloudArchiveSlotId = "";
+            cloudArchiveSlots = new HashMap<>();
+        } else {
+            bindCloudArchive(0, cloudArchiveSlotId);
+        }
     }
 
     /// Single-level user group, or empty.

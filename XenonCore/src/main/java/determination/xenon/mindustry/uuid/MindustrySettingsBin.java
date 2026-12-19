@@ -40,6 +40,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.zip.InflaterInputStream;
 
+import determination.xenon.mindustry.save.DataTransaction;
+
 /**
  * Read-modify-write helper for Mindustry's {@code settings.bin}.
  *
@@ -155,77 +157,38 @@ public final class MindustrySettingsBin {
      * failures to the caller. Use it for launch-time state that must be
      * persisted before the game starts.</p>
      *
-     * <p>A corrupt primary is rebuilt from Mindustry's backup chain: this
-     * method reads the best parseable backup as the merge base and then writes
-     * the merged result to both the primary and its backup. The game repairs
-     * the file the same way on startup (Arc's {@code Settings.loadValues()}
-     * copies a readable backup over the primary file). When no backup parses
-     * either, the write aborts so the corrupt file is never replaced by a
-     * file containing only the launcher values.</p>
+     * Damaged and suspiciously small files require a separate, explicit recovery.
      */
-    public static void putValuesOrThrow(Path dataDir, Map<String, Object> values) throws IOException {
+    public static synchronized void putValuesOrThrow(Path dataDir, Map<String, Object> values) throws IOException {
         if (dataDir == null || values == null || values.isEmpty()) return;
         Files.createDirectories(dataDir);
-        Path file = dataDir.resolve(FILE_NAME);
-
-        // Strict read with backup recovery: a corrupt file must abort the
-        // write instead of being silently replaced by a file containing only
-        // the launcher values.
         LinkedHashMap<String, Object> entries = readForUpdate(dataDir);
         entries.putAll(values);
-
-        writeAtomically(file, entries);
-
-        // Mindustry checks the backup if the primary is corrupt; keep
-        // it in sync so a crash mid-write doesn't hand the user a
-        // stale value.
-        syncBackup(dataDir, file);
+        writePair(dataDir, entries);
         Logger.LOG.info("Mindustry settings.bin updated with " + values.size() + " launcher value(s)");
     }
 
+    private static boolean hasArcBackups(Path directory) throws IOException {
+        Path folder = directory.resolve(BACKUP_FOLDER_NAME);
+        if (Files.notExists(folder)) return false;
+        try (var stream = Files.list(folder)) {
+            return stream.anyMatch(Files::isRegularFile);
+        }
+    }
+
     /**
-     * Reads the entries a merge write should start from, consulting the same
-     * backup chain Mindustry uses.
-     *
-     * <p>Reading order: the primary file, then {@code settings_backup.bin},
-     * then the newest parseable snapshot in {@code settings_backups/}. The
-     * backup chain only supplies a merge baseline on this path: nothing is
-     * written back, so a missing or corrupt primary is not repaired by a
-     * call to this method alone. The repair happens when a mutating caller
-     * such as {@link #putValuesOrThrow(Path, Map)} writes the merged result to
-     * the primary and its backup.</p>
-     *
-     * @param dataDir Mindustry data directory that owns {@code settings.bin}
-     * @return the merge-base entry set, never {@code null}
-     * @throws IOException when the primary exists but neither it nor any
-     *     backup can be parsed
+     * Reads only a validated primary. Never implicitly promote a recovery file.
      */
     public static LinkedHashMap<String, Object> readForUpdate(Path dataDir) throws IOException {
-        if (dataDir == null) return new LinkedHashMap<>();
+        DataTransaction.check(dataDir);
         Path file = dataDir.resolve(FILE_NAME);
-        if (!Files.isRegularFile(file)) {
-            @Nullable LinkedHashMap<String, Object> recovered = tryReadBackups(dataDir);
-            if (recovered != null) {
-                Logger.LOG.warning("settings.bin is missing; using " + recovered.size()
-                        + " value(s) from a backup as the merge baseline (read-only, not written back) in "
-                        + dataDir);
-                return recovered;
-            }
+        Path backup = dataDir.resolve(BACKUP_NAME);
+        if (Files.notExists(file) && Files.notExists(backup)
+                && !hasArcBackups(dataDir)
+                && MindustrySettingsBackups.list(dataDir).isEmpty()) {
             return new LinkedHashMap<>();
         }
-        try {
-            return readFileOrThrow(file);
-        } catch (IOException primaryFailure) {
-            @Nullable LinkedHashMap<String, Object> recovered = tryReadBackups(dataDir);
-            if (recovered == null) {
-                throw primaryFailure;
-            }
-            Logger.LOG.warning("settings.bin is corrupt (" + primaryFailure.getMessage()
-                    + "); using " + recovered.size()
-                    + " value(s) from a backup as the merge baseline (read-only, not written back) in "
-                    + dataDir);
-            return recovered;
-        }
+        return SettingsRecovery.checked(dataDir);
     }
 
     /**
@@ -240,12 +203,10 @@ public final class MindustrySettingsBin {
      * @param values complete entry set to persist
      * @throws IOException when the directory is not writable or a value uses an unsupported type
      */
-    public static void replaceWith(Path dataDir, Map<String, Object> values) throws IOException {
+    public static synchronized void replaceWith(Path dataDir, Map<String, Object> values) throws IOException {
         if (dataDir == null || values == null) return;
         Files.createDirectories(dataDir);
-        Path file = dataDir.resolve(FILE_NAME);
-        writeAtomically(file, values);
-        syncBackup(dataDir, file);
+        writePair(dataDir, values);
     }
 
     /// Writes one entry set to an arbitrary file, without touching a data directory.
@@ -279,10 +240,12 @@ public final class MindustrySettingsBin {
     public static LinkedHashMap<String, Object> readValues(Path dataDir) {
         if (dataDir == null) return new LinkedHashMap<>();
         try {
-            return readForUpdate(dataDir);
+            return readFileOrThrow(dataDir.resolve(FILE_NAME));
         } catch (IOException ex) {
             // Read-only callers keep working on an unrecoverable file;
             // writers must use putValuesOrThrow so they can refuse to clobber it.
+            var fallback = tryReadBackups(dataDir);
+            if (fallback != null) return fallback;
             Logger.LOG.warning("Failed to parse settings.bin (" + ex.getMessage()
                     + ") — treating it as empty for read-only callers");
             return new LinkedHashMap<>();
@@ -336,15 +299,21 @@ public final class MindustrySettingsBin {
      * Strictly parses one settings file.
      *
      * <p>Package-private so the backup helpers can validate a snapshot before
-     * it is restored over the live file. A missing file yields an empty map;
+     * it is restored over the live file. A missing file and
      * any malformed content throws.</p>
      */
+    /// The game may still support these values. Never offer automatic replacement.
+    static final class UnsupportedSettings extends IOException {
+        UnsupportedSettings(String message) { super(message); }
+    }
+
     static LinkedHashMap<String, Object> readFileOrThrow(Path file) throws IOException {
         LinkedHashMap<String, Object> out = new LinkedHashMap<>();
-        if (!Files.isRegularFile(file)) return out;
+        if (!Files.isRegularFile(file)) throw new IOException("Missing settings file: " + file);
         try (DataInputStream in = new DataInputStream(openSettingsInput(file))) {
             int count = in.readInt();
-            if (count < 0 || count > 100_000) {
+            if (count > 100_000) throw new UnsupportedSettings("Settings entry limit exceeded: " + count);
+            if (count <= 0) {
                 throw new IOException("Invalid settings entry count: " + count);
             }
             for (int i = 0; i < count; i++) {
@@ -369,7 +338,8 @@ public final class MindustrySettingsBin {
                         break;
                     case TYPE_BYTES: {
                         int len = in.readInt();
-                        if (len < 0 || len > 16 * 1024 * 1024) {
+                        if (len > 16 * 1024 * 1024) throw new UnsupportedSettings("Setting exceeds 16 MiB: " + key);
+                        if (len < 0) {
                             throw new IOException("Invalid byte-array length " + len + " at key '" + key + "'");
                         }
                         byte[] b = new byte[len];
@@ -380,10 +350,10 @@ public final class MindustrySettingsBin {
                     default:
                         // Unknown type — abort so the caller never rewrites
                         // the file from a partial parse.
-                        throw new IOException("Unknown setting type " + type
+                        throw new UnsupportedSettings("Unknown setting type " + type
                                 + " at key '" + key + "'");
                 }
-                out.put(key, value);
+                if (out.put(key, value) != null) throw new IOException("Duplicate settings key");
             }
             int trailing = in.read();
             if (trailing != -1) {
@@ -393,13 +363,25 @@ public final class MindustrySettingsBin {
         return out;
     }
 
-    /** Mirrors the freshly written primary file into Mindustry's recovery backup. */
-    private static void syncBackup(Path dataDir, Path file) {
-        Path backup = dataDir.resolve(BACKUP_NAME);
-        try {
-            Files.copy(file, backup, StandardCopyOption.REPLACE_EXISTING);
-        } catch (IOException ignored) {
-            // Best-effort; primary file is the source of truth.
+    /// Verify both new copies before moving either original. A publication failure
+    /// restores the originals or leaves a blocking transaction marker and the old files.
+    private static void writePair(Path directory, Map<String, Object> values) throws IOException {
+        if (values.isEmpty()) throw new IOException("Arc cannot read empty settings");
+        try (DataTransaction transaction = new DataTransaction(directory)) {
+            Path stage = transaction.stage(directory);
+            Path primary = stage.resolve(FILE_NAME);
+            Path backup = stage.resolve(BACKUP_NAME);
+            writeAtomically(primary, values);
+            Files.copy(primary, backup);
+            verifyWritten(backup, values);
+            for (String name : List.of(FILE_NAME, BACKUP_NAME)) {
+                Path existing = directory.resolve(name);
+                if (Files.exists(existing) && !Files.isRegularFile(existing)) {
+                    throw new IOException("Invalid settings target: " + existing);
+                }
+                transaction.replace(directory, stage, name, true);
+            }
+            transaction.commit();
         }
     }
 
@@ -501,7 +483,7 @@ public final class MindustrySettingsBin {
                 return;
             } catch (IOException ex) {
                 lastFailure = ex;
-                deleteQuietly(temporaryFile(file));
+
                 if (attempt < WRITE_ATTEMPTS) {
                     sleepBeforeRetry(attempt);
                 }
@@ -518,37 +500,43 @@ public final class MindustrySettingsBin {
     /// @param entries complete entry set to persist
     /// @throws IOException when staging or naming the file failed
     private static void writeOnce(Path file, Map<String, Object> entries) throws IOException {
-        Path tmp = temporaryFile(file);
-        try (DataOutputStream out = new DataOutputStream(
-                new BufferedOutputStream(Files.newOutputStream(tmp,
-                        StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
-                        StandardOpenOption.WRITE)))) {
-            out.writeInt(entries.size());
-            for (Map.Entry<String, Object> e : entries.entrySet()) {
-                out.writeUTF(e.getKey());
-                Object v = e.getValue();
-                if (v instanceof Boolean) {
-                    out.writeByte(TYPE_BOOL); out.writeBoolean((Boolean) v);
-                } else if (v instanceof Integer) {
-                    out.writeByte(TYPE_INT); out.writeInt((Integer) v);
-                } else if (v instanceof Long) {
-                    out.writeByte(TYPE_LONG); out.writeLong((Long) v);
-                } else if (v instanceof Float) {
-                    out.writeByte(TYPE_FLOAT); out.writeFloat((Float) v);
-                } else if (v instanceof String) {
-                    out.writeByte(TYPE_STRING); out.writeUTF((String) v);
-                } else if (v instanceof byte[]) {
-                    byte[] b = (byte[]) v;
-                    out.writeByte(TYPE_BYTES);
-                    out.writeInt(b.length);
-                    out.write(b);
-                } else {
-                    throw new IOException("Unsupported settings value type "
-                            + v.getClass().getName() + " for key " + e.getKey());
+        if (entries.isEmpty()) throw new IOException("Arc cannot read empty settings");
+        Path tmp = Files.createTempFile(file.toAbsolutePath().getParent(), ".xenon-settings-", ".tmp");
+        try {
+            try (DataOutputStream out = new DataOutputStream(
+                    new BufferedOutputStream(Files.newOutputStream(tmp,
+                            StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
+                            StandardOpenOption.WRITE)))) {
+                out.writeInt(entries.size());
+                for (Map.Entry<String, Object> e : entries.entrySet()) {
+                    out.writeUTF(e.getKey());
+                    Object v = e.getValue();
+                    if (v instanceof Boolean) {
+                        out.writeByte(TYPE_BOOL); out.writeBoolean((Boolean) v);
+                    } else if (v instanceof Integer) {
+                        out.writeByte(TYPE_INT); out.writeInt((Integer) v);
+                    } else if (v instanceof Long) {
+                        out.writeByte(TYPE_LONG); out.writeLong((Long) v);
+                    } else if (v instanceof Float) {
+                        out.writeByte(TYPE_FLOAT); out.writeFloat((Float) v);
+                    } else if (v instanceof String) {
+                        out.writeByte(TYPE_STRING); out.writeUTF((String) v);
+                    } else if (v instanceof byte[]) {
+                        byte[] b = (byte[]) v;
+                        out.writeByte(TYPE_BYTES);
+                        out.writeInt(b.length);
+                        out.write(b);
+                    } else {
+                        throw new IOException("Unsupported settings value type "
+                                + v.getClass().getName() + " for key " + e.getKey());
+                    }
                 }
             }
+            verifyWritten(tmp, entries);
+            moveWithRetry(tmp, file);
+        } finally {
+            Files.deleteIfExists(tmp);
         }
-        moveWithRetry(tmp, file);
     }
 
     /// Renames the staged file over the target, retrying short-lived refusals.
@@ -618,23 +606,6 @@ public final class MindustrySettingsBin {
             }
         }
         return true;
-    }
-
-    /// Staged file used by one write attempt; always the same name so a
-    /// crash can never leave more than one leftover behind.
-    ///
-    /// @param file destination file
-    /// @return sibling temporary path
-    private static Path temporaryFile(Path file) {
-        return file.resolveSibling(file.getFileName() + ".xenon-tmp");
-    }
-
-    private static void deleteQuietly(Path file) {
-        try {
-            Files.deleteIfExists(file);
-        } catch (IOException ignored) {
-            // The next attempt truncates the same name anyway.
-        }
     }
 
     private static void sleepBeforeRetry(int attempt) {

@@ -17,6 +17,8 @@
  */
 package determination.xenon.mindustry.migrate;
 
+import determination.xenon.mindustry.DataLease;
+import determination.xenon.mindustry.save.DataTransaction;
 import determination.xenon.mindustry.trash.MindustryTrashService;
 import determination.xenon.util.platform.OperatingSystem;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -26,12 +28,10 @@ import org.jetbrains.annotations.Unmodifiable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
@@ -268,11 +268,26 @@ public final class CrossInstanceResourceCopyService {
     /// Executes a previously computed [CopyPlan], moving any replaced or evicted target files
     /// into a [MindustryTrashService] rooted at `targetTrashRoot`.
     public static CopyResult execute(CopyPlan plan, Path targetTrashRoot) throws IOException {
+        try (var lease = DataLease.acquire(plan.sourceDir().getParent(), plan.targetDir().getParent())) {
+            return executeLeased(plan, targetTrashRoot);
+        }
+    }
+
+    /// Used when materializing an archive or taking a snapshot requires the same leases.
+    public static CopyResult executeLeased(CopyPlan plan, Path targetTrashRoot) throws IOException {
         Objects.requireNonNull(plan, "plan");
         Objects.requireNonNull(targetTrashRoot, "targetTrashRoot");
 
         if (isSameDirectory(plan.sourceDir(), plan.targetDir())) {
             throw new IllegalArgumentException("Source and target directories must differ: " + plan.sourceDir());
+        }
+        DataTransaction.check(plan.sourceDir().getParent());
+        DataTransaction.check(plan.targetDir().getParent());
+        if (Files.isSymbolicLink(plan.sourceDir()) || Files.isSymbolicLink(plan.targetDir())) {
+            throw new IOException("Cannot copy linked resource directories");
+        }
+        if (plan.mode() == CopyMode.OVERWRITE && plan.toCopy().isEmpty()) {
+            throw new IOException("No valid resources selected");
         }
         Files.createDirectories(plan.targetDir());
         MindustryTrashService trash = new MindustryTrashService(targetTrashRoot);
@@ -323,25 +338,24 @@ public final class CrossInstanceResourceCopyService {
         ordered.addAll(plan.toCopy());
         ordered.addAll(plan.toReplace());
 
+        int missing = plan.toCopy().size();
         for (Path src : ordered) {
+            boolean newFile = missing-- > 0;
             String name = src.getFileName().toString();
             Path dst = plan.targetDir().resolve(name);
             Path part = null;
             MindustryTrashService.Entry trashedOld = null;
             try {
                 part = stageVerifiedPart(src, plan.targetDir(), name);
-                if (!Files.exists(dst, LinkOption.NOFOLLOW_LINKS)) {
-                    try {
-                        atomicPublishNoReplace(part, dst);
-                        part = null;
-                        copied++;
-                        continue;
-                    } catch (FileAlreadyExistsException raced) {
-                        // A file appeared concurrently; fall through to trash-then-replace.
-                    }
+                if (newFile) {
+                    atomicPublishNoReplace(part, dst);
+                    part = null;
+                    copied++;
+                    continue;
                 }
+                if (!plan.kind().matchesFile(dst)) throw new IOException("Destination changed: " + dst);
                 trashedOld = trash.trash(dst, plan.kind().trashKind());
-                atomicPublishReplacing(part, dst);
+                atomicPublishNoReplace(part, dst);
                 part = null;
                 trashed.add(trashedOld);
                 replaced++;
@@ -349,7 +363,7 @@ public final class CrossInstanceResourceCopyService {
                 deleteQuietly(part);
                 if (trashedOld != null) {
                     try {
-                        trash.restore(trashedOld, MindustryTrashService.RestoreConflictPolicy.OVERWRITE);
+                        trash.restore(trashedOld, MindustryTrashService.RestoreConflictPolicy.FAIL);
                     } catch (IOException rollbackEx) {
                         ex.addSuppressed(rollbackEx);
                     }
@@ -386,6 +400,9 @@ public final class CrossInstanceResourceCopyService {
         List<MindustryTrashService.Entry> evicted = new ArrayList<>();
         try {
             List<Path> liveTargets = listMatchingFiles(plan.targetDir(), plan.kind());
+            if (!liveTargets.equals(plan.toEvict())) {
+                throw new IOException("Destination contents changed since preview");
+            }
             for (Path existing : liveTargets) {
                 evicted.add(trash.trash(existing, plan.kind().trashKind()));
             }
@@ -404,7 +421,7 @@ public final class CrossInstanceResourceCopyService {
             String name = stagedSources.get(i).getFileName().toString();
             Path dst = plan.targetDir().resolve(name);
             try {
-                atomicPublishReplacing(part, dst);
+                atomicPublishNoReplace(part, dst);
                 published.add(dst);
             } catch (IOException ex) {
                 failures.add(name + ": " + messageOf(ex));
@@ -427,7 +444,7 @@ public final class CrossInstanceResourceCopyService {
                                           List<MindustryTrashService.Entry> entries) {
         for (int i = entries.size() - 1; i >= 0; i--) {
             try {
-                trash.restore(entries.get(i), MindustryTrashService.RestoreConflictPolicy.OVERWRITE);
+                trash.restore(entries.get(i), MindustryTrashService.RestoreConflictPolicy.FAIL);
             } catch (IOException ignored) {
             }
         }
@@ -488,14 +505,6 @@ public final class CrossInstanceResourceCopyService {
                 throw new FileAlreadyExistsException(dst.toString());
             }
             Files.move(part, dst);
-        }
-    }
-
-    private static void atomicPublishReplacing(Path part, Path dst) throws IOException {
-        try {
-            Files.move(part, dst, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (AtomicMoveNotSupportedException ignored) {
-            Files.move(part, dst, StandardCopyOption.REPLACE_EXISTING);
         }
     }
 

@@ -56,6 +56,11 @@ import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.*;
 import java.net.URL;
+import java.net.HttpURLConnection;
+import java.net.URLConnection;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -279,10 +284,19 @@ public final class SelfDependencyPatcher {
 
             dialog.setProgressMaximum(dependencies.size() + 1);
             dialog.setProgress(count);
-            dialog.setOnCancel(() -> isCancelled.set(true));
-            dialog.setOnChangeSource(() -> {
+            AtomicReference<URLConnection> active = new AtomicReference<>();
+            Runnable cancel = () -> {
                 isCancelled.set(true);
+                if (active.get() instanceof HttpURLConnection http) {
+                    Thread closer = new Thread(http::disconnect, "JavaFX-download-cancel");
+                    closer.setDaemon(true);
+                    closer.start();
+                }
+            };
+            dialog.setOnCancel(cancel);
+            dialog.setOnChangeSource(() -> {
                 showDetails.set(true);
+                cancel.run();
             });
             dialog.setVisible(true);
             try {
@@ -311,35 +325,48 @@ public final class SelfDependencyPatcher {
 
                     LOG.info("Downloading " + url);
 
-                    try (InputStream is = new URL(url).openStream();
-                         OutputStream os = Files.newOutputStream(dependency.localPath())) {
-
-                        int read;
-                        while ((read = is.read(buffer, 0, IOUtils.DEFAULT_BUFFER_SIZE)) >= 0) {
-                            if (isCancelled.get()) {
-                                try {
-                                    os.close();
-                                } finally {
-                                    Files.deleteIfExists(dependency.localPath());
-                                }
-                                throw new CancellationException();
+                    Path target = dependency.localPath();
+                    Path stage = Files.createTempFile(target.getParent(), ".javafx-", ".part");
+                    try {
+                        URLConnection connection = new URL(url).openConnection();
+                        connection.setConnectTimeout(10_000);
+                        connection.setReadTimeout(15_000);
+                        active.set(connection);
+                        if (isCancelled.get()) throw new CancellationException();
+                        try (InputStream is = connection.getInputStream();
+                             OutputStream os = Files.newOutputStream(stage)) {
+                            int read;
+                            while ((read = is.read(buffer)) >= 0) {
+                                if (isCancelled.get()) throw new CancellationException();
+                                os.write(buffer, 0, read);
                             }
-                            os.write(buffer, 0, read);
                         }
+                        verifyChecksum(dependency, stage);
+                        if (isCancelled.get()) throw new CancellationException();
+                        try {
+                            Files.move(stage, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                        } catch (AtomicMoveNotSupportedException unsupported) {
+                            Files.move(stage, target, StandardCopyOption.REPLACE_EXISTING);
+                        }
+                    } catch (IOException ex) {
+                        if (isCancelled.get()) throw new CancellationException();
+                        throw ex;
+                    } finally {
+                        active.set(null);
+                        Files.deleteIfExists(stage);
                     }
-                    verifyChecksum(dependency);
                     count++;
                 }
             } catch (CancellationException e) {
-                dialog.dispose();
                 if (showDetails.get()) {
                     repository = showChooseRepositoryDialog();
                     continue;
                 } else {
                     throw e;
                 }
+            } finally {
+                dialog.dispose();
             }
-            dialog.dispose();
             return;
         }
     }
@@ -354,7 +381,7 @@ public final class SelfDependencyPatcher {
             }
 
             try {
-                verifyChecksum(dependency);
+                verifyChecksum(dependency, dependency.localPath());
             } catch (ChecksumMismatchException e) {
                 LOG.warning("Corrupted dependency " + dependency.filename() + ": " + e.getMessage());
                 missing.add(dependency);
@@ -366,9 +393,9 @@ public final class SelfDependencyPatcher {
         return missing;
     }
 
-    private void verifyChecksum(DependencyDescriptor dependency) throws IOException, ChecksumMismatchException {
+    private void verifyChecksum(DependencyDescriptor dependency, Path file) throws IOException, ChecksumMismatchException {
         digest.reset();
-        try (InputStream is = Files.newInputStream(dependency.localPath())) {
+        try (InputStream is = Files.newInputStream(file)) {
             int read;
             while ((read = is.read(buffer, 0, IOUtils.DEFAULT_BUFFER_SIZE)) > -1) {
                 digest.update(buffer, 0, read);

@@ -257,7 +257,7 @@ public final class ServerInstanceManager {
      * {@link #getRunningProcesses()} until it exits, at which point the
      * registry entry is removed automatically.</p>
      */
-    public ServerProcess start(String id,
+    public synchronized ServerProcess start(String id,
                                Consumer<String> stdout,
                                Consumer<String> stderr) throws IOException {
         ServerInstance inst;
@@ -275,6 +275,9 @@ public final class ServerInstanceManager {
             }
 
             Path serverRoot = getServerRoot(id);
+            if (ServerDataMigration.pending(inst, serverRoot)) {
+                throw new IOException("Review legacy server files before starting " + id);
+            }
             Path jar = inst.resolveJar(serverRoot);
             Path dataDir = inst.resolveDataDir(serverRoot);
 
@@ -286,6 +289,7 @@ public final class ServerInstanceManager {
             }
 
             List<String> cmd = command(inst, jar, dataDir);
+            new ServerConfigManager(inst, this).prepareLaunch();
             ProcessBuilder pb = new ProcessBuilder(cmd);
             pb.directory(serverRoot.toFile());
             pb.environment().put("MINDUSTRY_DATA_DIR", dataDir.toAbsolutePath().toString());

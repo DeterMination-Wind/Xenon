@@ -23,6 +23,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonSyntaxException;
 import determination.xenon.mindustry.download.MirrorSelector;
+import determination.xenon.mindustry.download.MindustryDownloadSource;
 import determination.xenon.util.io.NetworkUtils;
 import determination.xenon.util.logging.Logger;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -84,6 +85,13 @@ public final class MindustryModsIndexRepository {
     private final HttpClient http;
     private final MirrorSelector mirror;
     private final @Nullable Path cacheFile;
+    private final @Nullable Path cacheRoot;
+    private final boolean official = officialOnly();
+
+    private static boolean officialOnly() {
+        return MindustryDownloadSource.current() == MindustryDownloadSource.OFFICIAL_ONLY;
+    }
+
 
     /// Snapshot of the most recent successful refresh; never `null`.
     private volatile List<MindustryRemoteMod> snapshot = Collections.emptyList();
@@ -104,17 +112,21 @@ public final class MindustryModsIndexRepository {
     /// @param mirror    mirror selector for upstream index fetches
     public MindustryModsIndexRepository(@Nullable Path cacheRoot, MirrorSelector mirror) {
         this.mirror = Objects.requireNonNull(mirror, "mirror");
+        this.cacheRoot = cacheRoot;
         this.cacheFile = cacheRoot == null
                 ? null
-                : cacheRoot.resolve("mods").resolve("community-index.json");
+                : cacheRoot.resolve("mods").resolve(official ? "official-index.json" : "community-index.json");
         this.http = HttpClient.newBuilder()
-                .followRedirects(HttpClient.Redirect.NORMAL)
+                .followRedirects(official ? HttpClient.Redirect.NEVER : HttpClient.Redirect.NORMAL)
                 .connectTimeout(CONNECT_TIMEOUT)
                 .build();
     }
 
     /// Fetches and parses the latest remote index, falling back to cache on error.
     public List<MindustryRemoteMod> refresh() throws IOException {
+        if (!official && officialOnly()) {
+            return new MindustryModsIndexRepository(cacheRoot, mirror).refresh();
+        }
         String body;
         @Nullable IOException networkError = null;
         try {
@@ -167,6 +179,9 @@ public final class MindustryModsIndexRepository {
 
     /// Loads the on-disk cache synchronously without touching the network.
     public List<MindustryRemoteMod> loadCache() {
+        if (!official && officialOnly()) {
+            return new MindustryModsIndexRepository(cacheRoot, mirror).loadCache();
+        }
         @Nullable String body = readCachedBody();
         if (body == null || body.isEmpty()) return Collections.emptyList();
         try {
@@ -186,6 +201,7 @@ public final class MindustryModsIndexRepository {
     private String fetch() throws IOException {
         @Nullable IOException lastError = null;
         for (URI uri : fetchCandidates()) {
+            if (!official && officialOnly()) throw new IOException("Mod source policy changed");
             try {
                 return fetch(uri);
             } catch (IOException e) {
@@ -202,6 +218,7 @@ public final class MindustryModsIndexRepository {
     /// the upstream raw URL. Duplicates are dropped so `DIRECT` selection does not
     /// request the same URL twice.
     private List<URI> fetchCandidates() {
+        if (official || officialOnly()) return List.of(URI.create(INDEX_URL), URI.create(FALLBACK_INDEX_URL));
         Set<URI> uris = new LinkedHashSet<>();
         uris.add(NetworkUtils.resolvePlayMirrorIp(URI.create(MIRROR_INDEX_URL)));
         uris.add(URI.create(mirror.wrap(INDEX_URL)));

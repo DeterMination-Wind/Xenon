@@ -17,6 +17,8 @@
  */
 package determination.xenon.netplay;
 
+import determination.xenon.util.io.InstallTransaction;
+
 import determination.xenon.mindustry.download.GitHubAsset;
 import determination.xenon.mindustry.download.GitHubRelease;
 import determination.xenon.mindustry.download.GitHubReleaseClient;
@@ -121,7 +123,7 @@ public final class EasyTierRuntime {
     /// @param progress optional download progress callback
     /// @return the installed version tag
     /// @throws IOException when the platform is unsupported or the download fails
-    public String install(@Nullable ProgressCallback progress) throws IOException {
+    public synchronized String install(@Nullable ProgressCallback progress) throws IOException {
         GitHubReleaseClient client = new GitHubReleaseClient(cachesRoot);
         GitHubRelease release = client.getLatestRelease(UPSTREAM_REPO);
         if (release == null || release.getTagName().isBlank()) {
@@ -148,25 +150,18 @@ public final class EasyTierRuntime {
             throw new IOException("Unsafe EasyTier asset name: " + assetName);
         }
         Path versionDir = normalizedRoot.resolve(tagName).normalize();
-        Path zip = normalizedRoot.resolve(assetName + ".download").normalize();
-        if (!normalizedRoot.equals(versionDir.getParent()) || !normalizedRoot.equals(zip.getParent())) {
-            throw new IOException("EasyTier install path escapes installRoot");
+        if (!normalizedRoot.equals(versionDir.getParent()) || tagName.startsWith(".") || tagName.equalsIgnoreCase("logs")) {
+            throw new IOException("Invalid EasyTier install path: " + versionDir);
         }
-        try {
+        try (InstallTransaction install = new InstallTransaction(normalizedRoot)) {
+            Path zip = install.directory().resolve("download.zip");
+            Path staged = install.directory().resolve("build");
             client.downloadAsset(asset, zip, progress);
-            // Re-installations replace the previous extraction.
-            new Unzipper(zip, versionDir).setReplaceExistentFile(true).unzip();
-        } finally {
-            Files.deleteIfExists(zip);
-        }
-        makeExecutable(versionDir);
-        if (coreBinary(versionDir) == null) {
-            throw new IOException("EasyTier archive did not contain easytier-core");
-        }
-        if (binaryIn(versionDir, cliBinaryName()) == null) {
-            // The peer list relies on the CLI; fail at install time rather
-            // than at the first room refresh.
-            throw new IOException("EasyTier archive did not contain easytier-cli");
+            new Unzipper(zip, staged).setReplaceExistentFile(true).unzip();
+            makeExecutable(staged);
+            if (!complete(staged)) throw new IOException("Incomplete EasyTier build: " + tagName);
+            install.publish(staged, versionDir);
+            install.commit();
         }
         Logger.LOG.info("Installed EasyTier " + release.getTagName() + " into " + versionDir);
         return release.getTagName();
@@ -464,6 +459,13 @@ public final class EasyTierRuntime {
     }
 
     /// Newest installation directory that contains the core binary.
+    private static boolean complete(Path dir) {
+        Path core = coreBinary(dir);
+        Path cli = binaryIn(dir, cliBinaryName());
+        return core != null && cli != null && core.toFile().length() > 0 && cli.toFile().length() > 0
+                && Files.isExecutable(core) && Files.isExecutable(cli);
+    }
+
     private @Nullable Path latestVersionDir() {
         if (!Files.isDirectory(installRoot)) {
             return null;
@@ -471,7 +473,9 @@ public final class EasyTierRuntime {
         try (DirectoryStream<Path> stream = Files.newDirectoryStream(installRoot)) {
             return java.util.stream.StreamSupport.stream(stream.spliterator(), false)
                     .filter(Files::isDirectory)
-                    .filter(dir -> coreBinary(dir) != null)
+                    .filter(dir -> !dir.getFileName().toString().startsWith("."))
+                    .filter(dir -> !dir.getFileName().toString().equalsIgnoreCase("logs"))
+                    .filter(EasyTierRuntime::complete)
                     .max(Comparator.comparingLong(EasyTierRuntime::lastModified))
                     .orElse(null);
         } catch (IOException e) {

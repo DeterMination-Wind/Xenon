@@ -108,7 +108,7 @@ public record MindustryJarMetadata(
             }
             @Nullable String main = mainClassOf(file);
             return new MindustryJarMetadata(
-                    intOrNull(props.getProperty("build")),
+                    intOrNull(props.getProperty("build", "").trim().replaceFirst("\\.\\d+$", "")),
                     intOrNull(props.getProperty("number")),
                     blankToNull(props.getProperty("type")),
                     blankToNull(props.getProperty("modifier")),

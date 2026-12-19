@@ -22,6 +22,7 @@ import determination.xenon.EntryPoint;
 import determination.xenon.Main;
 import determination.xenon.Metadata;
 import determination.xenon.java.JavaRuntime;
+import determination.xenon.mindustry.DataLease;
 import determination.xenon.task.Task;
 import determination.xenon.task.TaskExecutor;
 import determination.xenon.ui.Controllers;
@@ -53,8 +54,9 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.zip.ZipFile;
 
 import static determination.xenon.ui.FXUtils.checkFxUserThread;
 import static determination.xenon.util.Lang.thread;
@@ -117,11 +119,6 @@ public final class UpdateHandler {
             return true;
         }
 
-        if (isFirstLaunchAfterUpgrade()) {
-            SwingUtils.showInfoDialog(i18n("fatal.migration_requires_manual_reboot"));
-            return true;
-        }
-
         return false;
     }
 
@@ -172,9 +169,15 @@ public final class UpdateHandler {
                 boolean success = executor.test();
 
                 if (success) {
-                    saveWindowStatesAndWait();
+                    if (!DataLease.beginLauncherUpdate()) {
+                        Platform.runLater(() -> Controllers.dialog(i18n("xenon.update.busy"),
+                                i18n("update.failed"), MessageType.WARNING));
+                        return;
+                    }
                     try {
+                        saveWindowStatesAndWait();
                         requestUpdate(version, type, downloaded);
+                        EntryPoint.exit(0);
                     } catch (IOException e) {
                         // The handover failed, so the installed launcher is
                         // still the old one: keep this process alive and tell
@@ -183,9 +186,11 @@ public final class UpdateHandler {
                         Platform.runLater(() -> Controllers.dialog(
                                 i18n("fatal.apply_update_failure", Metadata.MANUAL_UPDATE_URL) + "\n" + e,
                                 i18n("update.failed"), MessageType.ERROR));
-                        return;
+                    } finally {
+                        // A successful handover terminates the JVM. Every other
+                        // exit path must permit future launches and maintenance.
+                        DataLease.cancelLauncherUpdate();
                     }
-                    EntryPoint.exit(0);
                 } else {
                     Exception e = executor.getException();
                     LOG.warning("Failed to update to " + version, e);
@@ -239,27 +244,26 @@ public final class UpdateHandler {
     }
 
     /// Saves window state and pending config writes before the process exits.
-    private static void saveWindowStatesAndWait() {
+    private static void saveWindowStatesAndWait() throws IOException {
         CompletableFuture<Void> future = new CompletableFuture<>();
 
         Platform.runLater(() -> {
             try {
                 Controllers.saveWindowStates();
-            } finally {
                 future.complete(null);
+            } catch (Throwable failure) {
+                future.completeExceptionally(failure);
             }
         });
 
         try {
             future.get();
-        } catch (ExecutionException | InterruptedException ignored) {
-            // Ignore
-        }
-
-        try {
             FileSaver.waitForAllSaves();
-        } catch (InterruptedException ignored) {
-            // Ignore
+        } catch (ExecutionException failure) {
+            throw new IOException("Cannot save launcher settings", failure.getCause());
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted waiting for launcher settings", interrupted);
         }
     }
 
@@ -268,70 +272,126 @@ public final class UpdateHandler {
     /// @param target installed launcher to replace
     /// @throws IOException when the installed launcher cannot be replaced
     private static void applyUpdate(Path target) throws IOException {
-        LOG.info("Applying update to " + target);
-
         Path self = getCurrentLocation();
-        Path installed = installJar(self, target);
+        target = requireTarget(target);
+        if (isPackagedInstall(target.getParent())) throw new IOException("Packaged launchers require a bootstrap update");
+        String workspace = System.getenv("XENON_UPDATE_WORK");
+        Path work = workspace == null
+                ? Files.createTempDirectory(target.getParent(), ".xenon-update-") : Path.of(workspace);
+        String expected = workspace == null ? null : System.getenv("XENON_UPDATE_SHA");
+        if (workspace != null) {
+            if (!Metadata.VERSION.equals(System.getenv("XENON_UPDATE_VERSION"))) {
+                throw new IOException("Downloaded launcher is not the requested version");
+            }
+            verifyDownload(self, expected);
+        }
+        Path backup = Files.copy(target, work.resolve("previous.jar"), StandardCopyOption.COPY_ATTRIBUTES);
+        if (Files.mismatch(target, backup) != -1) throw new IOException("Failed to copy previous launcher");
+        if (workspace != null) {
+            String parent = System.getenv("XENON_UPDATE_PARENT");
+            if (parent == null || !parent.matches("[0-9]+")) throw new IOException("Missing update parent");
+            ProcessHandle previous = ProcessHandle.of(Long.parseLong(parent)).orElse(null);
+            Files.createFile(work.resolve("waiting"));
+            if (previous != null) {
+                try {
+                    previous.onExit().get(LOCK_WAIT_MILLIS, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("Interrupted waiting for previous launcher", ex);
+                } catch (ExecutionException | java.util.concurrent.TimeoutException ex) {
+                    throw new IOException("Previous launcher is still running", ex);
+                }
+            }
+        }
 
-        startJava(installed);
+        installAndConfirm(self, target, backup, expected, 120_000L);
     }
 
-    /// Copies the running launcher over an installed launcher jar.
-    ///
-    /// The previous launcher starts this process from the downloaded jar and
-    /// exits right afterwards, so the installed jar stays locked for a moment.
-    /// The copy is staged next to the target and moved into place with retries
-    /// instead of failing the update, and the installed file is renamed to the
-    /// running version so the next launch finds a correctly named launcher.
-    ///
-    /// @param self   running launcher jar
-    /// @param target installed launcher jar to replace
-    /// @return the installed launcher jar
-    /// @throws IOException when the installed jar cannot be replaced
+    /// On failure, restart the previous installed binary. Do not overwrite another
+    /// update that completed while waiting for the old process to release its JAR.
+    static void installAndConfirm(Path self, Path target, Path backup, @Nullable String expected, long timeout)
+            throws IOException {
+        Path work = backup.getParent();
+        if (Files.mismatch(target, backup) != -1) throw new IOException("Installed launcher changed during update");
+        Process child = null;
+        try {
+            if (expected != null) verifyDownload(self, expected);
+            installJar(self, target);
+            if (expected != null && target.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".jar")) {
+                verifyDownload(target, expected);
+            }
+            ProcessBuilder launcher = javaBuilder(target, "--new-instance");
+            launcher.environment().put("XENON_UPDATE_READY", work.resolve("ready").toString());
+            launcher.environment().put("XENON_UPDATE_VERSION", Metadata.VERSION);
+            child = launcher.start();
+            awaitSignal(child, work.resolve("ready"), timeout);
+            LOG.info("Updated launcher is ready. Previous launcher saved at " + backup);
+        } catch (IOException | RuntimeException failure) {
+            try {
+                if (child != null && child.isAlive()) {
+                    child.destroyForcibly();
+                    child.onExit().get(LOCK_WAIT_MILLIS, TimeUnit.MILLISECONDS);
+                }
+                if (!Files.exists(target) || Files.mismatch(backup, target) != -1) moveWithRetry(backup, target);
+                startJava(target, "--new-instance");
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                failure.addSuppressed(interrupted);
+            } catch (IOException | ExecutionException | java.util.concurrent.TimeoutException rollback) {
+                failure.addSuppressed(rollback);
+            }
+            throw failure;
+        }
+    }
+
+    /// Signal readiness only after the replacement version has displayed its window.
+    public static void confirmReady() {
+        String path = System.getenv("XENON_UPDATE_READY");
+        if (path == null || !Metadata.VERSION.equals(System.getenv("XENON_UPDATE_VERSION"))) return;
+        try {
+            Path signal = Path.of(path);
+            if (signal.getParent() != null && signal.endsWith("ready")
+                    && signal.getParent().getFileName().toString().startsWith(".xenon-update-")) {
+                Files.createFile(signal);
+            }
+        } catch (IOException | RuntimeException failure) {
+            LOG.warning("Cannot confirm launcher startup", failure);
+        }
+    }
+
+    static void awaitSignal(Process process, Path signal, long timeout) throws IOException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout);
+        while (process.isAlive()) {
+            if (Files.isRegularFile(signal)) return;
+            if (System.nanoTime() >= deadline) break;
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException failure) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted waiting for launcher", failure);
+            }
+        }
+        throw new IOException("Launcher did not confirm " + signal.getFileName());
+    }
+
+    /// Keep the exact path referenced by shortcuts. Validate staged bytes before replacement.
     static Path installJar(Path self, Path target) throws IOException {
-        Path staging = target.resolveSibling(target.getFileName() + ".new");
+        Path staging = Files.createTempFile(target.toAbsolutePath().getParent(), ".xenon-next-", "-" + target.getFileName());
         try {
             ExecutableHeaderHelper.copyWithHeader(self, staging);
+            try (ZipFile jar = new ZipFile(staging.toFile())) {
+                if (jar.getEntry("META-INF/MANIFEST.MF") == null) throw new IOException("Missing launcher manifest");
+            }
+            if (Files.isExecutable(target) && !Files.isExecutable(staging) && !staging.toFile().setExecutable(true))
+                throw new IOException("Cannot preserve executable permissions: " + target);
             moveWithRetry(staging, target);
-        } catch (IOException e) {
-            try {
-                Files.deleteIfExists(staging);
-            } catch (IOException ignored) {
-                // The staging file is left behind; the update still fails.
-            }
-            throw e;
-        }
-
-        if (isPackagedInstall(target.getParent())) {
-            // The packaged launcher configuration names this exact file, so it
-            // must keep its name.
             return target;
+        } finally {
+            Files.deleteIfExists(staging);
         }
-
-        Optional<Path> newFilename = tryRename(target, Metadata.VERSION);
-        if (newFilename.isPresent()) {
-            Path renamed = newFilename.get();
-            try {
-                moveWithRetry(target, renamed);
-                LOG.info("Moved " + target + " to " + renamed);
-                return renamed;
-            } catch (IOException e) {
-                LOG.warning("Failed to move " + target + " to " + renamed, e);
-            }
-        }
-        return target;
     }
 
-    /// Returns whether a launcher directory belongs to a packaged build that
-    /// starts the jar by its exact file name.
-    ///
-    /// The Windows single-file build extracts into `Xenon.bundle`, and a
-    /// `jpackage` app image keeps a `Xenon.cfg` next to the jar. Both name the
-    /// launcher jar explicitly, so renaming it would make the installed
-    /// launcher unstartable.
-    ///
-    /// @param directory directory that contains the launcher jar, or `null`
-    /// @return `true` when the directory belongs to a packaged launcher
+    /// Bundled launchers must hand the complete executable to the native installer.
     static boolean isPackagedInstall(@Nullable Path directory) {
         if (directory == null) {
             return false;
@@ -376,107 +436,47 @@ public final class UpdateHandler {
 
     /// Hands the downloaded artifact over to a fresh launcher process.
     private static void requestUpdate(RemoteVersion version, RemoteVersion.Type type, Path downloaded) throws IOException {
-        switch (type) {
-            case JAR -> startJarUpdate(downloaded);
-            case EXE -> startExecutableUpdate(version, downloaded);
+        Path target = requireTarget(type == RemoteVersion.Type.JAR ? JarUtils.thisJarPath() : findBootstrapExecutable());
+        String expected = Objects.requireNonNull(version.integrityFor(type)).checksum();
+        verifyDownload(downloaded, expected);
+        ProcessBuilder builder = switch (type) {
+            case JAR -> javaBuilder(downloaded, APPLY_TO_ARGUMENT, target.toString());
+            case EXE -> new ProcessBuilder(downloaded.toAbsolutePath().toString(), "--bootstrap-apply-to", target.toString())
+                    .directory(target.getParent().toFile());
+        };
+        Path work = Files.createTempDirectory(target.getParent(), ".xenon-update-");
+        builder.environment().put("XENON_UPDATE_WORK", work.toString());
+        builder.environment().put("XENON_UPDATE_PARENT", Long.toString(ProcessHandle.current().pid()));
+        builder.environment().put("XENON_UPDATE_SHA", expected);
+        builder.environment().put("XENON_UPDATE_VERSION", version.version());
+        Process assistant = builder.start();
+        try {
+            awaitSignal(assistant, work.resolve("waiting"), LOCK_WAIT_MILLIS);
+        } catch (IOException failure) {
+            assistant.destroyForcibly();
+            throw failure;
         }
     }
 
-    /// Installs a downloaded jar and starts the installed copy.
-    ///
-    /// The process that runs from a jar cannot replace that jar itself, so the
-    /// download is started with [APPLY_TO_ARGUMENT] instead: the new launcher
-    /// copies itself over the installed jar and starts the installed copy.
-    /// Starting the download straight from its temporary directory would leave
-    /// the installed launcher untouched, so the next launch would silently run
-    /// the old version again.
-    ///
-    /// @param downloaded downloaded launcher jar
-    /// @throws IOException when the handover process cannot be started
-    private static void startJarUpdate(Path downloaded) throws IOException {
-        Path self = JarUtils.thisJarPath();
-        if (self == null) {
-            // Development run from a class path: there is no installed jar to replace.
-            startJava(downloaded);
-            return;
-        }
-        startJava(downloaded, APPLY_TO_ARGUMENT, self.toAbsolutePath().toString());
-    }
-
-    /// Installs and starts the Windows single-file launcher.
-    ///
-    /// The bootstrap executable is not running while the launcher works, so it
-    /// can be replaced in place. The new bootstrap retries the `Xenon.bundle`
-    /// swap until this process exits, which keeps the running launcher from
-    /// blocking the extraction. When no outer bootstrap can be identified the
-    /// downloaded executable is placed next to the installed launcher instead;
-    /// a directory that refuses the write fails the update instead of running
-    /// the new version from a temporary location.
-    private static void startExecutableUpdate(RemoteVersion version, Path downloaded) throws IOException {
-        Path bootstrap = findBootstrapExecutable();
-        Path target;
-        if (bootstrap != null) {
-            try {
-                target = replaceExecutable(downloaded, bootstrap);
-            } catch (IOException e) {
-                LOG.warning("Failed to replace the launcher at " + bootstrap, e);
-                target = installExecutableFallback(downloaded, version, launcherDirectory());
-            }
-        } else {
-            target = installExecutableFallback(downloaded, version, launcherDirectory());
-        }
-
-        startExecutable(target);
-    }
-
-    /// Replaces the outer bootstrap executable with the downloaded one.
-    ///
-    /// @param downloaded downloaded executable
-    /// @param target     bootstrap executable to replace
-    /// @return the replaced executable
-    /// @throws IOException when the executable cannot be replaced
-    static Path replaceExecutable(Path downloaded, Path target) throws IOException {
-        Path staging = target.resolveSibling(target.getFileName() + ".new");
-        Files.copy(downloaded, staging, StandardCopyOption.REPLACE_EXISTING);
-        moveWithRetry(staging, target);
+    static Path requireTarget(@Nullable Path path) throws IOException {
+        if (path == null || !Files.isRegularFile(path) || Files.isSymbolicLink(path))
+            throw new IOException("Cannot identify the installed launcher");
+        Path target = path.toAbsolutePath().normalize();
+        if (!Files.isWritable(target.getParent())) throw new IOException("Cannot update " + target);
         return target;
     }
 
-    /// Places the downloaded executable in a visible directory when the outer
-    /// bootstrap cannot be replaced.
-    ///
-    /// A launcher installed in a protected directory cannot be updated in
-    /// place. Failing here keeps the installed version and reports the problem;
-    /// starting the download from a temporary directory instead would look like
-    /// a successful update but silently revert on the next launch.
-    ///
-    /// @param downloaded downloaded executable
-    /// @param version    release being installed
-    /// @param directory  directory that contains the user-visible launcher
-    /// @return the executable to start
-    /// @throws IOException when the directory does not accept the file
-    static Path installExecutableFallback(Path downloaded, RemoteVersion version, Path directory) throws IOException {
-        String ver = version.version();
-        if (ver == null || !ver.matches("[0-9A-Za-z._-]+") || ver.equals(".") || ver.equals("..")) {
-            throw new IOException("Refusing unsafe release version string: " + ver);
+    static void verifyDownload(Path file, @Nullable String expected) throws IOException {
+        try (var input = Files.newInputStream(file)) {
+            MessageDigest sha = MessageDigest.getInstance("SHA-256");
+            byte[] bytes = new byte[64 * 1024];
+            int read;
+            while ((read = input.read(bytes)) >= 0) sha.update(bytes, 0, read);
+            if (!HexFormat.of().formatHex(sha.digest()).equalsIgnoreCase(expected))
+                throw new IOException("Launcher download changed before installation");
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new AssertionError(impossible);
         }
-        Path normalizedDir = directory.toAbsolutePath().normalize();
-        Path target = normalizedDir.resolve("Xenon-" + ver + ".exe").normalize();
-        if (!normalizedDir.equals(target.getParent())) {
-            throw new IOException("Resolved executable path escapes launcher directory: " + target);
-        }
-        Files.move(downloaded, target, StandardCopyOption.REPLACE_EXISTING);
-        return target;
-    }
-
-    /// Starts a native launcher executable and lets it detach from this JVM.
-    private static void startExecutable(Path executable) throws IOException {
-        Path absolute = executable.toAbsolutePath();
-        LOG.info("Starting launcher: " + absolute);
-        new ProcessBuilder(absolute.toString())
-                .directory(absolute.getParent().toFile())
-                .inheritIO()
-                .start();
     }
 
     /// Locates the single-file bootstrap executable that produced the running
@@ -490,7 +490,7 @@ public final class UpdateHandler {
     ///
     /// @return the bootstrap executable, or `null` for other layouts
     private static @Nullable Path findBootstrapExecutable() {
-        String explicit = System.getProperty("xenon.bootstrap.exe");
+        String explicit = System.getProperty("xenon.bootstrap.exe", System.getenv("XENON_BOOTSTRAP_EXE"));
         if (StringUtils.isNotBlank(explicit)) {
             Path path = Path.of(explicit);
             if (Files.isRegularFile(path)) {
@@ -607,35 +607,12 @@ public final class UpdateHandler {
     }
 
     /// Directory that contains the user-visible launcher executable.
-    private static Path launcherDirectory() {
-        Path program = Metadata.PROGRAM_DIRECTORY;
-        Path bundle = bootstrapBundleOf(program);
-        if (bundle != null) {
-            Path outer = bundle.getParent();
-            if (outer != null) {
-                return outer;
-            }
-        }
-        if ("app".equals(FileUtils.getName(program))) {
-            Path install = program.getParent();
-            if (install != null) {
-                return install;
-            }
-        }
-        return program;
+    /// Relaunch in a new window while retaining normal instance registration.
+    public static void startJava(Path jar, String... appArgs) throws IOException {
+        javaBuilder(jar, appArgs.length == 0 ? new String[]{"--new-instance"} : appArgs).start();
     }
 
-    /// Starts a new launcher process for the given jar.
-    ///
-    /// The child receives the current JVM's `-D`/`-X` options plus an
-    /// internal marker that disables single-instance detection: this method
-    /// is used for update and restart handovers where the parent exits right
-    /// after spawning the child, so the child must never wait for a dialog.
-    ///
-    /// @param jar launcher jar to start
-    /// @param appArgs application arguments passed to the child
-    /// @throws IOException when the process cannot be started
-    public static void startJava(Path jar, String... appArgs) throws IOException {
+    private static ProcessBuilder javaBuilder(Path jar, String... appArgs) throws IOException {
         JavaRuntime java = JavaRuntime.getDefault();
         if (java == null) {
             // jpackage runtime images (the Windows single-file build) do not
@@ -648,42 +625,37 @@ public final class UpdateHandler {
 
         try {
             for (String inputArgument : ManagementFactory.getRuntimeMXBean().getInputArguments()) {
-                if (inputArgument.startsWith("-D") || inputArgument.startsWith("-X")) {
+                if (forwardOption(inputArgument)) {
                     commandline.add(inputArgument);
                 }
             }
         } catch (Throwable ignored) {
             // ManagementFactory not available
             for (Map.Entry<Object, Object> entry : System.getProperties().entrySet()) {
-                if (entry.getKey() instanceof String key && key.startsWith("xenon.")) {
+                if (entry.getKey() instanceof String key && key.startsWith("xenon.")
+                        && forwardOption("-D" + key + "=" + entry.getValue())) {
                     commandline.add("-D" + key + "=" + entry.getValue());
                 }
             }
         }
 
-        // Internal handover marker: the parent exits immediately after this
-        // call, so the child must not run single-instance negotiation.
-        commandline.add("-Dxenon.single_instance=skip");
         commandline.add("-jar");
         commandline.add(jar.toAbsolutePath().toString());
         commandline.addAll(Arrays.asList(appArgs));
-        LOG.info("Starting updated launcher (arguments omitted)");
-        new ProcessBuilder(commandline)
-                .directory(Paths.get("").toAbsolutePath().toFile())
-                .inheritIO()
-                .start();
+        ProcessBuilder builder = new ProcessBuilder(commandline)
+                .directory(Paths.get("").toAbsolutePath().toFile()).inheritIO();
+        builder.environment().keySet().removeIf(name -> name.startsWith("XENON_UPDATE_"));
+        if ("skip".equalsIgnoreCase(builder.environment().getOrDefault("XENON_SINGLE_INSTANCE", "").trim())) {
+            builder.environment().remove("XENON_SINGLE_INSTANCE");
+        }
+        return builder;
     }
 
-    private static Optional<Path> tryRename(Path path, String newVersion) {
-        String filename = path.getFileName().toString();
-        Matcher matcher = Pattern.compile("^(?<prefix>(?:[hH][mM][cC][lL]|[xX][eE][nN][oO][nN])[.-])(?<version>\\d+(?:\\.\\d+)*)(?<suffix>\\.[^.]+)$").matcher(filename);
-        if (matcher.find()) {
-            String newFilename = matcher.group("prefix") + newVersion + matcher.group("suffix");
-            if (!newFilename.equals(filename)) {
-                return Optional.of(path.resolveSibling(newFilename));
-            }
-        }
-        return Optional.empty();
+    static boolean forwardOption(String argument) {
+        return (argument.startsWith("-D") || argument.startsWith("-X"))
+                && !(argument.startsWith("-Dxenon.single_instance=")
+                && argument.substring("-Dxenon.single_instance=".length()).trim().equalsIgnoreCase("skip"))
+                && !argument.startsWith("-Dxenon.version.override=");
     }
 
     private static Path getCurrentLocation() throws IOException {
@@ -715,16 +687,4 @@ public final class UpdateHandler {
         }
         return false;
     }
-
-    private static boolean isFirstLaunchAfterUpgrade() {
-        Path currentPath = JarUtils.thisJarPath();
-        if (currentPath != null) {
-            Path updated = Metadata.XENON_GLOBAL_DIRECTORY.resolve("Xenon-" + Metadata.VERSION + ".jar");
-            if (currentPath.equals(updated.toAbsolutePath())) {
-                return true;
-            }
-        }
-        return false;
-    }
-
 }

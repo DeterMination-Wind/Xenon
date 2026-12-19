@@ -79,12 +79,13 @@ public final class GitHubDirectInstallerTest {
         assertEquals(List.of("ResourcePack.zip"), picked);
     }
 
-    /// The single-asset helper used by other callers keeps preferring zips.
+    /// The preview and installer share the same candidate order.
     @Test
-    public void pickAssetKeepsZipPreference() {
-        List<GitHubAsset> assets = List.of(asset("Mod.jar"), asset("Mod.zip"));
-
-        assertEquals("Mod.zip", GitHubDirectInstaller.pickAsset(assets).getName());
+    public void pickAssetMatchesFirstCandidate() {
+        List<GitHubAsset> assets = List.of(asset("docs.zip"), asset("Mod.jar"), asset("Mod.zip"));
+        assertEquals("Mod.jar", GitHubDirectInstaller.pickAsset(assets).getName());
+        assertEquals(GitHubDirectInstaller.pickAssets(assets).get(0), GitHubDirectInstaller.pickAsset(assets));
+        assertEquals("Mod.zip", GitHubDirectInstaller.pickAsset(List.of(asset("Mod.zip"))).getName());
     }
 
     private static GitHubAsset asset(String name) {

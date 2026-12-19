@@ -118,4 +118,20 @@ public final class EasyTierRuntimeTest {
         assertNull(EasyTierRuntime.binaryIn(tempDir, "missing.exe"));
         assertNull(EasyTierRuntime.binaryIn(tempDir.resolve("absent"), "easytier-core.exe"));
     }
+
+    /// An interrupted update cannot hide an older usable installation.
+    @Test
+    public void ignoresPartialAndStagedVersions(@TempDir Path root) throws IOException {
+        EasyTierRuntime runtime = new EasyTierRuntime(root, null);
+        String suffix = OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS ? ".exe" : "";
+        for (String tag : List.of("v1", "v2", ".xenon-stage-incomplete")) {
+            Path dir = Files.createDirectories(root.resolve(tag));
+            Files.writeString(dir.resolve("easytier-core" + suffix), "binary").toFile().setExecutable(true);
+            if (!tag.equals("v2"))
+                Files.writeString(dir.resolve("easytier-cli" + suffix), "binary").toFile().setExecutable(true);
+        }
+        assertEquals("v1", runtime.installedVersion().orElseThrow());
+        Files.delete(root.resolve("v1/easytier-cli" + suffix));
+        assertFalse(runtime.isInstalled());
+    }
 }

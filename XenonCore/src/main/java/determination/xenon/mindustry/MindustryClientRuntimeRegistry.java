@@ -42,9 +42,8 @@ import java.util.function.Consumer;
 
 /// Shared runtime registry for launched Mindustry client processes.
 ///
-/// The registry keeps one live handle per instance root, removes handles
-/// when the process exits, and cleans Windows "java process still alive
-/// but the game window is gone" leftovers before allowing a new launch.
+/// Keep one handle until the entire chain of self-updating JVMs exits.
+/// Window disappearance is diagnostic only.
 @NotNullByDefault
 public final class MindustryClientRuntimeRegistry {
 
@@ -54,7 +53,7 @@ public final class MindustryClientRuntimeRegistry {
     /// Poll interval for process/window health checks.
     private static final Duration MONITOR_INTERVAL = Duration.ofSeconds(1);
 
-    /// Time before a never-visible JVM may be replaced by a new launch request.
+    /// Time before warning about a never-visible JVM.
     private static final Duration STARTUP_WINDOW_TIMEOUT = Duration.ofSeconds(45);
 
     /// Grace period after a previously visible window disappears.
@@ -86,17 +85,19 @@ public final class MindustryClientRuntimeRegistry {
         return launch(options.getDataDir(), id, options, listener, stdout, stderr);
     }
 
+    /// Legacy entry point for clients not attached to a game repository.
+    public LaunchResult launch(Path versionRoot, String id, LaunchOptions options,
+                               Consumer<ClientEvent> listener, @Nullable Consumer<String> stdout,
+                               @Nullable Consumer<String> stderr) throws IOException {
+        return launch(versionRoot, id, options, listener, stdout, stderr, null);
+    }
+
     /// Start a client unless one is already alive for this instance root.
-    ///
-    /// If an older handle is still alive but has no visible Windows game
-    /// window, it is treated as a stale leftover, destroyed, and replaced
-    /// by the new launch. Listener callbacks are delivered on internal
-    /// monitor threads; UI callers should marshal to their UI scheduler.
-    public synchronized LaunchResult launch(Path versionRoot, String id,
-                                            LaunchOptions options,
-                                            Consumer<ClientEvent> listener,
-                                            @Nullable Consumer<String> stdout,
-                                            @Nullable Consumer<String> stderr) throws IOException {
+    /// Listener callbacks are delivered on internal monitor threads.
+    public synchronized LaunchResult launch(Path versionRoot, String id, LaunchOptions options,
+                                            Consumer<ClientEvent> listener, @Nullable Consumer<String> stdout,
+                                            @Nullable Consumer<String> stderr,
+                                            @Nullable XenonGameRepository repository) throws IOException {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(options, "options");
         Objects.requireNonNull(listener, "listener");
@@ -104,31 +105,22 @@ public final class MindustryClientRuntimeRegistry {
         Path root = versionRoot.toAbsolutePath().normalize();
         RuntimeHandle existing = handles.get(root);
         if (existing != null) {
-            if (existing.isStaleWindowlessProcess()) {
-                existing.terminateStaleProcess();
-                handles.remove(root);
-                emit(listener, new WindowlessProcessTerminated(id, existing.pid(), existing.recentLines(), true));
-            } else {
-                emit(listener, new AlreadyRunning(id, existing.pid()));
-                return new LaunchResult(LaunchDisposition.ALREADY_RUNNING, existing);
-            }
+            emit(listener, new AlreadyRunning(id, existing.pid()));
+            return new LaunchResult(LaunchDisposition.ALREADY_RUNNING, existing);
         }
 
-        // Two differently named instances can share a global or custom directory.
         RuntimeHandle owner = dataOwner(options.getDataDir());
         if (owner != null) {
             emit(listener, new AlreadyRunning(id, owner.pid()));
             return new LaunchResult(LaunchDisposition.ALREADY_RUNNING, owner);
         }
-        RuntimeHandle handle = new RuntimeHandle(root, id, options, listener, stdout, stderr);
+        RuntimeHandle handle = new RuntimeHandle(root, id, options, listener, stdout, stderr, repository);
         try {
             handle.start();
         } catch (IOException ex) {
             emit(listener, new LaunchFailed(id, ex, false));
             throw ex;
         } catch (RuntimeException ex) {
-            // Emitted before propagating so a relaunch after a windowless
-            // process termination can close its still-open playtime session.
             emit(listener, new LaunchFailed(id, ex, false));
             throw ex;
         }
@@ -171,8 +163,8 @@ public final class MindustryClientRuntimeRegistry {
     /// Dispatch an exit before another launch can take over the same root.
     private synchronized void processExited(RuntimeHandle handle, int exitCode,
                                             @Unmodifiable List<String> lines) {
-        if (handle.staleTerminated || handles.get(handle.root) != handle
-                || (!handle.terminationRequested && relaunchIfReloadExit(handle, exitCode, lines))) {
+        if (handles.get(handle.root) != handle
+                || (handle.successor == null && !handle.terminationRequested && relaunchIfReloadExit(handle, exitCode, lines))) {
             return;
         }
         handles.remove(handle.root);
@@ -196,7 +188,7 @@ public final class MindustryClientRuntimeRegistry {
                 handle.options.getDataDir(), handle.options.getLaunchLogFile(), true, false));
 
         RuntimeHandle replacement = new RuntimeHandle(handle.root, handle.id, handle.options,
-                handle.listener, handle.stdout, handle.stderr);
+                handle.listener, handle.stdout, handle.stderr, handle.repository);
         try {
             replacement.start();
         } catch (IOException | RuntimeException ex) {
@@ -320,11 +312,13 @@ public final class MindustryClientRuntimeRegistry {
         private final @Nullable Consumer<String> stdout;
         private final @Nullable Consumer<String> stderr;
         private final Deque<String> recentLines = new ArrayDeque<>();
-        private final Instant startedAt = Instant.now();
+        private volatile Instant startedAt = Instant.now();
 
         private volatile @Nullable XenonLauncher.MindustryProcess process;
         private volatile boolean visibleWindowSeen;
-        private volatile boolean staleTerminated;
+        private final @Nullable XenonGameRepository repository;
+        private volatile @Nullable ProcessHandle successor;
+        private GameHandover handover;
         private volatile boolean terminationRequested;
         private volatile boolean noWindowReported;
         private volatile @Nullable Instant firstMissingVisibleWindowAt;
@@ -334,7 +328,9 @@ public final class MindustryClientRuntimeRegistry {
                               LaunchOptions options,
                               Consumer<ClientEvent> listener,
                               @Nullable Consumer<String> stdout,
-                              @Nullable Consumer<String> stderr) {
+                              @Nullable Consumer<String> stderr,
+                              @Nullable XenonGameRepository repository) {
+            this.repository = repository;
             this.root = root;
             this.id = id;
             this.options = options;
@@ -350,6 +346,8 @@ public final class MindustryClientRuntimeRegistry {
 
         /// Process id, or `-1` before process creation completes.
         public long pid() {
+            ProcessHandle child = successor;
+            if (child != null) return child.pid();
             XenonLauncher.MindustryProcess local = process;
             return local == null ? -1L : local.getProcess().pid();
         }
@@ -359,7 +357,9 @@ public final class MindustryClientRuntimeRegistry {
             XenonLauncher.MindustryProcess local = process;
             if (local != null) {
                 terminationRequested = true;
-                local.destroy();
+                ProcessHandle child = successor;
+                if (child != null) child.destroy();
+                else local.destroy();
             }
         }
 
@@ -372,12 +372,16 @@ public final class MindustryClientRuntimeRegistry {
             XenonLauncher.MindustryProcess local = process;
             if (local != null) {
                 terminationRequested = true;
-                local.destroyForcibly();
+                ProcessHandle child = successor;
+                if (child != null) child.destroyForcibly();
+                else local.destroyForcibly();
             }
         }
 
         /// Whether the underlying JVM process is still alive.
         public boolean isAlive() {
+            ProcessHandle child = successor;
+            if (child != null) return child.isAlive();
             XenonLauncher.MindustryProcess local = process;
             return local != null && local.isAlive();
         }
@@ -390,6 +394,7 @@ public final class MindustryClientRuntimeRegistry {
         }
 
         private void start() throws IOException {
+            handover = new GameHandover(options);
             process = XenonLauncher.launch(options,
                     line -> {
                         remember(line);
@@ -412,16 +417,21 @@ public final class MindustryClientRuntimeRegistry {
             if (local == null) {
                 return;
             }
-            local.onExit().whenComplete((exitCode, error) -> {
-                ScheduledFuture<?> monitor = windowMonitor;
-                if (monitor != null) {
-                    monitor.cancel(false);
-                }
+            local.onExit().whenCompleteAsync((exitCode, error) -> {
                 int code = exitCode == null ? -1 : exitCode;
                 if (error != null) {
                     Logger.LOG.warning("Mindustry client exit observation failed for " + id, error);
                 }
-                registry.processExited(this, code, recentLines());
+                int last = handover.finish(local.getProcess().toHandle(), startedAt, code, child -> {
+                    startedAt = Instant.now();
+                    visibleWindowSeen = false;
+                    noWindowReported = false;
+                    firstMissingVisibleWindowAt = null;
+                    successor = child;
+                }, repository, id);
+                ScheduledFuture<?> monitor = windowMonitor;
+                if (monitor != null) monitor.cancel(false);
+                registry.processExited(this, last, recentLines());
             });
         }
 
@@ -468,49 +478,11 @@ public final class MindustryClientRuntimeRegistry {
                 return;
             }
 
-            synchronized (registry) {
-                if (registry.handles.get(root) != this || !isAlive() || terminationRequested) {
-                    return;
-                }
-                terminateStaleProcess();
-                registry.handles.remove(root, this);
-                emit(listener, new WindowlessProcessTerminated(id, pid, recentLines(), false));
+            if (!noWindowReported && !terminationRequested && isAlive()) {
+                noWindowReported = true;
+                emit(listener, new NoVisibleWindow(id, pid, recentLines(),
+                        options.getDataDir(), options.getLaunchLogFile()));
             }
-        }
-
-        private boolean isStaleWindowlessProcess() {
-            if (!isAlive() || !MindustryClientWindowProbe.isSupported()) {
-                return false;
-            }
-            boolean hasWindow = MindustryClientWindowProbe.hasVisibleWindow(pid());
-            if (hasWindow) {
-                visibleWindowSeen = true;
-                firstMissingVisibleWindowAt = null;
-                return false;
-            }
-            if (visibleWindowSeen) {
-                Instant firstMissing = firstMissingVisibleWindowAt;
-                if (firstMissing == null) {
-                    firstMissing = Instant.now();
-                    firstMissingVisibleWindowAt = firstMissing;
-                }
-                return Duration.between(firstMissing, Instant.now()).compareTo(VANISHED_WINDOW_GRACE) >= 0;
-            }
-            return Duration.between(startedAt, Instant.now()).compareTo(STARTUP_WINDOW_TIMEOUT) >= 0;
-        }
-
-        private void terminateStaleProcess() {
-            XenonLauncher.MindustryProcess local = process;
-            if (local == null || !local.isAlive()) {
-                return;
-            }
-            Logger.LOG.warning("Terminating windowless Mindustry process " + id + " pid=" + pid());
-            staleTerminated = true;
-            ScheduledFuture<?> monitor = windowMonitor;
-            if (monitor != null) {
-                monitor.cancel(false);
-            }
-            local.destroyForcibly();
         }
 
         private void remember(String line) {

@@ -373,7 +373,7 @@ public final class MindustrySchematicListPane extends BorderPane implements Page
         export.setOnAction(e -> exportAs(s));
         JFXButton delete = FXUtils.newRaisedButton(i18n("button.delete"));
         delete.setOnAction(e -> Schedulers.io().execute(() -> {
-            try {
+            try (var lease = determination.xenon.mindustry.DataLease.acquire(schematicsDir.getParent())) {
                 manager.delete(s.file());
                 Platform.runLater(this::reload);
             } catch (IOException ex) {
@@ -394,7 +394,7 @@ public final class MindustrySchematicListPane extends BorderPane implements Page
         @Nullable java.io.File f = chooser.showOpenDialog(Controllers.getStage());
         if (f == null) return;
         Schedulers.io().execute(() -> {
-            try {
+            try (var lease = determination.xenon.mindustry.DataLease.acquire(schematicsDir.getParent())) {
                 manager.importFile(f.toPath());
                 Platform.runLater(this::reload);
             } catch (IOException ex) {
@@ -413,7 +413,7 @@ public final class MindustrySchematicListPane extends BorderPane implements Page
             return;
         }
         Schedulers.io().execute(() -> {
-            try {
+            try (var lease = determination.xenon.mindustry.DataLease.acquire(schematicsDir.getParent())) {
                 manager.importBase64(s);
                 Platform.runLater(this::reload);
             } catch (IOException ex) {
@@ -460,7 +460,7 @@ public final class MindustrySchematicListPane extends BorderPane implements Page
             List<String> newLabels = SchematicWriter.parseUserLabels(labelsField.getText());
             layout.fireEvent(new DialogCloseEvent());
             Schedulers.io().execute(() -> {
-                try {
+                try (var lease = determination.xenon.mindustry.DataLease.acquire(schematicsDir.getParent())) {
                     manager.updateMetadata(summary.file(), newName, newDesc, newLabels);
                     Platform.runLater(() -> {
                         Controllers.showToast(i18n("xenon.mindustry.schematic.edit.done"));

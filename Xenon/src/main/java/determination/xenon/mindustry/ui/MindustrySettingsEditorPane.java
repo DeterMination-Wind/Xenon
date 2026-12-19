@@ -513,7 +513,8 @@ public final class MindustrySettingsEditorPane extends BorderPane implements Pag
         saving.set(true);
         status.setText(i18n("message.doing"));
         Schedulers.io().execute(() -> {
-            try {
+            try (var lease = determination.xenon.mindustry.DataLease.acquire(dataDir)) {
+                protectSettings();
                 MindustrySettingsBackups.backup(dataDir);
                 MindustrySettingsBin.putValuesOrThrow(dataDir, changed);
                 Platform.runLater(() -> {
@@ -569,7 +570,8 @@ public final class MindustrySettingsEditorPane extends BorderPane implements Pag
         saving.set(true);
         status.setText(i18n("message.doing"));
         Schedulers.io().execute(() -> {
-            try {
+            try (var lease = determination.xenon.mindustry.DataLease.acquire(dataDir)) {
+                protectSettings();
                 Path restored = MindustrySettingsBackups.restoreLatest(dataDir);
                 Platform.runLater(() -> {
                     saving.set(false);
@@ -696,7 +698,7 @@ public final class MindustrySettingsEditorPane extends BorderPane implements Pag
             previewDetails.setText("");
 
             Schedulers.io().execute(() -> {
-                try {
+                try (var lease = determination.xenon.mindustry.DataLease.acquire(sourceDir, dataDir)) {
                     MindustrySettingsCopyService.CopyPreview preview =
                             MindustrySettingsCopyService.preview(sourceDir, dataDir, mode);
                     Platform.runLater(() -> {
@@ -753,7 +755,8 @@ public final class MindustrySettingsEditorPane extends BorderPane implements Pag
         saving.set(true);
         status.setText(i18n("message.doing"));
         Schedulers.io().execute(() -> {
-            try {
+            try (var lease = determination.xenon.mindustry.DataLease.acquire(sourceDir, dataDir)) {
+                protectSettings();
                 MindustrySettingsCopyService.CopyPreview result =
                         MindustrySettingsCopyService.copy(sourceDir, dataDir, mode);
                 Platform.runLater(() -> {
@@ -812,6 +815,13 @@ public final class MindustrySettingsEditorPane extends BorderPane implements Pag
     }
 
     /// Creates and opens the snapshot directory.
+    private void protectSettings() throws IOException {
+        if (repository != null && versionId != null) {
+            determination.xenon.mindustry.save.FullDataBackup.protect(repository.getVersionRoot(versionId),
+                    dataDir, "settings-edit");
+        }
+    }
+
     private void openBackupDirectory() {
         Path dir = MindustrySettingsBackups.backupDir(dataDir);
         try {

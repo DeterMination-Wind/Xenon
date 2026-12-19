@@ -23,12 +23,17 @@ import determination.xenon.mindustry.download.GitHubReleaseClient;
 import determination.xenon.mindustry.server.ServerInstance;
 import determination.xenon.mindustry.server.ServerInstanceManager;
 import determination.xenon.util.logging.Logger;
+import determination.xenon.util.io.FileUtils;
+import determination.xenon.util.io.InstallTransaction;
+import determination.xenon.mindustry.mod.MindustryModParser;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.List;
 import java.util.Objects;
 import java.util.regex.Pattern;
@@ -44,7 +49,7 @@ import java.util.zip.ZipInputStream;
  *   <li>a {@code scriptagent*.jar} mod, dropped at
  *       {@code <dataDir>/mods/scriptagent.jar};</li>
  *   <li>a {@code scriptagent*.zip} bundle, expanded under
- *       {@code <dataDir>/config/scripts/}.</li>
+ *       {@code <dataDir>/scripts/}.</li>
  * </ul>
  * After a successful install the instance's
  * {@link ServerInstance#setScriptAgent(boolean)} flag is flipped on and
@@ -99,33 +104,57 @@ public final class ScriptAgentInstaller {
                     + " has no zip asset matching " + ZIP_PATTERN.pattern());
         }
 
+        install(inst, (jar, zip) -> {
+            client.downloadAsset(jarAsset, jar, null);
+            client.downloadAsset(zipAsset, zip, null);
+        });
+        Logger.LOG.info("ScriptAgent " + release.getTagName() + " installed for server " + serverId);
+    }
+
+    @FunctionalInterface
+    interface Assets {
+        void download(Path jar, Path zip) throws IOException;
+    }
+
+    /// The download can fail after either asset. Publish only a fully verified pair.
+    void install(ServerInstance inst, Assets assets) throws IOException {
+        String serverId = inst.getId();
         Path serverRoot = manager.getServerRoot(serverId);
         Path dataDir = inst.resolveDataDir(serverRoot);
         Path modsDir = dataDir.resolve("mods");
-        Path scriptsDir = dataDir.resolve("config").resolve("scripts");
-        Files.createDirectories(modsDir);
-        Files.createDirectories(scriptsDir);
-
-        Path jarTarget = modsDir.resolve("scriptagent.jar");
-        Logger.LOG.info("Downloading ScriptAgent jar " + jarAsset.getName() + " -> " + jarTarget);
-        client.downloadAsset(jarAsset, jarTarget, null);
-
-        Path zipTmp = Files.createTempFile("xenon-scriptagent-", ".zip");
-        try {
-            Logger.LOG.info("Downloading ScriptAgent scripts " + zipAsset.getName() + " -> " + zipTmp);
-            client.downloadAsset(zipAsset, zipTmp, null);
-            extractZip(zipTmp, scriptsDir);
-        } finally {
-            try {
-                Files.deleteIfExists(zipTmp);
-            } catch (IOException ignored) {
-                // best-effort cleanup
+        Path scriptsDir = dataDir.resolve("scripts");
+        try (InstallTransaction install = new InstallTransaction(serverRoot)) {
+            Path jar = install.directory().resolve("scriptagent.jar");
+            Path zip = install.directory().resolve("scripts.zip");
+            Path scripts = install.directory().resolve("scripts");
+            assets.download(jar, zip);
+            var mod = MindustryModParser.parse(jar);
+            if (mod.getName() == null || mod.getName().isBlank()) throw new IOException("Missing ScriptAgent name");
+            synchronized (manager) {
+                if (manager.get(serverId).orElse(null) != inst || manager.getRunningProcesses().containsKey(serverId))
+                    throw new IOException("Server changed or running: " + serverId);
+                if (Files.exists(scriptsDir)) {
+                    try (var files = Files.walk(scriptsDir)) {
+                        if (files.anyMatch(Files::isSymbolicLink)) throw new IOException("Linked scripts directory");
+                    }
+                    FileUtils.copyDirectory(scriptsDir, scripts);
+                }
+                extractZip(zip, scripts);
+                if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException();
+                Files.createDirectories(modsDir);
+                install.publish(jar, modsDir.resolve("scriptagent.jar"));
+                install.publish(scripts, scriptsDir);
+                boolean previous = inst.isScriptAgent();
+                inst.setScriptAgent(true);
+                try {
+                    manager.save(inst);
+                    install.commit();
+                } catch (IOException | RuntimeException failure) {
+                    inst.setScriptAgent(previous);
+                    throw failure;
+                }
             }
         }
-
-        inst.setScriptAgent(true);
-        manager.save(inst);
-        Logger.LOG.info("ScriptAgent " + release.getTagName() + " installed for server " + serverId);
     }
 
     /** First asset whose {@link GitHubAsset#getName()} matches {@code pattern}. */
@@ -141,9 +170,12 @@ public final class ScriptAgentInstaller {
     }
 
     /** Extract {@code zip} into {@code targetDir}, guarding against zip-slip. */
-    private static void extractZip(Path zip, Path targetDir) throws IOException {
+    static void extractZip(Path zip, Path targetDir) throws IOException {
         Path normRoot = targetDir.toAbsolutePath().normalize();
-        try (InputStream raw = Files.newInputStream(zip);
+        boolean populated = false;
+        Set<Path> extracted = new HashSet<>();
+        try (java.util.zip.ZipFile archive = new java.util.zip.ZipFile(zip.toFile());
+             InputStream raw = Files.newInputStream(zip);
              ZipInputStream zis = new ZipInputStream(raw)) {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
@@ -153,7 +185,7 @@ public final class ScriptAgentInstaller {
                     continue;
                 }
                 Path resolved = normRoot.resolve(name).normalize();
-                if (!resolved.startsWith(normRoot)) {
+                if (!resolved.startsWith(normRoot) || resolved.equals(normRoot)) {
                     throw new IOException("Refusing to extract entry escaping target dir: " + name);
                 }
                 if (entry.isDirectory()) {
@@ -161,10 +193,14 @@ public final class ScriptAgentInstaller {
                 } else {
                     Path parent = resolved.getParent();
                     if (parent != null) Files.createDirectories(parent);
-                    Files.copy(zis, resolved, StandardCopyOption.REPLACE_EXISTING);
+                    if (!extracted.add(resolved) || archive.getEntry(name) == null) throw new IOException("Invalid ScriptAgent entry: " + name);
+                    long bytes = Files.copy(zis, resolved, StandardCopyOption.REPLACE_EXISTING);
+                    if (bytes != archive.getEntry(name).getSize()) throw new IOException("Incomplete script: " + name);
+                    if (name.endsWith(".kts") && bytes > 0 && !Files.readString(resolved).isBlank()) populated = true;
                 }
                 zis.closeEntry();
             }
         }
+        if (!populated) throw new IOException("ScriptAgent archive has no scripts");
     }
 }

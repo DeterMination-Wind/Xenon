@@ -20,30 +20,18 @@ package determination.xenon.mindustry.download;
 import org.jetbrains.annotations.NotNullByDefault;
 
 import java.io.IOException;
-import java.nio.file.FileVisitResult;
+import determination.xenon.mindustry.DataLease;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.SimpleFileVisitor;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.UUID;
 
-/// Reclaims download leftovers that a killed launcher never cleaned up.
-///
-/// <p>Every interrupted transfer leaves a `<name>.part` payload and a
-/// `<name>.part.meta` sidecar next to the target, and a platform-archive
-/// download additionally keeps a whole `_xenon_mindustry_archive` staging
-/// directory. Cancelling cleans those up, but a crash, a forced shutdown or a
-/// Windows "end task" does not, so the files stay forever and quietly consume
-/// the game directory.</p>
-///
-/// <p>Cleanup is deliberately conservative: only files older than
-/// [DEFAULT_MIN_AGE] are eligible, so a download that is still writing its
-/// part file in another thread or process is never deleted. The size budget is
-/// applied oldest-first on top of that age gate, and anything older than
-/// [DEFAULT_HARD_TTL] is removed regardless of the budget.</p>
+/// Reclaim only Xenon-owned download slots in the cache. Never traverse instances.
 @NotNullByDefault
 public final class DownloadScratchCleaner {
 
@@ -77,167 +65,107 @@ public final class DownloadScratchCleaner {
         }
     }
 
-    private DownloadScratchCleaner() {
+    private DownloadScratchCleaner() {}
+
+    /// The URL and destination jointly identify one resumable transfer.
+    static Path workspace(Path cache, Path target, String url) {
+        var key = target.toAbsolutePath().normalize() + "\n" + url;
+        return cache.resolve(MindustryDownloadPolicy.STAGING_DIR_NAME)
+                .resolve(UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8)).toString());
     }
 
-    /// One cleanup pass with the default age gate, hard TTL and size budget.
-    ///
-    /// @param versionsRoot root that holds one directory per installed instance
-    /// @return what was removed; never {@code null}
-    public static Report clean(Path versionsRoot) {
-        return clean(versionsRoot, DEFAULT_MIN_AGE, DEFAULT_HARD_TTL, DEFAULT_MAX_BYTES);
+    /// Reject symlinks and Windows junctions including at the staging root.
+    static boolean plainDirectory(Path path) throws IOException {
+        return Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)
+                && path.toRealPath().equals(path.getParent().toRealPath().resolve(path.getFileName()));
     }
 
-    /// One cleanup pass with explicit limits.
-    ///
-    /// <p>Never follows symbolic links and never throws for an unreadable
-    /// directory: a missing or locked directory simply yields fewer
-    /// candidates.</p>
-    ///
-    /// @param versionsRoot root that holds one directory per installed instance
-    /// @param minAge       scratch younger than this is left alone
-    /// @param hardTtl      scratch older than this is always removed
-    /// @param maxBytes     maximum scratch bytes kept after the pass
-    /// @return what was removed; never {@code null}
-    public static Report clean(Path versionsRoot,
-                               Duration minAge,
-                               Duration hardTtl,
-                               long maxBytes) {
-        if (versionsRoot == null || !Files.isDirectory(versionsRoot)) {
+    /// Caller must hold the slot lease. Restrict writes to this one directory.
+    static void prepare(Path slot) throws IOException {
+        Files.createDirectories(slot.getParent());
+        if (!plainDirectory(slot.getParent())) throw new IOException("Unsafe cache: " + slot);
+        Files.createDirectories(slot);
+        if (!plainDirectory(slot)) throw new IOException("Unsafe download slot: " + slot);
+        for (String name : payloads()) {
+            Path path = slot.resolve(name);
+            if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)
+                    && !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
+                throw new IOException("Unsafe cache entry: " + path);
+        }
+    }
+
+    /// Only these files belong to the downloader.
+    private static List<String> payloads() {
+        return List.of("client.jar", "client.jar" + PART_SUFFIX, "client.jar" + META_SUFFIX,
+                "bundle.zip", "bundle.zip" + PART_SUFFIX, "bundle.zip" + META_SUFFIX);
+    }
+
+    /// Apply normal cache retention.
+    public static Report clean(Path cachesRoot) {
+        return clean(cachesRoot, DEFAULT_MIN_AGE, DEFAULT_HARD_TTL, DEFAULT_MAX_BYTES);
+    }
+
+    /// A slot expires as a unit so sidecars and partial bodies cannot diverge.
+    public static Report clean(Path cachesRoot, Duration minAge, Duration hardTtl, long maxBytes) {
+        List<Candidate> candidates = new ArrayList<>();
+        Path root = cachesRoot.resolve(MindustryDownloadPolicy.STAGING_DIR_NAME);
+        try {
+            if (!plainDirectory(root)) return new Report(0, 0L, 0);
+            try (var slots = Files.newDirectoryStream(root)) {
+                for (Path slot : slots) {
+                    if (!slot.getFileName().toString().matches("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}")) continue;
+                    try {
+                        if (plainDirectory(slot)) candidates.add(inspect(slot));
+                    } catch (IOException ignored) {
+                        // Concurrent completion.
+                    }
+                }
+            }
+        } catch (IOException | java.nio.file.DirectoryIteratorException ignored) {
             return new Report(0, 0L, 0);
         }
-        List<Candidate> candidates = collect(versionsRoot);
         candidates.sort(Comparator.comparingLong(Candidate::lastModified));
-
-        long now = System.currentTimeMillis();
-        long minAgeMillis = Math.max(0L, minAge.toMillis());
-        long hardTtlMillis = Math.max(minAgeMillis, hardTtl.toMillis());
-
-        int deletedFiles = 0;
-        long freedBytes = 0L;
-        long remainingBytes = 0L;
+        long remaining = candidates.stream().mapToLong(Candidate::size).sum();
+        int files = 0, dirs = 0;
+        long freed = 0;
         for (Candidate candidate : candidates) {
-            remainingBytes += candidate.size();
-        }
-
-        List<Path> stagingDirs = new ArrayList<>();
-        for (Candidate candidate : candidates) {
-            long age = now - candidate.lastModified();
-            // A staging archive is purely transient: the next attempt downloads
-            // it again, so a folder left by a crash is reclaimed after the age
-            // gate. A `.part` sidecar can still be resumed across restarts, so
-            // it is kept until the hard TTL or the size budget pushes it out.
-            boolean expired = age >= (candidate.inStaging() ? minAgeMillis : hardTtlMillis);
-            boolean overBudget = remainingBytes > maxBytes && age >= minAgeMillis;
-            if (!expired && !overBudget) continue;
-            try {
-                Files.deleteIfExists(candidate.path());
-                deletedFiles++;
-                freedBytes += candidate.size();
-                remainingBytes -= candidate.size();
+            long age = System.currentTimeMillis() - candidate.lastModified();
+            if (age < minAge.toMillis() || (candidate.resumable() && age < hardTtl.toMillis()
+                    && remaining <= maxBytes)) continue;
+            Path slot = candidate.slot();
+            try (var ignored = DataLease.acquire(slot)) {
+                if (!plainDirectory(root) || !plainDirectory(slot) || !candidate.equals(inspect(slot))) continue;
+                for (String name : payloads()) {
+                    Path path = slot.resolve(name);
+                    if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) continue;
+                    long bytes = Files.size(path);
+                    if (Files.deleteIfExists(path)) {
+                        files++;
+                        remaining -= bytes;
+                        freed += bytes;
+                    }
+                }
+                if (Files.deleteIfExists(slot)) dirs++;
             } catch (IOException ignored) {
-                // Locked by a live download or a scanner; the next pass retries.
-                continue;
-            }
-            if (candidate.inStaging() && !stagingDirs.contains(candidate.stagingDir())) {
-                stagingDirs.add(candidate.stagingDir());
+                // Busy, changed or contains an unrelated file.
             }
         }
+        return new Report(files, freed, dirs);
+    }
 
-        int removedDirs = 0;
-        for (Path staging : stagingDirs) {
-            if (deleteIfEmpty(staging)) {
-                removedDirs++;
-            }
+    /// Recheck age and size after acquiring the writer's lease.
+    private static Candidate inspect(Path slot) throws IOException {
+        long size = 0, modified = 0;
+        boolean resumable = false;
+        for (String name : payloads()) {
+            Path path = slot.resolve(name);
+            if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) continue;
+            size += Files.size(path);
+            modified = Math.max(modified, Files.getLastModifiedTime(path).toMillis());
+            resumable |= name.endsWith(PART_SUFFIX) || name.endsWith(META_SUFFIX);
         }
-        return new Report(deletedFiles, freedBytes, removedDirs);
+        return new Candidate(slot, size, modified, resumable);
     }
 
-    /// Lists every scratch file under the versions root.
-    ///
-    /// @param versionsRoot root to walk
-    /// @return candidates sorted nowhere yet; callers sort by age
-    private static List<Candidate> collect(Path versionsRoot) {
-        List<Candidate> out = new ArrayList<>();
-        try {
-            Files.walkFileTree(versionsRoot, new SimpleFileVisitor<>() {
-                @Override
-                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-                    if (!attrs.isRegularFile()) {
-                        return FileVisitResult.CONTINUE;
-                    }
-                    Path staging = stagingDirOf(file);
-                    if (staging == null && !hasScratchSuffix(file)) {
-                        return FileVisitResult.CONTINUE;
-                    }
-                    out.add(new Candidate(file, staging, attrs.size(), attrs.lastModifiedTime().toMillis()));
-                    return FileVisitResult.CONTINUE;
-                }
-
-                @Override
-                public FileVisitResult visitFileFailed(Path file, IOException exc) {
-                    // A locked or vanishing directory must not abort the pass.
-                    return FileVisitResult.CONTINUE;
-                }
-            });
-        } catch (IOException ignored) {
-            // Unreadable root: report whatever was collected so far.
-        }
-        return out;
-    }
-
-    /// Returns the staging directory that owns {@code file}, or `null`.
-    ///
-    /// @param file file below the versions root
-    /// @return containing `_xenon_mindustry_archive` directory, or `null`
-    private static Path stagingDirOf(Path file) {
-        for (Path part : file) {
-            if (MindustryDownloadPolicy.STAGING_DIR_NAME.equals(part.toString())) {
-                return file.getParent();
-            }
-        }
-        return null;
-    }
-
-    /// Whether the file name is one of the resumable download sidecars.
-    ///
-    /// @param file file to test
-    /// @return whether it ends with `.part` or `.part.meta`
-    private static boolean hasScratchSuffix(Path file) {
-        String name = file.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
-        return name.endsWith(PART_SUFFIX) || name.endsWith(META_SUFFIX);
-    }
-
-    /// Removes a directory when it no longer has any entry.
-    ///
-    /// @param directory staging directory to test
-    /// @return whether it was removed
-    private static boolean deleteIfEmpty(Path directory) {
-        try {
-            Files.deleteIfExists(directory);
-            return true;
-        } catch (IOException ignored) {
-            // Non-empty (a live transfer still owns a file) or locked.
-            return false;
-        }
-    }
-
-    /// One scratch file plus the metadata the pass needs.
-    ///
-    /// @param path         file on disk
-    /// @param stagingDir   owning staging directory, or `null` for a sidecar
-    /// @param size         file size in bytes
-    /// @param lastModified last-modified timestamp in epoch milliseconds
-    private record Candidate(Path path,
-                             Path stagingDir,
-                             long size,
-                             long lastModified) {
-
-        /// Whether this file lives in a platform-archive staging directory.
-        ///
-        /// @return whether a staging directory owns it
-        private boolean inStaging() {
-            return stagingDir != null;
-        }
-    }
+    private record Candidate(Path slot, long size, long lastModified, boolean resumable) {}
 }

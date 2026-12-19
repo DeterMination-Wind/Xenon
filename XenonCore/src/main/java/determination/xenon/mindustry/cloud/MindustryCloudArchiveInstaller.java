@@ -20,6 +20,8 @@ package determination.xenon.mindustry.cloud;
 import determination.xenon.mindustry.cloud.MindustryCloudArchiveManifest.ModEntry;
 import determination.xenon.mindustry.mod.MindustryLocalMod;
 import determination.xenon.mindustry.mod.MindustryModManager;
+import determination.xenon.mindustry.save.DataTransaction;
+import determination.xenon.mindustry.uuid.MindustrySettingsBin;
 import determination.xenon.util.logging.Logger;
 import org.jetbrains.annotations.NotNullByDefault;
 
@@ -62,9 +64,16 @@ public final class MindustryCloudArchiveInstaller {
     /// Maximum total uncompressed size accepted (4 GiB).
     public static final long MAX_TOTAL_BYTES = 4L * 1024 * 1024 * 1024;
 
+    /// Shared write/read ceiling on the uncompressed JSON descriptor.
+    static final int MAX_MANIFEST_BYTES = 16 * 1024 * 1024;
+    private static final List<String> SETTINGS_TREES = List.of("settings.bin", "settings_backup.bin",
+            "settings_backups", "settings-backups");
+    private static final String COMMIT = ".xenon-cloud-commit";
+    private static final String PENDING = ".xenon-cloud-mods.json";
+
     /// Top-level directories that may be restored.
     private static final Set<String> ALLOWED_DIRECTORIES =
-            Set.of("saves", "maps", "schematics", "mods");
+            Set.of("saves", "maps", "schematics", "assetCache", "mods");
 
     /// Windows device names that can never be used as file or directory names.
     private static final Set<String> WINDOWS_DEVICE_NAMES = Set.of(
@@ -109,15 +118,14 @@ public final class MindustryCloudArchiveInstaller {
             throws IOException {
         MindustryCloudArchiveManifest manifest = readManifest(archive);
         Files.createDirectories(dataDir);
-        Path staging = dataDir.resolve(".xenon-cloud-staging-" + System.nanoTime());
+        Path staging = Files.createTempDirectory(dataDir, ".xenon-cloud-staging-");
         Path backup = backupRoot.resolve(backupName(Instant.now()));
         try {
-            Files.createDirectories(staging);
             extract(archive, staging);
             verifyHashes(staging, manifest);
             MindustryCloudManifestInstaller.rejectUndeclaredFiles(staging, manifest.files());
             backupExisting(dataDir, backup);
-            replaceTrees(staging, dataDir);
+            replaceTrees(staging, dataDir, manifest);
             return new RestoreResult(manifest, backup, missingMods(dataDir, manifest));
         } finally {
             deleteTree(staging);
@@ -136,8 +144,9 @@ public final class MindustryCloudArchiveInstaller {
                 throw new IOException("cloud archive has no manifest");
             }
             try (InputStream input = zip.getInputStream(entry)) {
-                return MindustryCloudArchiveManifest.parse(
-                        new String(input.readAllBytes(), StandardCharsets.UTF_8));
+                byte[] descriptor = input.readNBytes(MAX_MANIFEST_BYTES + 1);
+                if (descriptor.length > MAX_MANIFEST_BYTES) throw new IOException("Oversized cloud manifest");
+                return MindustryCloudArchiveManifest.parse(new String(descriptor, StandardCharsets.UTF_8));
             } catch (IllegalArgumentException e) {
                 throw new IOException("cloud archive manifest is invalid: " + e.getMessage(), e);
             }
@@ -152,6 +161,7 @@ public final class MindustryCloudArchiveInstaller {
         int entries = 0;
         long declaredTotal = 0;
         long copiedTotal = 0;
+        Set<Path> names = new HashSet<>();
         try (ZipFile zip = new ZipFile(archive.toFile())) {
             var enumeration = zip.entries();
             while (enumeration.hasMoreElements()) {
@@ -161,6 +171,9 @@ public final class MindustryCloudArchiveInstaller {
                 }
                 String name = entry.getName();
                 validateEntryName(name);
+                if (!names.add(staging.resolve(name).normalize())) {
+                    throw new IOException("Duplicate cloud archive entry: " + name);
+                }
                 if (entry.isDirectory()) {
                     continue;
                 }
@@ -170,6 +183,7 @@ public final class MindustryCloudArchiveInstaller {
                 }
                 declaredTotal += declaredSize;
                 if (MindustryCloudArchiveManifest.ENTRY_NAME.equals(name)) {
+                    copiedTotal += declaredSize;
                     continue;
                 }
                 Path target = staging.resolve(name).normalize();
@@ -189,6 +203,9 @@ public final class MindustryCloudArchiveInstaller {
                         copiedTotal += read;
                         output.write(buffer, 0, read);
                     }
+                }
+                if (name.startsWith("mods/") && entry.getLastModifiedTime() != null) {
+                    Files.setLastModifiedTime(target, entry.getLastModifiedTime());
                 }
             }
         }
@@ -267,16 +284,19 @@ public final class MindustryCloudArchiveInstaller {
     /// Verifies the extracted files against the manifest hashes.
     private static void verifyHashes(Path staging, MindustryCloudArchiveManifest manifest)
             throws IOException {
+        Set<Path> seen = new HashSet<>();
+        if (manifest.files().isEmpty()) throw new IOException("Empty cloud archive");
         for (MindustryCloudArchiveManifest.FileEntry expected : manifest.files()) {
+            if (!seen.add(staging.resolve(expected.path()).normalize())) {
+                throw new IOException("Duplicate cloud archive path: " + expected.path());
+            }
             verifyEntry(staging, expected);
         }
     }
 
     /// Verifies one staged file against its manifest entry.
     ///
-    /// The file must exist inside `staging`; a non-negative expected size and a
-    /// non-blank expected hash are enforced, while negative/blank values mean
-    /// "not recorded".
+    /// Every staged file requires both an exact byte count and a nonblank hash.
     ///
     /// @param staging  directory holding the extracted files
     /// @param expected manifest entry to check
@@ -294,11 +314,10 @@ public final class MindustryCloudArchiveInstaller {
             throw new IOException("cloud archive is missing " + expected.path());
         }
         long size = Files.size(file);
-        if (expected.size() >= 0 && size != expected.size()) {
+        if (size != expected.size()) {
             throw new IOException("cloud archive size mismatch for " + expected.path());
         }
-        if (!expected.sha256().isBlank()
-                && !expected.sha256().equalsIgnoreCase(sha256(file))) {
+        if (expected.sha256().isBlank() || !expected.sha256().equalsIgnoreCase(sha256(file))) {
             throw new IOException("cloud archive hash mismatch for " + expected.path());
         }
     }
@@ -323,57 +342,97 @@ public final class MindustryCloudArchiveInstaller {
 
     /// Copies existing top-level data into the backup directory.
     static void backupExisting(Path dataDir, Path backup) throws IOException {
-        boolean copied = false;
-        for (String directory : ALLOWED_DIRECTORIES) {
-            Path source = dataDir.resolve(directory);
+        DataTransaction.check(dataDir);
+        Files.createDirectories(backup);
+        List<String> local = new ArrayList<>(ALLOWED_DIRECTORIES);
+        local.addAll(SETTINGS_TREES);
+        local.add(PENDING);
+        for (String name : local) {
+            Path source = dataDir.resolve(name);
+            if (Files.notExists(source, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+            if (Files.isSymbolicLink(source)) throw new IOException("Cannot replace linked data: " + source);
             if (Files.isDirectory(source)) {
-                copyTree(source, backup.resolve(directory));
-                copied = true;
+                copyTree(source, backup.resolve(name));
+            } else {
+                Files.copy(source, backup.resolve(name));
             }
-        }
-        Path settings = dataDir.resolve("settings.bin");
-        if (Files.isRegularFile(settings)) {
-            Files.createDirectories(backup);
-            Files.copy(settings, backup.resolve("settings.bin"),
-                    StandardCopyOption.REPLACE_EXISTING);
-            copied = true;
-        }
-        if (!copied) {
-            Files.createDirectories(backup);
         }
     }
 
     /// Prepare all merges before moving live data. The enclosing installer has
-    /// already verified staging and taken a persistent protection snapshot.
-    static void replaceTrees(Path staging, Path dataDir) throws IOException {
-        Path saves = staging.resolve("saves");
+    /// Check before every launch, even offline or after switching off cloud sync.
+    public static List<String> pendingMods(Path dataDir) throws IOException {
+        Path transaction = dataDir.resolve(COMMIT);
+        if (!Files.notExists(transaction)) {
+            throw new IOException("Incomplete cloud restore. Previous files: " + Files.readString(transaction));
+        }
+        Path marker = dataDir.resolve(PENDING);
+        if (Files.notExists(marker)) return List.of();
+        try {
+            MindustryCloudArchiveManifest expected = MindustryCloudArchiveManifest.parse(Files.readString(marker));
+            List<String> missing = unmatchedMods(dataDir, expected);
+            if (missing.isEmpty()) Files.delete(marker);
+            return missing;
+        } catch (IllegalArgumentException failed) {
+            throw new IOException("Cannot verify pending Mod requirements: " + marker, failed);
+        }
+    }
+
+    /// The archive covers complete trees. An absent tree is empty. Local backups
+    /// stay outside the snapshot, as does the asset cache in legacy ZIPs.
+    static void replaceTrees(Path staging, Path dataDir, MindustryCloudArchiveManifest manifest)
+            throws IOException {
+        List<String> trees = new ArrayList<>(List.of("saves", "maps", "schematics", "mods"));
+        if (manifest.schema() >= 2 || Files.exists(staging.resolve("assetCache"))) trees.add("assetCache");
+        for (String tree : trees) Files.createDirectories(staging.resolve(tree));
         Path backups = dataDir.resolve("saves/backups");
-        if (Files.isDirectory(saves) && Files.isDirectory(backups)) {
-            copyTree(backups, saves.resolve("backups"));
+        if (Files.isDirectory(backups)) copyTree(backups, staging.resolve("saves/backups"));
+        // The game's own recovery logic must not substitute an older profile for
+        // this generation. Old recovery files remain in the protection backup.
+        MindustrySettingsBin.read(staging);
+        if (Files.exists(staging.resolve("settings.bin"))) {
+            Files.copy(staging.resolve("settings.bin"), staging.resolve("settings_backup.bin"));
         }
-        Path mods = staging.resolve("mods");
-        if (Files.isDirectory(mods) && Files.isDirectory(dataDir.resolve("mods"))) {
-            // The cloud only includes some Mod binaries. Keep local files that
-            // have no replacement and overlay the verified snapshot on top.
-            Path merged = Files.createTempDirectory(staging, ".merged-");
-            copyTree(dataDir.resolve("mods"), merged);
-            copyTree(mods, merged);
-            deleteTree(mods);
-            Files.move(merged, mods);
+        trees.addAll(SETTINGS_TREES);
+        // Legacy archives may omit public Mods. Only reuse byte-identical originals.
+        for (ModEntry entry : manifest.mods()) {
+            if (entry.packed() || entry.sha256().isBlank()) continue;
+            Path localMods = dataDir.resolve("mods");
+            if (!Files.isDirectory(localMods)) break;
+            try (Stream<Path> stream = Files.list(localMods)) {
+                for (Path path : stream.filter(Files::isRegularFile).toList()) {
+                    Path destination = staging.resolve("mods").resolve(path.getFileName());
+                    if (!Files.exists(destination) && entry.sha256().equalsIgnoreCase(sha256(path))) {
+                        Files.copy(path, destination);
+                        break;
+                    }
+                }
+            }
         }
+        Path transaction = dataDir.resolve(COMMIT);
+        if (!Files.notExists(transaction)) throw new IOException("Unfinished cloud restore: " + transaction);
         Path previous = Files.createTempDirectory(dataDir, ".xenon-cloud-previous-");
+        Path pending = dataDir.resolve(PENDING);
+        Files.writeString(transaction, previous.toString(), java.nio.file.StandardOpenOption.CREATE_NEW);
         List<String> moved = new ArrayList<>();
         try {
-            for (String name : List.of("saves", "maps", "schematics", "settings.bin", "mods")) {
+            for (String name : trees) {
                 Path source = staging.resolve(name);
-                if (!Files.exists(source)) continue;
                 Path target = dataDir.resolve(name);
                 if (Files.exists(target)) {
                     Files.move(target, previous.resolve(name));
                 }
                 moved.add(name);
-                Files.move(source, target);
+                if (Files.exists(source)) Files.move(source, target);
             }
+            if (Files.exists(pending)) {
+                Files.move(pending, previous.resolve(PENDING));
+            }
+            moved.add(PENDING);
+            if (!manifest.mods().isEmpty()) {
+                Files.writeString(pending, manifest.toJson().toString(), java.nio.file.StandardOpenOption.CREATE_NEW);
+            }
+            Files.delete(transaction);
         } catch (IOException | RuntimeException failed) {
             for (int index = moved.size() - 1; index >= 0; index--) {
                 String name = moved.get(index);
@@ -392,6 +451,7 @@ public final class MindustryCloudArchiveInstaller {
             if (failed.getSuppressed().length > 0) {
                 throw new IOException("Incomplete cloud rollback; original files retained at " + previous, failed);
             }
+            Files.deleteIfExists(transaction);
             Files.deleteIfExists(previous);
             throw failed;
         }
@@ -482,6 +542,7 @@ public final class MindustryCloudArchiveInstaller {
             paths = stream.sorted(Comparator.comparing(Path::toString)).toList();
         }
         for (Path path : paths) {
+            if (Files.isSymbolicLink(path)) throw new IOException("Linked game data: " + path);
             Path relative = source.relativize(path);
             Path destination = target.resolve(relative.toString());
             if (Files.isDirectory(path)) {

@@ -63,7 +63,8 @@ public final class MindustrySettingsCopyServiceTest {
                 "planet-serpulo-unlocked",
                 "research-duo",
                 "last-planet",
-                "last-sector"
+                "turn", "utimei", "last-sector-save", "save-0-name", "save-0-autosave",
+                "foo-s-1-info", "launch-resources-seq", "last-sector"
         );
         for (String key : excluded) {
             assertTrue(MindustrySettingsCopyService.isExcluded(key),

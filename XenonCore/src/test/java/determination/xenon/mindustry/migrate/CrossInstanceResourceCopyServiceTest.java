@@ -17,11 +17,13 @@
  */
 package determination.xenon.mindustry.migrate;
 
+import determination.xenon.mindustry.DataLease;
 import determination.xenon.mindustry.trash.MindustryTrashService;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -218,5 +220,51 @@ public final class CrossInstanceResourceCopyServiceTest {
         assertEquals("keep-old", Files.readString(dst.resolve("old.msav")));
         assertFalse(Files.exists(dst.resolve("a.msav")));
         assertEquals(0, new MindustryTrashService(trashRoot).list().size());
+    }
+
+    /// A live source can write a save while the target can still be empty.
+    @Test
+    public void resourceCopyNeedsBothDataLeases(@TempDir Path root) throws IOException {
+        Path source = Files.createDirectories(root.resolve("source/saves"));
+        Path target = root.resolve("target/saves");
+        Path save = Files.writeString(source.resolve("0.msav"), "campaign");
+        var plan = CrossInstanceResourceCopyService.plan(source, target,
+                CrossInstanceResourceCopyService.ResourceKind.SAVES, List.of(save),
+                CrossInstanceResourceCopyService.CopyMode.FILL);
+        for (Path busy : List.of(source.getParent(), target.getParent())) {
+            try (var lease = DataLease.acquire(busy)) {
+                assertThrows(IOException.class, () -> CrossInstanceResourceCopyService.execute(plan, root));
+            }
+        }
+        assertFalse(Files.exists(target));
+    }
+
+    /// A file missing from the confirmed preview cannot become a replacement or eviction.
+    @Test
+    public void replacementAndOverwriteRejectLateFiles(@TempDir Path root) throws IOException {
+        Path source = Files.createDirectories(root.resolve("source/saves"));
+        Path target = Files.createDirectories(root.resolve("target/saves"));
+        Path save = Files.writeString(source.resolve("0.msav"), "source");
+        for (var mode : List.of(CrossInstanceResourceCopyService.CopyMode.OVERWRITE,
+                CrossInstanceResourceCopyService.CopyMode.UPDATE)) {
+            var plan = CrossInstanceResourceCopyService.plan(source, target,
+                    CrossInstanceResourceCopyService.ResourceKind.SAVES, List.of(save), mode);
+            Path concurrent = Files.writeString(target.resolve("0.msav"), "other");
+            assertFalse(CrossInstanceResourceCopyService.execute(plan, root).isSuccess());
+            assertEquals("other", Files.readString(concurrent));
+            Files.delete(concurrent);
+        }
+    }
+
+    @Test
+    public void emptySelectionCannotEvictAllSaves(@TempDir Path root) throws IOException {
+        Path source = Files.createDirectories(root.resolve("source/saves"));
+        Path target = Files.createDirectories(root.resolve("target/saves"));
+        Path save = Files.writeString(target.resolve("0.msav"), "destination");
+        var plan = CrossInstanceResourceCopyService.plan(source, target,
+                CrossInstanceResourceCopyService.ResourceKind.SAVES, List.of(source.resolve("gone.msav")),
+                CrossInstanceResourceCopyService.CopyMode.OVERWRITE);
+        assertThrows(IOException.class, () -> CrossInstanceResourceCopyService.execute(plan, root));
+        assertEquals("destination", Files.readString(save));
     }
 }

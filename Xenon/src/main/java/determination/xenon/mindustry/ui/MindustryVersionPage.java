@@ -142,6 +142,8 @@ public final class MindustryVersionPage extends DecoratorAnimatedPage implements
         VBox.setVgrow(sideBar, Priority.ALWAYS);
 
         AdvancedListBox toolbar = new AdvancedListBox()
+                .addNavigationDrawerItem(i18n("xenon.game_update.title"), SVG.CHECK,
+                        () -> GameUpdateDialog.show(repo, version))
                 .addNavigationDrawerItem(i18n("version.launch.test"), SVG.ROCKET_LAUNCH, this::launch)
                 .addNavigationDrawerItem(i18n("settings.game.exploration"), SVG.FOLDER_OPEN, () -> FXUtils.openFolder(workingDirectory))
                 .addNavigationDrawerItem(i18n("xenon.mindustry.migrate.button"), SVG.CONTENT_COPY, this::migrateFromInstance)
@@ -152,7 +154,7 @@ public final class MindustryVersionPage extends DecoratorAnimatedPage implements
                 .addNavigationDrawerItem(i18n("xenon.group.title"), SVG.FOLDER_OPEN, this::editGroup)
                 .addNavigationDrawerItem(i18n("version.manage.remove"), SVG.DELETE, this::deleteVersion);
         toolbar.getStyleClass().add("advanced-list-box-clear-padding");
-        FXUtils.setLimitHeight(toolbar, 40 * 9 + 12 * 2);
+        FXUtils.setLimitHeight(toolbar, 40 * 10 + 12 * 2);
 
         setLeft(sideBar, toolbar);
         if (beV9) {
@@ -290,7 +292,7 @@ public final class MindustryVersionPage extends DecoratorAnimatedPage implements
         Path target = file.toPath();
         Schedulers.io().execute(() -> {
             try {
-                var options = MindustryLaunchService.buildLaunchOptions(
+                var options = MindustryLaunchService.scriptOptions(
                         MindustryImportFlow.repositoryForVersion(version), version);
                 if (windows) {
                     MindustryLaunchScriptWriter.writeWindows(target, options);
@@ -317,8 +319,13 @@ public final class MindustryVersionPage extends DecoratorAnimatedPage implements
             try {
                 XenonGameRepository repository = MindustryImportFlow.repositoryForVersion(version);
                 Path root = repository.getVersionRoot(version);
-                new MindustryTrashService(repository.getVersionsRoot().getParent())
-                        .trash(root, "instance");
+                Path data = MindustryLaunchSaveService.resolveLaunchDataDir(root, version);
+                if (!MindustryRoutes.reserveEdit(root, data)) throw new java.io.IOException(i18n("xenon.mindustry.launch.data_busy"));
+                try {
+                    new MindustryTrashService(repository.getVersionsRoot().getParent()).trash(root, "instance");
+                } finally {
+                    MindustryRoutes.finishPreparation(root, data);
+                }
                 repository.refresh();
                 Platform.runLater(() -> {
                     Controllers.showToast(i18n("message.success"));

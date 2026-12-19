@@ -39,7 +39,7 @@ public record MindustryCloudArchiveManifest(int schema, String gameVersion, int 
                                             List<FileEntry> files) {
 
     /// Current manifest schema.
-    public static final int SCHEMA = 1;
+    public static final int SCHEMA = 2;
 
     /// Manifest entry name inside the archive.
     public static final String ENTRY_NAME = "xenon-cloud.json";
@@ -139,7 +139,7 @@ public record MindustryCloudArchiveManifest(int schema, String gameVersion, int 
             throw new IllegalArgumentException("archive manifest is not valid JSON", e);
         }
         int schema = (int) longOf(root, "schema", 0);
-        if (schema != SCHEMA) {
+        if (schema != 1 && schema != SCHEMA) {
             throw new IllegalArgumentException("unsupported archive manifest schema " + schema);
         }
         String gameVersion = stringOf(root, "game_version");
@@ -153,17 +153,20 @@ public record MindustryCloudArchiveManifest(int schema, String gameVersion, int 
         List<ModEntry> mods = new ArrayList<>();
         JsonArray modArray = arrayOf(root, "mods");
         for (JsonElement element : modArray) {
-            if (!element.isJsonObject()) continue;
+            if (!element.isJsonObject()) throw new IllegalArgumentException("invalid archive entry");
             JsonObject object = element.getAsJsonObject();
             mods.add(new ModEntry(stringOf(object, "id"), stringOf(object, "name"),
                     stringOf(object, "version"), stringOf(object, "sha256"),
                     boolOf(object, "packed", false), stringOf(object, "file_name"),
                     boolOf(object, "enabled", true)));
         }
+        if (!root.has("files") || !root.get("files").isJsonArray()) {
+            throw new IllegalArgumentException("missing archive file list");
+        }
         List<FileEntry> files = new ArrayList<>();
         JsonArray fileArray = arrayOf(root, "files");
         for (JsonElement element : fileArray) {
-            if (!element.isJsonObject()) continue;
+            if (!element.isJsonObject()) throw new IllegalArgumentException("invalid archive entry");
             JsonObject object = element.getAsJsonObject();
             files.add(new FileEntry(stringOf(object, "path"), longOf(object, "size", 0),
                     stringOf(object, "sha256")));

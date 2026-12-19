@@ -25,6 +25,11 @@ internal static class XenonBootstrap
         {
             string executablePath = GetExecutablePath();
             PayloadFooter footer = PayloadFooter.Read(executablePath);
+            if (args.Length == 2 && args[0] == "--bootstrap-apply-to")
+            {
+                ApplyUpdate(executablePath, footer, Path.GetFullPath(args[1]));
+                return 0;
+            }
             string executableDirectory = Path.GetDirectoryName(executablePath);
             string bundleDirectory = Path.Combine(executableDirectory, BundleDirectoryName);
             string launcherPath = EnsureBundle(executablePath, footer, bundleDirectory);
@@ -43,7 +48,7 @@ internal static class XenonBootstrap
                 return 0;
             }
 
-            LaunchLauncher(launcherPath, forwardedArguments);
+            LaunchLauncher(launcherPath, forwardedArguments, executablePath, null).Dispose();
             return 0;
         }
         catch (Exception exception)
@@ -426,7 +431,125 @@ internal static class XenonBootstrap
         }
     }
 
-    private static void LaunchLauncher(string launcherPath, string[] arguments)
+    // The downloaded bootstrap runs outside the installed bundle. A helper
+    // running its bundled JVM would prevent Windows from replacing that tree.
+    private static void ApplyUpdate(string executable, PayloadFooter footer, string target)
+    {
+        string work = Path.GetFullPath(Environment.GetEnvironmentVariable("XENON_UPDATE_WORK"));
+        string directory = Path.GetDirectoryName(target);
+        if (!String.Equals(directory, Path.GetDirectoryName(work), StringComparison.OrdinalIgnoreCase)
+                || !Path.GetFileName(work).StartsWith(".xenon-update-", StringComparison.Ordinal)
+                || !String.Equals(Path.GetExtension(target), ".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new IOException("Invalid launcher update destination.");
+        }
+        string expected = Environment.GetEnvironmentVariable("XENON_UPDATE_SHA");
+        string staged = Path.Combine(work, "next.exe");
+        string backup = Path.Combine(work, "previous.exe");
+        string ready = Path.Combine(work, "ready");
+        PayloadFooter.Read(target);
+        using (Process previous = Process.GetProcessById(Int32.Parse(Environment.GetEnvironmentVariable("XENON_UPDATE_PARENT"))))
+        {
+            File.Copy(executable, staged);
+            using (SHA256 sha = SHA256.Create())
+            using (FileStream input = File.OpenRead(staged))
+            {
+                string actual = BitConverter.ToString(sha.ComputeHash(input)).Replace("-", "");
+                if (!String.Equals(expected, actual, StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("Launcher changed before installation.");
+            }
+            // A full rollback image must be available before we ask the old window to exit.
+            File.Copy(target, backup);
+            if (!SameFileContents(target, backup)) throw new IOException("Cannot back up installed launcher.");
+            using (File.Create(Path.Combine(work, "waiting"))) {}
+            if (!previous.WaitForExit(30000)) throw new IOException("Previous launcher is still running.");
+        }
+        // Keep the installed entry point intact on replacement failure. The
+        // previous executable retains the entire payload for cold recovery.
+        if (!SameFileContents(target, backup)) throw new IOException("Installed launcher changed during update.");
+        Process child = null;
+        try
+        {
+            ReplaceWithRetry(staged, target);
+            string launcher = EnsureBundle(target, footer, Path.Combine(directory, BundleDirectoryName));
+            child = LaunchLauncher(launcher, new string[] { "--new-instance" }, target, ready);
+            Stopwatch timer = Stopwatch.StartNew();
+            while (!child.WaitForExit(100) && timer.ElapsedMilliseconds < 120000)
+            {
+                if (File.Exists(ready)) return;
+            }
+            throw new IOException("Updated launcher did not confirm startup.");
+        }
+        catch
+        {
+            try
+            {
+                if (child != null && !child.HasExited)
+                {
+                    child.Kill();
+                    child.WaitForExit(10000);
+                }
+            }
+            finally
+            {
+                if (!File.Exists(target)) File.Move(backup, target);
+                else if (!SameFileContents(target, backup)) ReplaceWithRetry(backup, target);
+                var restart = new ProcessStartInfo { FileName = target, UseShellExecute = false, WorkingDirectory = directory };
+                ClearUpdateEnvironment(restart);
+                Process.Start(restart);
+            }
+            throw;
+        }
+        finally
+        {
+            if (child != null) child.Dispose();
+        }
+    }
+
+    private static bool SameFileContents(string first, string second)
+    {
+        using (SHA256 sha = SHA256.Create())
+        using (FileStream left = File.OpenRead(first))
+        using (FileStream right = File.OpenRead(second))
+        {
+            return left.Length == right.Length &&
+                BitConverter.ToString(sha.ComputeHash(left)) == BitConverter.ToString(sha.ComputeHash(right));
+        }
+    }
+
+    // Windows may hold the executable briefly after its owning process exits.
+    private static void ReplaceWithRetry(string source, string target)
+    {
+        Stopwatch timer = Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                File.Replace(source, target, null);
+                return;
+            }
+            catch (IOException)
+            {
+                if (timer.ElapsedMilliseconds >= 30000 || !File.Exists(source) || !File.Exists(target)) throw;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                if (timer.ElapsedMilliseconds >= 30000) throw;
+            }
+            Thread.Sleep(200);
+        }
+    }
+
+    private static void ClearUpdateEnvironment(ProcessStartInfo startInfo)
+    {
+        startInfo.EnvironmentVariables.Remove("XENON_UPDATE_PARENT");
+        startInfo.EnvironmentVariables.Remove("XENON_UPDATE_WORK");
+        startInfo.EnvironmentVariables.Remove("XENON_UPDATE_SHA");
+        startInfo.EnvironmentVariables.Remove("XENON_UPDATE_VERSION");
+        startInfo.EnvironmentVariables.Remove("XENON_UPDATE_READY");
+    }
+
+    private static Process LaunchLauncher(string launcherPath, string[] arguments, string executable, string ready)
     {
         ProcessStartInfo startInfo = new ProcessStartInfo
         {
@@ -436,11 +559,19 @@ internal static class XenonBootstrap
             Arguments = BuildArgumentString(arguments)
         };
 
+        startInfo.EnvironmentVariables["XENON_BOOTSTRAP_EXE"] = executable;
+        ClearUpdateEnvironment(startInfo);
+        if (ready != null)
+        {
+            startInfo.EnvironmentVariables["XENON_UPDATE_READY"] = ready;
+            startInfo.EnvironmentVariables["XENON_UPDATE_VERSION"] = Environment.GetEnvironmentVariable("XENON_UPDATE_VERSION");
+        }
         Process process = Process.Start(startInfo);
         if (process == null)
         {
             throw new IOException("Failed to start extracted Xenon launcher.");
         }
+        return process;
     }
 
     private static string BuildArgumentString(string[] arguments)

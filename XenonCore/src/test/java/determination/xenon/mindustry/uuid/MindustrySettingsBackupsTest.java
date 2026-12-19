@@ -60,6 +60,18 @@ public final class MindustrySettingsBackupsTest {
         assertTrue(MindustrySettingsBackups.list(tempDir).isEmpty());
     }
 
+    /// Rotation and recovery must agree on which names Xenon owns.
+    @Test
+    public void preservesUnrelatedSettingsFiles(@TempDir Path dir) throws IOException {
+        Path folder = Files.createDirectories(MindustrySettingsBackups.backupDir(dir));
+        Path foreign = Files.writeString(folder.resolve("settings-personal.bin"), "user");
+        Files.setLastModifiedTime(foreign, FileTime.fromMillis(1000));
+        MindustrySettingsBin.putValuesOrThrow(dir, Map.of("name", "new"));
+        for (int i = 0; i < 12; i++) MindustrySettingsBackups.backup(dir);
+        assertEquals("user", Files.readString(foreign));
+        assertTrue(!MindustrySettingsBackups.list(dir).contains(foreign));
+    }
+
     /// Rotation keeps the ten newest snapshots and deletes the rest.
     @Test
     public void keepsOnlyTenNewestSnapshots(@TempDir Path tempDir) throws IOException {

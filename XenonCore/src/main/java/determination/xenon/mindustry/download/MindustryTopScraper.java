@@ -180,6 +180,7 @@ public final class MindustryTopScraper {
     }
 
     private static int extractBuild(VersionVariant variant, String tag, String filename) {
+        if (variant == VersionVariant.MINDUSTRY_X) return MindustryXVersionList.extractBuild(tag, filename);
         if (variant == VersionVariant.BE) {
             // BE tag = bare integer (e.g. "27085").
             return largestInt(tag);

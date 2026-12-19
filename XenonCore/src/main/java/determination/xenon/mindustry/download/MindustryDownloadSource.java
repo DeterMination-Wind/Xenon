@@ -259,7 +259,20 @@ public enum MindustryDownloadSource {
     /// @param url artifact URL, possibly `null` or empty
     /// @return `true` when this tier may fetch `url`
     public boolean allowsArtifactUrl(@Nullable String url) {
-        return !isFileStationUrl(url) || allowsDomesticArtifacts();
+        if (this != OFFICIAL_ONLY) return url != null && !url.isBlank();
+        if (url == null) return false;
+        try {
+            var uri = java.net.URI.create(url);
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getRawUserInfo() != null ||
+                    (uri.getPort() != -1 && uri.getPort() != 443) || uri.getHost() == null) return false;
+            return switch (uri.getHost().toLowerCase(java.util.Locale.ROOT)) {
+                case "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com",
+                     "github-releases.githubusercontent.com" -> true;
+                default -> false;
+            };
+        } catch (IllegalArgumentException malformed) {
+            return false;
+        }
     }
 
     /// Whether a URL points at the 像素工厂文件站 file host.

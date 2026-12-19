@@ -325,4 +325,14 @@ public final class MindustryDownloadSourceTest {
             MindustryDownloadSource.setCurrent(previous);
         }
     }
+
+    @Test
+    void officialOnlyRestrictsOriginAndRedirects() {
+        var source = MindustryDownloadSource.OFFICIAL_ONLY;
+        assertTrue(source.allowsArtifactUrl("https://release-assets.githubusercontent.com/a"));
+        for (String url : List.of("https://alist.example.invalid/file", "http://github.com/owner/repo",
+                "https://github.com@mirror.invalid/x", "https://github.com.evil.invalid/a",
+                "https://github.com:8888/a", "file:///tmp/game.jar"))
+            assertFalse(source.allowsArtifactUrl(url), url);
+    }
 }

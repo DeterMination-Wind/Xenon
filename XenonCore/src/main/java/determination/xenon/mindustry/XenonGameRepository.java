@@ -25,6 +25,8 @@ import com.google.gson.JsonParser;
 import determination.xenon.mindustry.cloud.MindustryCloudSyncBaseline;
 import determination.xenon.mindustry.playtime.MindustryPlaytimeStore;
 import determination.xenon.mindustry.save.MindustryLaunchSaveService;
+import determination.xenon.mindustry.save.FullDataBackup;
+import determination.xenon.mindustry.migrate.InstanceDataMigration;
 import determination.xenon.util.io.FileUtils;
 import determination.xenon.util.logging.Logger;
 import determination.xenon.util.platform.OperatingSystem;
@@ -266,7 +268,8 @@ public final class XenonGameRepository {
             try {
                 Files.move(staged, json, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } catch (AtomicMoveNotSupportedException unsupported) {
-                Files.move(staged, json, StandardCopyOption.REPLACE_EXISTING);
+                // Never remove an existing manifest before its replacement has committed.
+                Files.move(staged, json);
             }
         } finally {
             Files.deleteIfExists(staged);
@@ -344,8 +347,8 @@ public final class XenonGameRepository {
                 version.setName(to);
             }
             renameJarIfNeeded(targetRoot, version, sourceId, to);
-            deleteLegacyManifestCopy(targetRoot, sourceId);
             save(version);
+            deleteLegacyManifestCopy(targetRoot, sourceId);
             versions.remove(sourceId);
             versions.put(to, version);
             return true;
@@ -354,6 +357,14 @@ public final class XenonGameRepository {
                     + sourceId + " to " + to, ex);
             version.setId(previousId);
             version.setName(previousName);
+            if (!java.util.Objects.equals(version.getJarPath(), previousJarPath)) {
+                Path renamed = version.resolveJar(targetRoot);
+                try {
+                    Files.move(renamed, renamed.resolveSibling(sourceId + ".jar"));
+                } catch (IOException failure) {
+                    Logger.LOG.warning("Failed to restore renamed game JAR " + renamed, failure);
+                }
+            }
             version.setJarPath(previousJarPath);
             try {
                 if (Files.exists(targetRoot) && !Files.exists(sourceRoot)) {
@@ -369,16 +380,9 @@ public final class XenonGameRepository {
     /// Copies an installed instance to a new id, optionally taking the game
     /// data directory and the player settings with it.
     ///
-    /// The new instance always receives a copy of the instance root (jar,
-    /// mods, saves, schematics and the launcher's own files). Only the data
-    /// directory that lives inside the root is controlled by {@code copyData}:
-    /// `GLOBAL` and `CUSTOM` policies keep the data directory outside the
-    /// instance root, so nothing outside the root is ever copied and the copy
-    /// shares the same data directory as the source. `settings.bin` is part of
-    /// the data directory and is skipped when {@code copySettings} is false.
-    ///
-    /// ZIP archives, their working trees and recovery copies are also instance
-    /// data. A copy always starts detached from the source cloud slot.
+    /// The destination always has isolated data. Optional data comes from the
+    /// active runtime, including custom and shared roots. Identity removal also
+    /// excludes old recovery paths and the source ZIP. Cloud slots are detached.
     ///
     /// A `xenon-playtime.jsonl` playtime journal is treated as game data as
     /// well, so a copy without data starts with a fresh playtime history. An
@@ -387,8 +391,8 @@ public final class XenonGameRepository {
     ///
     /// @param fromId the source instance id
     /// @param toId the new instance id; must be valid, unused and different
-    /// @param copyData whether to copy the in-root game data directory
-    /// @param copySettings whether to keep `settings.bin` when data is copied
+    /// @param copyData whether to copy the active game data directory
+    /// @param copySettings whether to retain player identity and server list
     /// @return the persisted copy of the source instance
     /// @throws IOException when validation fails or the copy cannot be written;
     ///                     a partially written target directory is removed
@@ -427,57 +431,66 @@ public final class XenonGameRepository {
             throw new IOException("Mindustry instance directory already exists: " + targetRoot);
         }
 
-        try {
-            // The predicate receives native separators on Windows, so normalize
-            // before matching the data-directory prefixes.
+        Path active = MindustryLaunchSaveService.resolveLaunchDataDir(sourceRoot, source);
+        try (var lease = DataLease.acquire(sourceRoot, active, targetRoot)) {
+            Path baseData = DataLease.canonical(source.resolveDataDir(sourceRoot));
+            Path physicalRoot = DataLease.canonical(sourceRoot);
             Predicate<String> filter = entry -> {
-                String path = entry.replace('\\', '/');
-                int slash = path.indexOf('/');
-                String first = slash < 0 ? path : path.substring(0, slash);
+                Path relative = Path.of(entry).normalize();
+                if (!baseData.equals(physicalRoot) && baseData.startsWith(physicalRoot)
+                        && relative.startsWith(physicalRoot.relativize(baseData))) return false;
+                String first = entry.replace('\\', '/').split("/", 2)[0];
+                if (physicalRoot.equals(baseData) && FullDataBackup.isManaged(first)) return false;
                 if (first.equalsIgnoreCase(MindustryCloudSyncBaseline.FILE_NAME)
-                        || first.equalsIgnoreCase(".cloud-baselines")) {
-                    return false;
-                }
-                boolean runtime = first.equalsIgnoreCase(MindustryLaunchSaveService.RUNTIMES_DIR);
-                if (!copyData) {
-                    return !runtime && !first.equalsIgnoreCase(".data")
-                            && !first.equalsIgnoreCase(MindustryLaunchSaveService.ARCHIVES_DIR)
-                            && !first.equalsIgnoreCase(MindustryLaunchSaveService.RUNTIME_BACKUPS_DIR)
-                            && !first.equalsIgnoreCase(MindustryPlaytimeStore.FILE_NAME);
-                }
-                return copySettings || !(path.equalsIgnoreCase(".data/settings.bin")
-                        || runtime && path.substring(path.lastIndexOf('/') + 1).equalsIgnoreCase("settings.bin"));
+                        || first.equalsIgnoreCase(".cloud-baselines")
+                        || first.equalsIgnoreCase(".trash") || first.equalsIgnoreCase(".xenon-recovery")
+                        || first.equalsIgnoreCase(".xenon-backups") || first.startsWith(".xenon-stage-")
+                        || first.equalsIgnoreCase(FullDataBackup.DIRECTORY)) return false;
+                return !first.equalsIgnoreCase(MindustryLaunchSaveService.RUNTIMES_DIR)
+                        && !first.equalsIgnoreCase(".data")
+                        && !first.equalsIgnoreCase(MindustryLaunchSaveService.ARCHIVES_DIR)
+                        && !first.equalsIgnoreCase(MindustryLaunchSaveService.RUNTIME_BACKUPS_DIR)
+                        && !first.equalsIgnoreCase(MindustryPlaytimeStore.FILE_NAME);
             };
-            FileUtils.copyDirectory(sourceRoot, targetRoot, filter);
+            Files.createDirectory(targetRoot);
+            try {
+                FileUtils.copyDirectory(sourceRoot, targetRoot, filter);
 
-            // Round-trip through Gson so the copy is a detached instance: the
-            // transient repositoryRoot is never serialized, and later edits on
-            // the copy cannot mutate the source manifest.
-            MindustryVersion copy = GSON.fromJson(GSON.toJson(source), MindustryVersion.class);
-            if (copy == null) {
-                throw new IOException("Failed to serialize Mindustry instance " + sourceId);
-            }
-            copy.setId(toId);
-            copy.setName(toId);
-            copy.setRepositoryRoot(versionsRoot);
-            if (!copyData) {
+                // Round-trip through Gson so the copy is a detached instance: the
+                // transient repositoryRoot is never serialized, and later edits on
+                // the copy cannot mutate the source manifest.
+                MindustryVersion copy = GSON.fromJson(GSON.toJson(source), MindustryVersion.class);
+                if (copy == null) {
+                    throw new IOException("Failed to serialize Mindustry instance " + sourceId);
+                }
+                copy.setId(toId);
+                copy.setName(toId);
+                copy.setRepositoryRoot(versionsRoot);
                 copy.setLaunchSaveFile(null);
+                copy.setDataDirPolicy(DataDirectoryPolicy.ISOLATED);
+                copy.setCustomDataDir(null);
+                if (copyData) {
+                    Path data = MindustryLaunchSaveService.ensureLaunchDataDir(sourceRoot, source);
+                    InstanceDataMigration.runLeased(new InstanceDataMigration.Request(sourceRoot, data, targetRoot,
+                            copy.resolveDataDir(targetRoot), java.util.EnumSet.allOf(InstanceDataMigration.Category.class),
+                            false, !copySettings), null);
+                }
+                copy.setCloudAutoSync(false);
+                copy.setCloudArchiveSlotId(null);
+                // Keeps the default-named jar in sync with the new id; external
+                // absolute jars are deliberately shared instead of copied.
+                renameJarIfNeeded(targetRoot, copy, sourceId, toId);
+                deleteLegacyManifestCopy(targetRoot, sourceId);
+                save(copy);
+                return copy;
+            } catch (IOException | RuntimeException ex) {
+                // Best-effort cleanup of a partial copy; the source instance and any
+                // externally shared jar are left untouched.
+                if (FileUtils.deleteDirectoryQuietly(targetRoot)) {
+                    Logger.LOG.warning("Removed the incomplete Mindustry instance copy " + targetRoot);
+                }
+                throw ex;
             }
-            copy.setCloudAutoSync(false);
-            copy.setCloudArchiveSlotId(null);
-            // Keeps the default-named jar in sync with the new id; external
-            // absolute jars are deliberately shared instead of copied.
-            renameJarIfNeeded(targetRoot, copy, sourceId, toId);
-            deleteLegacyManifestCopy(targetRoot, sourceId);
-            save(copy);
-            return copy;
-        } catch (IOException | RuntimeException ex) {
-            // Best-effort cleanup of a partial copy; the source instance and any
-            // externally shared jar are left untouched.
-            if (FileUtils.deleteDirectoryQuietly(targetRoot)) {
-                Logger.LOG.warning("Removed the incomplete Mindustry instance copy " + targetRoot);
-            }
-            throw ex;
         }
     }
 

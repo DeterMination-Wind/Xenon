@@ -69,8 +69,6 @@ public final class GitHubReleaseClient {
         return API_BASE + "repos/" + ownerRepo + "/releases/latest";
     }
 
-    /** Cache proxy server — returns GitHub API v3 compatible responses. */
-    private static final String CACHE_API_BASE = "http://play.mindustry.men/github/";
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(5);
     private static final Duration READ_TIMEOUT = Duration.ofSeconds(5);
     /** Cap per-mirror retry budget to avoid stacking 5s × N mirrors of latency. */
@@ -84,6 +82,7 @@ public final class GitHubReleaseClient {
             .create();
 
     private final HttpClient http;
+    private final MindustryDownloadSource source = MindustryDownloadSource.current();
     private final Path cacheDir;
     private final Path cacheRoot;
     private final MirrorSelector mirror;
@@ -100,9 +99,10 @@ public final class GitHubReleaseClient {
     public GitHubReleaseClient(Path cacheRoot, MirrorSelector mirror) {
         this.mirror = Objects.requireNonNull(mirror, "mirror");
         this.cacheRoot = cacheRoot;
-        this.cacheDir = cacheRoot == null ? null : cacheRoot.resolve("github");
+        this.cacheDir = cacheRoot == null ? null : cacheRoot.resolve(source == MindustryDownloadSource.OFFICIAL_ONLY ? "github-official" : "github");
         this.http = HttpClient.newBuilder()
-                .followRedirects(HttpClient.Redirect.NORMAL)
+                .followRedirects(source == MindustryDownloadSource.OFFICIAL_ONLY
+                        ? HttpClient.Redirect.NEVER : HttpClient.Redirect.NORMAL)
                 .connectTimeout(CONNECT_TIMEOUT)
                 .proxy(ProxySelector.getDefault())
                 .build();
@@ -164,6 +164,12 @@ public final class GitHubReleaseClient {
         Objects.requireNonNull(target, "target");
         if (asset.getDownloadUrl() == null || asset.getDownloadUrl().isEmpty()) {
             throw new IOException("Asset has no download URL: " + asset.getName());
+        }
+        if (source == MindustryDownloadSource.OFFICIAL_ONLY ||
+                MindustryDownloadSource.current() == MindustryDownloadSource.OFFICIAL_ONLY) {
+            ResumableDownloader.official().download(asset.getDownloadUrl(), target, asset.getSize(),
+                    asset.getSha256Hex(), cb, null);
+            return target;
         }
         Path parent = target.getParent();
         if (parent != null) Files.createDirectories(parent);
@@ -282,63 +288,15 @@ public final class GitHubReleaseClient {
 
     // ---------- cache-with-fallback ----------
 
-    /**
-     * Try the cache proxy server first, then fall back to the original
-     * GitHub API (with ETag caching and mirror support).
-     *
-     * <p>The cache server at {@link #CACHE_API_BASE} returns GitHub API v3
-     * compatible responses. If it is unreachable or returns a non-2xx
-     * status, the request is transparently retried against
-     * {@link #API_BASE} via {@link #fetchWithCache}.</p>
-     *
-     * @param relativePath path relative to the base URL,
-     *                     e.g. {@code repos/owner/repo/releases}
-     * @param cacheKey     on-disk cache key passed to {@link #fetchWithCache}
-     */
+    /// Keep direct-origin responses and validators separate from mirror caches.
     private String fetchWithFallback(String relativePath, String cacheKey) throws IOException {
-        // 1. Try cache proxy
-        String cacheUrl = CACHE_API_BASE + relativePath;
-        try {
-            HttpRequest req = HttpRequest.newBuilder(NetworkUtils.resolvePlayMirrorIp(URI.create(cacheUrl)))
-                    .GET()
-                    .timeout(READ_TIMEOUT)
-                    .header("Accept", "application/vnd.github+json")
-                    .header("User-Agent", "Xenon-Launcher")
-                    .build();
-            HttpResponse<String> resp = http.send(req,
-                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            if (resp.statusCode() / 100 == 2) {
-                Logger.LOG.info("Fetched " + relativePath + " from cache server");
-                return resp.body();
-            }
-            Logger.LOG.warning("Cache server returned HTTP " + resp.statusCode()
-                    + " for " + relativePath + ", falling back to GitHub API");
-        } catch (IOException | InterruptedException e) {
-            if (e instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
-            }
-            Logger.LOG.warning("Cache server failed for " + relativePath
-                    + ": " + e.getMessage() + ", falling back to GitHub API");
+        if (source != MindustryDownloadSource.OFFICIAL_ONLY
+                && MindustryDownloadSource.current() == MindustryDownloadSource.OFFICIAL_ONLY) {
+            return new GitHubReleaseClient(cacheRoot, mirror).fetchWithCache(API_BASE + relativePath, cacheKey);
         }
-
-        // 2. Fall back to GitHub API (with ETag caching and mirror support)
-        String apiUrl = API_BASE + relativePath;
-        String body = fetchWithCache(apiUrl, cacheKey);
-        Logger.LOG.info("Fetched " + relativePath + " from GitHub API");
-        return body;
+        return fetchWithCache(API_BASE + relativePath, cacheKey);
     }
 
-    // ---------- caching ----------
-
-    /**
-     * GET {@code apiUrl} with conditional headers from the on-disk meta
-     * sidecar; on 304 returns the cached body, on 200 rewrites cache.
-     * On network failure with a usable cache, returns the cached body.
-     *
-     * <p>If the request times out (5s) or returns 5xx/403/404, force a
-     * mirror re-probe and retry up to {@link #MAX_MIRROR_RETRIES} times so
-     * one slow / dead mirror doesn't lock us out.</p>
-     */
     private String fetchWithCache(String apiUrl, String cacheKey) throws IOException {
         String safeKey = cacheKey.replace('/', '_');
         Path bodyFile = cacheDir == null ? null : cacheDir.resolve(safeKey + ".json");
@@ -346,11 +304,14 @@ public final class GitHubReleaseClient {
 
         IOException lastError = null;
         for (int attempt = 0; attempt < MAX_MIRROR_RETRIES; attempt++) {
+            boolean direct = source == MindustryDownloadSource.OFFICIAL_ONLY ||
+                    (source == MindustryDownloadSource.PREFER_OFFICIAL && attempt == 0);
             try {
-                String body = tryOnce(apiUrl, bodyFile, metaFile);
+                String body = tryOnce(apiUrl, bodyFile, metaFile, direct);
                 if (body != null) return body;
             } catch (IOException e) {
                 lastError = e;
+                if (direct) continue;
                 // Read the mirror name *after* the failed call. tryOnce
                 // populates the cached mirror via wrap(); reading the name
                 // before would yield "unknown" on retries (cache was just
@@ -376,12 +337,12 @@ public final class GitHubReleaseClient {
     }
 
     /** Single-attempt variant of fetchWithCache. Returns null on 304-no-cache. */
-    private String tryOnce(String apiUrl, Path bodyFile, Path metaFile) throws IOException {
+    private String tryOnce(String apiUrl, Path bodyFile, Path metaFile, boolean direct) throws IOException {
         Properties meta = readMeta(metaFile);
         String etag = meta.getProperty("etag");
         String lastModified = meta.getProperty("lastModified");
 
-        String mirroredUrl = mirror.wrap(apiUrl);
+        String mirroredUrl = direct ? apiUrl : mirror.wrap(apiUrl);
         HttpRequest.Builder rb = HttpRequest.newBuilder(NetworkUtils.resolvePlayMirrorIp(URI.create(mirroredUrl)))
                 .GET()
                 .timeout(READ_TIMEOUT)

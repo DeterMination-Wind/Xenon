@@ -47,6 +47,8 @@ import static determination.xenon.util.logging.Logger.LOG;
  * @author huangyuhui
  */
 public abstract class Task<T> {
+    /// Optional idempotent cancellation signal for blocking work under this task.
+    public static final String ON_CANCEL = "xenon.task.onCancel";
 
     /**
      * True if not logging when executing this task.

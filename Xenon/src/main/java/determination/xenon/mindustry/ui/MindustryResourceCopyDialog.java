@@ -20,6 +20,7 @@ package determination.xenon.mindustry.ui;
 import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXDialogLayout;
 import com.jfoenix.controls.JFXRadioButton;
+import determination.xenon.mindustry.DataLease;
 import determination.xenon.mindustry.MindustryImportFlow;
 import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.mindustry.XenonGameRepository;
@@ -28,6 +29,7 @@ import determination.xenon.mindustry.migrate.CrossInstanceResourceCopyService.Co
 import determination.xenon.mindustry.migrate.CrossInstanceResourceCopyService.CopyPlan;
 import determination.xenon.mindustry.migrate.CrossInstanceResourceCopyService.CopyResult;
 import determination.xenon.mindustry.migrate.CrossInstanceResourceCopyService.ResourceKind;
+import determination.xenon.mindustry.save.FullDataBackup;
 import determination.xenon.mindustry.save.MindustryLaunchSaveService;
 import determination.xenon.setting.Profiles;
 import determination.xenon.task.Schedulers;
@@ -62,8 +64,17 @@ import static determination.xenon.util.logging.Logger.LOG;
 public final class MindustryResourceCopyDialog {
 
     private record TargetOption(MindustryVersion version, Path versionRoot, Path targetDir, Path trashRoot) {
+        DataLease acquire(Path source) throws IOException {
+            return DataLease.acquire(source.getParent(), versionRoot, targetDir.getParent());
+        }
+
         /// Plan against the actual ZIP contents so Fill / Update can see existing resources.
         void ensureActive(ResourceKind kind) throws IOException {
+            if (!Files.isDirectory(versionRoot)
+                    || !MindustryLaunchSaveService.resolveLaunchDataDir(versionRoot, version)
+                    .toAbsolutePath().normalize().equals(targetDir.getParent())) {
+                throw new IOException(i18n("xenon.mindustry.migrate.changed"));
+            }
             Path dataDir = MindustryLaunchSaveService.ensureLaunchDataDir(versionRoot, version);
             if (!kind.resolveDir(dataDir).toAbsolutePath().normalize().equals(targetDir)) {
                 throw new IOException("The target archive changed during resource copy");
@@ -178,9 +189,10 @@ public final class MindustryResourceCopyDialog {
         AtomicInteger planGen = new AtomicInteger();
 
         Runnable recomputePlan = () -> {
+            int gen = planGen.incrementAndGet();
+            currentPlan[0] = null;
             @Nullable TargetOption target = targetBox.getValue();
             if (target == null) {
-                currentPlan[0] = null;
                 confirmBtn.setDisable(true);
                 return;
             }
@@ -190,19 +202,23 @@ public final class MindustryResourceCopyDialog {
             applyPreviewStyle(previewBox, mode);
             previewLabel.setText(i18n("xenon.mindustry.copy.preview.loading"));
             confirmBtn.setDisable(true);
-            int gen = planGen.incrementAndGet();
             Schedulers.io().execute(() -> {
                 try {
-                    target.ensureActive(kind);
-                    CopyPlan plan = CrossInstanceResourceCopyService.plan(
-                            normSource, target.targetDir(), kind, filesCopy, mode);
+                    CopyPlan plan;
+                    synchronized (planGen) {
+                        if (gen != planGen.get()) return;
+                        try (var lease = target.acquire(normSource)) {
+                            target.ensureActive(kind);
+                            plan = CrossInstanceResourceCopyService.plan(normSource, target.targetDir(), kind, filesCopy, mode);
+                        }
+                    }
                     Platform.runLater(() -> {
                         if (gen != planGen.get()) {
                             return;
                         }
                         currentPlan[0] = plan;
                         previewLabel.setText(formatPreview(plan, target.displayLabel()));
-                        confirmBtn.setDisable(plan.totalToWrite() == 0 && plan.toEvict().isEmpty());
+                        confirmBtn.setDisable(plan.totalToWrite() == 0);
                     });
                 } catch (Exception ex) {
                     Platform.runLater(() -> {
@@ -236,9 +252,12 @@ public final class MindustryResourceCopyDialog {
             previewLabel.setText(i18n("xenon.mindustry.copy.running"));
 
             Schedulers.io().execute(() -> {
-                try {
+                try (var lease = target.acquire(normSource)) {
                     target.ensureActive(kind);
-                    CopyResult result = CrossInstanceResourceCopyService.execute(plan, target.trashRoot());
+                    if (!plan.toReplace().isEmpty() || !plan.toEvict().isEmpty()) {
+                        FullDataBackup.protect(target.versionRoot(), target.targetDir().getParent(), "resource-copy");
+                    }
+                    CopyResult result = CrossInstanceResourceCopyService.executeLeased(plan, target.trashRoot());
                     Platform.runLater(() -> {
                         layout.fireEvent(new DialogCloseEvent());
                         showResultDialog(result, target.displayLabel());
@@ -246,7 +265,7 @@ public final class MindustryResourceCopyDialog {
                             onCompleted.run();
                         }
                     });
-                } catch (IOException ex) {
+                } catch (IOException | RuntimeException ex) {
                     LOG.warning("Cross-instance resource copy failed", ex);
                     Platform.runLater(() -> {
                         cancelBtn.setDisable(false);

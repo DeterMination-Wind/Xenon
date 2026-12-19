@@ -399,7 +399,25 @@ public final class MindustryTrashDialog {
                                             List<Entry> targets,
                                             RestoreConflictPolicy policy) {
         Schedulers.io().execute(() -> {
-            BatchRestoreResult result = state.service.batchRestore(targets, policy);
+            List<Path> roots = new java.util.ArrayList<>();
+            for (Entry item : targets) {
+                Path current = item.original().toAbsolutePath().normalize();
+                roots.add(current);
+                // Backups, active archives and maps can be three levels below a leased root.
+                for (int depth = 0; depth < 3 && current.getParent() != null; depth++) {
+                    current = current.getParent();
+                    if (current.getFileName() == null) break;
+                    roots.add(current);
+                }
+            }
+            BatchRestoreResult result;
+            try (var lease = determination.xenon.mindustry.DataLease.acquire(roots.toArray(Path[]::new))) {
+                result = state.service.batchRestore(targets, policy);
+            } catch (IOException busy) {
+                Platform.runLater(() -> Controllers.dialog(busy.getMessage(),
+                        i18n("message.error"), MessageDialogPane.MessageType.ERROR));
+                return;
+            }
             Platform.runLater(() -> {
                 if (result.restored() > 0) {
                     Profiles.notifyVersionsChanged(state.profile);

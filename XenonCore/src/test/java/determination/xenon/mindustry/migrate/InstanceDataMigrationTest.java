@@ -82,10 +82,10 @@ public final class InstanceDataMigrationTest {
         InstanceDataMigration.Result result = InstanceDataMigration.run(request, null);
 
         assertEquals("target-local", Files.readString(existing));
-        assertEquals(2, result.totalCopied());
-        assertEquals(1, result.totalSkipped());
+        assertEquals(0, result.totalCopied());
+        assertEquals(3, result.totalSkipped());
         // settings.bin did not exist in the target, so it was copied.
-        assertTrue(Files.isRegularFile(fixture.targetData().resolve("settings.bin")));
+        assertFalse(Files.exists(fixture.targetData().resolve("settings.bin")));
     }
 
     /// Overwrite replaces same-named files.
@@ -134,7 +134,7 @@ public final class InstanceDataMigrationTest {
         write(sourceData.resolve("mods/mod.jar.disabled"), "disabled-mod");
         write(sourceData.resolve("schematics/base.msch"), "schematic");
         write(sourceData.resolve("maps/custom.msav"), "map");
-        write(sourceData.resolve("settings.bin"), "settings");
+        determination.xenon.mindustry.uuid.MindustrySettingsBin.writeFile(sourceData.resolve("settings.bin"), java.util.Map.of("turn", 12));
         write(sourceRoot.resolve("xenon-playtime.jsonl"), "{\"type\":\"start\"}\n");
         return new Fixture(sourceRoot, sourceData, targetRoot, targetData);
     }

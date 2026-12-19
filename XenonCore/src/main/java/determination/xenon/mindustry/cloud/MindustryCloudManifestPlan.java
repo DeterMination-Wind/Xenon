@@ -139,6 +139,8 @@ public final class MindustryCloudManifestPlan {
         if (plan.files().stream().anyMatch(file -> file.size() <= 0)) {
             return zip("empty_file");
         }
+        // UploadMetadata caps the server-facing list. ZIP keeps the complete list.
+        if (plan.mods().size() > 100) return zip("too_many_mods");
         if (plan.mods().stream().anyMatch(mod -> !mod.enabled())) {
             return zip("disabled_mod");
         }
@@ -175,50 +177,15 @@ public final class MindustryCloudManifestPlan {
 
     /// Returns whether a manifest path may be materialized in a data directory.
     ///
-    /// A restorable path uses `/` separators, contains no whole `..` segment,
-    /// backslash or colon, is not absolute, does not end with `/`, and either is
-    /// exactly `settings.bin` or lives below `saves`, `maps`, `schematics` or
-    /// `mods`.
-    ///
-    /// @param path candidate manifest path
-    /// @return `true` when the path is safe and restorable
+    /// ZIP and delta restorations accept exactly the same managed file paths.
     public static boolean isRestorablePath(String path) {
-        if (path.isBlank() || path.startsWith("/") || path.contains("\\")
-                || hasParentSegment(path) || path.contains(":") || path.endsWith("/")
-                || path.indexOf('\0') >= 0) {
-            return false;
-        }
-        if ("settings.bin".equals(path)) {
+        if (path.endsWith("/") || MindustryCloudArchiveManifest.ENTRY_NAME.equals(path)) return false;
+        try {
+            MindustryCloudArchiveInstaller.validateEntryName(path);
             return true;
-        }
-        int slash = path.indexOf('/');
-        if (slash <= 0 || slash == path.length() - 1) {
+        } catch (java.io.IOException invalid) {
             return false;
         }
-        String top = path.substring(0, slash);
-        return "saves".equals(top) || "maps".equals(top)
-                || "schematics".equals(top) || "mods".equals(top);
-    }
-
-    /// Whether a path contains a whole `..` segment.
-    ///
-    /// Names such as `saves/a..b.msav` are legitimate and must stay restorable.
-    ///
-    /// @param path slash-separated path
-    /// @return `true` when any segment is exactly `..`
-    private static boolean hasParentSegment(String path) {
-        int start = 0;
-        while (start <= path.length()) {
-            int slash = path.indexOf('/', start);
-            int end = slash < 0 ? path.length() : slash;
-            if (end - start == 2 && path.charAt(start) == '.'
-                    && path.charAt(start + 1) == '.') {
-                return true;
-            }
-            if (slash < 0) return false;
-            start = slash + 1;
-        }
-        return false;
     }
 
     /// Reads whether the manifest upload path is enabled.

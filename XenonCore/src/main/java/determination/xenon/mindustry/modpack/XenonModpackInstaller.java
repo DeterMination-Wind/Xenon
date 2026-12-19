@@ -159,9 +159,16 @@ public final class XenonModpackInstaller {
         v.setName(manifest.name == null ? targetId : manifest.name);
         v.setVariant(manifest.variant);
         v.setBuild(manifest.minBuild);
-        v.setBuildType("custom");
+        v.setBuildType(manifest.buildType == null ? "custom" : manifest.buildType);
+        v.setReleaseTag(manifest.releaseTag == null ? "" : manifest.releaseTag);
+        if (!manifest.sanitized) {
+            if (manifest.keep > 0) v.setAutoBackupKeep(manifest.keep);
+            if (manifest.budgetMiB > 0) v.setBackupBudgetMiB(manifest.budgetMiB);
+        }
         v.setJarPath(targetId + ".jar");
-        v.setJavaReq(manifest.minBuild > 0 && manifest.minBuild < 140 ? 8 : 17);
+        int minimum = v.getVariant() != determination.xenon.mindustry.VersionVariant.MINDUSTRY_X
+                && manifest.minBuild > 0 && manifest.minBuild < 140 ? 8 : 17;
+        v.setJavaReq(Math.max(minimum, manifest.javaRelease));
         v.setImportSourceSha256(fingerprint.sourceSha256());
         v.setImportCoreFingerprint(fingerprint.coreFingerprint());
         return v;

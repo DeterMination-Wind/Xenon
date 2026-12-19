@@ -26,6 +26,7 @@ import determination.xenon.mindustry.XenonGameRepository;
 import determination.xenon.mindustry.download.GitHubAsset;
 import determination.xenon.mindustry.download.GitHubRelease;
 import determination.xenon.mindustry.download.GitHubReleaseClient;
+import determination.xenon.mindustry.download.MindustryDownloadSource;
 import determination.xenon.mindustry.download.HighStarModCache;
 import determination.xenon.mindustry.download.MirrorDownloader;
 import determination.xenon.mindustry.mod.GitHubDirectInstaller;
@@ -935,10 +936,6 @@ public final class MindustryModBrowserPane extends BorderPane implements PageAwa
         // trying, in the order the download stage should try them. Wrapped in
         // a Task so the dialog can show "Resolving..." before the bar starts.
         Task<AssetPick> resolve = Task.supplyAsync(Schedulers.io(), () -> {
-            if (!MindustryLaunchSaveService.ensureLaunchDataDir(versionRoot, target).equals(dataDir)) {
-                throw new IOException("The target archive changed during installation");
-            }
-            Files.createDirectories(modsDir);
             GitHubRelease release = specificRelease != null
                     ? specificRelease
                     : client.getLatestRelease(ownerRepo);
@@ -949,7 +946,8 @@ public final class MindustryModBrowserPane extends BorderPane implements PageAwa
             for (GitHubAsset asset : GitHubDirectInstaller.pickAssets(release.getAssets())) {
                 String directDownloadUrl = asset.getDownloadUrl();
                 String primaryDownloadUrl = directDownloadUrl;
-                if (HighStarModCache.shouldTryCacheFirst(mod.getStars(), directDownloadUrl)) {
+                if (MindustryDownloadSource.current().allowsDomesticArtifacts()
+                        && HighStarModCache.shouldTryCacheFirst(mod.getStars(), directDownloadUrl)) {
                     String cacheUrl = HighStarModCache.toCacheUrl(directDownloadUrl);
                     if (cacheUrl != null) {
                         primaryDownloadUrl = cacheUrl;
@@ -977,7 +975,11 @@ public final class MindustryModBrowserPane extends BorderPane implements PageAwa
         // deleted regardless of outcome.
         Task<InstallOutcome> install = download.thenComposeAsync(Schedulers.io(), downloaded ->
                 Task.supplyAsync(Schedulers.io(), () -> {
-                    try {
+                    try (var lease = determination.xenon.mindustry.DataLease.acquire(versionRoot, dataDir)) {
+                        if (!MindustryLaunchSaveService.ensureLaunchDataDir(versionRoot, target).equals(dataDir)) {
+                            throw new IOException("The target archive changed during installation");
+                        }
+                        Files.createDirectories(modsDir);
                         List<MindustryCompatibility.Issue> before =
                                 MindustryCompatibility.forInstanceOrEmpty(target, versionRoot, dataDir);
                         MindustryModManager.InstallResult result = new MindustryModManager(modsDir)
@@ -1186,6 +1188,12 @@ public final class MindustryModBrowserPane extends BorderPane implements PageAwa
 
         private void downloadAndVerify(MirrorDownloader downloader, GitHubAsset asset, Path target,
                                        String sourceUrl) throws IOException {
+            if (MindustryDownloadSource.current() == MindustryDownloadSource.OFFICIAL_ONLY) {
+                client.downloadAsset(asset, target, (read, total) -> {
+                    if (total > 0 && read >= 0) updateProgress(Math.min(read, total), total);
+                });
+                return;
+            }
             downloader.download(sourceUrl, target, asset.getSize(), asset.getSha256Hex(), (read, total) -> {
                 if (total > 0 && read >= 0) {
                     updateProgress(Math.min(read, total), total);

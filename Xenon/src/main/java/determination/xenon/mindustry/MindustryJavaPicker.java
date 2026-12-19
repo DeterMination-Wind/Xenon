@@ -82,6 +82,14 @@ public final class MindustryJavaPicker {
         @Nullable Collection<JavaRuntime> pool = JavaManager.isInitialized()
                 ? JavaManager.getAllJava()
                 : null;
+        if (explicitJava != null && Files.isRegularFile(explicitJava)) {
+            try {
+                if (JavaManager.getJava(explicitJava).getParsedVersion() >= version.getJavaReq()) return explicitJava;
+            } catch (java.io.IOException ignored) {
+                // A removed or broken explicit runtime may still have a working alternative.
+            }
+            explicitJava = null;
+        }
         return chooseJavaExecutable(explicitJava, pool, version.getJavaReq(), launcherJava(),
                 Files::isRegularFile);
     }
@@ -119,7 +127,7 @@ public final class MindustryJavaPicker {
             }
         }
 
-        if (exists.test(launcherJava)) {
+        if (Runtime.version().feature() >= javaReq && exists.test(launcherJava)) {
             return launcherJava;
         }
 

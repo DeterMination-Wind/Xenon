@@ -20,6 +20,9 @@ package determination.xenon.mindustry.ui;
 import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXCheckBox;
 import com.jfoenix.controls.JFXDialogLayout;
+import determination.xenon.mindustry.DataLease;
+import determination.xenon.mindustry.cloud.MindustryCloudArchiveInstaller;
+import determination.xenon.mindustry.cloud.MindustryCloudArchivePacker;
 import determination.xenon.mindustry.MindustryImportFlow;
 import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.mindustry.community.MdtbbsApiException;
@@ -37,7 +40,7 @@ import determination.xenon.mindustry.community.MindustryCloudSaveSync.SaveCompar
 import determination.xenon.mindustry.community.MindustryCloudSaveSync.SaveIdentity;
 import determination.xenon.mindustry.save.MindustryLaunchSaveService;
 import determination.xenon.mindustry.save.SaveBackupService;
-import determination.xenon.mindustry.save.SaveFileReader;
+import determination.xenon.mindustry.save.MsavStructure;
 import determination.xenon.task.Schedulers;
 import determination.xenon.ui.Controllers;
 import determination.xenon.ui.FXUtils;
@@ -65,7 +68,6 @@ import java.nio.file.StandardCopyOption;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 
@@ -106,6 +108,22 @@ public final class MdtbbsCloudSaveDialog {
     private @Nullable Label uploadProgressLabel;
     /// Last percentage pushed to the UI, used to drop redundant updates.
     private int lastUploadPercent = -1;
+    private long account;
+    private final java.util.Map<String, Snapshot> heads = new java.util.HashMap<>();
+
+    private void requireCurrent() throws IOException {
+        determination.xenon.mindustry.save.DataTransaction.check(dataDir);
+        if (!dataDir.equals(MindustryLaunchSaveService.resolveLaunchDataDir(versionRoot, version))
+                || !MindustryLaunchSaveService.isLaunchDataDirReady(versionRoot, version, dataDir)
+                || client.ownerId() != account) {
+            throw new IOException("Cloud account or launch target changed. Reopen the dialog.");
+        }
+    }
+
+    private MindustryCloudArchiveService archiveService() throws IOException {
+        requireCurrent();
+        return new MindustryCloudArchiveService(client, version, versionRoot);
+    }
 
     /// Opens the cloud-save dialog for one instance.
     ///
@@ -117,8 +135,11 @@ public final class MdtbbsCloudSaveDialog {
             return;
         }
         Schedulers.io().execute(() -> {
-            try {
+            Path expected = MindustryLaunchSaveService.resolveLaunchDataDir(versionRoot, version);
+            try (DataLease ignored = DataLease.acquire(versionRoot, expected)) {
                 Path target = MindustryLaunchSaveService.ensureLaunchDataDir(versionRoot, version);
+                if (!expected.equals(target)) throw new IOException("Launch target changed");
+                Files.createDirectories(target);
                 Platform.runLater(() -> {
                     if (target.equals(MindustryLaunchSaveService.resolveLaunchDataDir(versionRoot, version))) {
                         new MdtbbsCloudSaveDialog(version, versionRoot, target).open();
@@ -160,8 +181,27 @@ public final class MdtbbsCloudSaveDialog {
         Schedulers.io().execute(() -> {
             try {
                 Quota quota = client.quota();
-                SlotPage page = client.slots(null, 50);
-                Platform.runLater(() -> renderSlots(quota, page.slots()));
+                long owner = client.ownerId();
+                List<Slot> slots = new ArrayList<>();
+                java.util.Map<String, Snapshot> latest = new java.util.HashMap<>();
+                java.util.Set<String> cursors = new java.util.HashSet<>();
+                String cursor = null;
+                do {
+                    SlotPage page = client.slots(cursor, 50);
+                    for (Slot slot : page.slots()) {
+                        List<Snapshot> snapshots = client.snapshots(slot.id());
+                        Snapshot head = MindustryCloudSaveSync.currentHead(slot, snapshots);
+                        if (head != null) latest.put(slot.id(), head);
+                        if (head != null || snapshots.isEmpty()) slots.add(slot);
+                    }
+                    cursor = page.hasMore() ? page.nextCursor() : null;
+                } while (cursor != null && !cursor.isBlank() && cursors.add(cursor));
+                Platform.runLater(() -> {
+                    account = owner;
+                    heads.clear();
+                    heads.putAll(latest);
+                    renderSlots(quota, slots);
+                });
             } catch (IOException e) {
                 fail(e);
             }
@@ -204,11 +244,13 @@ public final class MdtbbsCloudSaveDialog {
         modeRow.setAlignment(Pos.CENTER_LEFT);
 
         if (version.getCloudMode() == MindustryVersion.CloudMode.INSTANCE_ARCHIVE) {
-            layout.setBody(archiveBody(quota, modeRow));
+            layout.setBody(archiveBody(quota, modeRow, slots));
             return;
         }
 
         VBox rows = new VBox(6);
+        slots = slots.stream().filter(slot -> !heads.containsKey(slot.id())
+                || heads.get(slot.id()).singleSave()).toList();
         if (slots.isEmpty()) {
             rows.getChildren().add(new Label(i18n("xenon.cloud.empty")));
         }
@@ -231,7 +273,7 @@ public final class MdtbbsCloudSaveDialog {
     }
 
     /// Builds the whole-instance archive section.
-    private VBox archiveBody(Quota quota, HBox modeRow) {
+    private VBox archiveBody(Quota quota, HBox modeRow, List<Slot> slots) {
         Label hint = new Label(i18n("xenon.cloud.archive.hint"));
         hint.getStyleClass().add("subtitle-label");
         hint.setWrapText(true);
@@ -245,29 +287,59 @@ public final class MdtbbsCloudSaveDialog {
             version.setCloudAutoSync(enabled);
             persistInstanceSwitch();
         });
-        JFXButton upload = FXUtils.newRaisedButton(i18n("xenon.cloud.archive.upload"));
-        upload.setDisable(!supported);
-        upload.setOnAction(e -> uploadArchive());
-        JFXButton restore = FXUtils.newRaisedButton(i18n("xenon.cloud.archive.restore"));
-        restore.setDisable(!supported);
-        restore.setOnAction(e -> restoreArchive());
+        String bound = version.getCloudArchiveOwner() == account ? version.getCloudArchiveSlotId() : "";
+        String legacy = version.getLegacyCloudArchiveSlotId();
+        Snapshot current = heads.get(bound);
+        boolean ready = current != null && !current.singleSave();
+        String head = ready ? current.id() : "";
+        status.setText(ready ? bound + "  ·  " + archiveSnapshotText(current)
+                : legacy.isBlank() ? i18n("xenon.cloud.archive.none")
+                : i18n("xenon.cloud.archive.legacy", legacy));
+        VBox rows = new VBox(6);
+        for (Slot slot : slots) {
+            Snapshot latest = heads.get(slot.id());
+            if (latest == null || latest.singleSave()) continue;
+            Label name = new Label(slot.name() + "  ·  " + slot.id());
+            name.setWrapText(true);
+            HBox.setHgrow(name, Priority.ALWAYS);
+            JFXButton bind = FXUtils.newRaisedButton(i18n("xenon.cloud.archive.bind"));
+            bind.setDisable(!supported || slot.id().equals(bound));
+            bind.setOnAction(e -> Controllers.confirm(i18n("xenon.cloud.archive.bind.confirm",
+                    slot.name(), slot.id(), dataDir.toString()), i18n("xenon.cloud.title"), () ->
+                    Schedulers.io().execute(() -> {
+                        try {
+                            archiveService().bindNow(slot.id(), account);
+                            Platform.runLater(this::reloadSlots);
+                        } catch (IOException error) {
+                            fail(error);
+                        }
+                    }), null));
+            JFXButton history = FXUtils.newRaisedButton(i18n("xenon.cloud.snapshots"));
+            history.setDisable(!supported || !slot.id().equals(bound));
+            history.setOnAction(e -> openSnapshots(slot));
+            rows.getChildren().add(new HBox(8, name, bind, history));
+        }
+        ScrollPane list = new ScrollPane(rows);
+        list.setFitToWidth(true);
+        list.setPrefViewportHeight(140);
+        JFXButton local = FXUtils.newRaisedButton(i18n("xenon.cloud.conflict.keep_local"));
+        local.setDisable(!supported || !ready);
+        local.setOnAction(e -> Controllers.confirm(i18n("xenon.cloud.archive.local.confirm", head),
+                i18n("xenon.cloud.title"), () -> uploadArchive(head, false), null));
+        JFXButton restore = FXUtils.newRaisedButton(i18n("xenon.cloud.conflict.use_cloud"));
+        restore.setDisable(!supported || !ready);
+        restore.setOnAction(e -> restoreArchive(current, head));
+        JFXButton fork = FXUtils.newRaisedButton(i18n(ready ? "xenon.cloud.conflict.keep_both"
+                : "xenon.cloud.archive.new"));
+        fork.setDisable(!supported);
+        fork.setOnAction(e -> Controllers.confirm(i18n("xenon.cloud.archive.fork.confirm", dataDir.toString()),
+                i18n("xenon.cloud.title"), () -> uploadArchive(head, true), null));
+        JFXButton compare = FXUtils.newRaisedButton(i18n("xenon.cloud.archive.compare"));
+        compare.setDisable(!supported || !ready);
+        compare.setOnAction(e -> compareArchive(bound, current));
         JFXButton refresh = FXUtils.newRaisedButton(i18n("button.refresh"));
         refresh.setOnAction(e -> reloadSlots());
-        HBox actions = new HBox(8, upload, restore, refresh);
-        actions.setAlignment(Pos.CENTER_LEFT);
-
-        Schedulers.io().execute(() -> {
-            try {
-                var service = new MindustryCloudArchiveService(client, version, versionRoot);
-                var latest = service.latestSnapshot();
-                Platform.runLater(() -> status.setText(latest == null
-                        ? i18n("xenon.cloud.archive.none")
-                        : archiveSnapshotText(latest)));
-            } catch (IOException e) {
-                Platform.runLater(() -> status.setText(
-                        i18n("xenon.cloud.archive.failed", messageOf(e))));
-            }
-        });
+        var actions = new javafx.scene.layout.FlowPane(8, 8, fork, local, restore, compare, refresh);
 
         Label quotaLabel = new Label(formatQuota(quota));
         quotaLabel.getStyleClass().add("subtitle-label");
@@ -277,7 +349,7 @@ public final class MdtbbsCloudSaveDialog {
         disabled.setVisible(!supported);
         disabled.setManaged(disabled.isVisible());
 
-        VBox body = new VBox(8, hint, quotaLabel, modeRow, auto, status, actions);
+        VBox body = new VBox(8, hint, quotaLabel, modeRow, auto, status, list, actions);
         if (disabled.isManaged()) {
             body.getChildren().add(disabled);
         }
@@ -285,13 +357,58 @@ public final class MdtbbsCloudSaveDialog {
         return body;
     }
 
-    /// Uploads the whole instance from the dialog.
-    private void uploadArchive() {
+    /// Compare the actual per-file hashes, independent of ZIP compression.
+    private void compareArchive(String slot, Snapshot snapshot) {
+        layout.setBody(new Label(i18n("xenon.cloud.loading")));
+        Schedulers.io().execute(() -> {
+            try (DataLease ignored = DataLease.acquire(versionRoot, dataDir)) {
+                requireCurrent();
+                var local = MindustryCloudArchivePacker.plan(dataDir,
+                        new MindustryCloudArchivePacker.Options(version.getName(), version.getBuild(), java.util.Set.of()));
+                java.util.Map<String, String> remote = new java.util.TreeMap<>();
+                if (snapshot.manifest()) {
+                    var manifest = client.manifest(slot, snapshot.id());
+                    for (var file : manifest.files()) remote.put(file.path(), file.sha256());
+                } else {
+                    Path temp = Files.createTempFile(versionRoot, "compare-", ".zip");
+                    try {
+                        client.downloadDetailed(slot, snapshot, temp, null);
+                        for (var file : MindustryCloudArchiveInstaller.readManifest(temp).files()) {
+                            remote.put(file.path(), file.sha256());
+                        }
+                    } finally {
+                        Files.deleteIfExists(temp);
+                    }
+                }
+                StringBuilder differences = new StringBuilder();
+                int count = remote.size();
+                for (var file : local.files()) {
+                    String sha = remote.remove(file.archivePath());
+                    if (sha == null) differences.append("+ ");
+                    else if (!sha.equalsIgnoreCase(file.sha256())) differences.append("~ ");
+                    else continue;
+                    differences.append(file.archivePath()).append('\n');
+                }
+                for (String path : remote.keySet()) differences.append("- ").append(path).append('\n');
+                Platform.runLater(() -> {
+                    String legend = i18n("xenon.cloud.archive.diff", snapshot.id(), local.files().size(), count);
+                    var text = new javafx.scene.control.TextArea(legend + "\n" + differences);
+                    text.setEditable(false);
+                    JFXButton back = FXUtils.newRaisedButton(i18n("xenon.cloud.back"));
+                    back.setOnAction(e -> reloadSlots());
+                    layout.setBody(new VBox(8, text, back));
+                });
+            } catch (IOException error) {
+                fail(error);
+            }
+        });
+    }
+
+    private void uploadArchive(String head, boolean fork) {
         layout.setBody(new Label(i18n("xenon.cloud.archive.uploading")));
         Schedulers.io().execute(() -> {
             try {
-                var result = new MindustryCloudArchiveService(client, version, versionRoot)
-                        .uploadNow("manual");
+                var result = archiveService().uploadNow("manual", head, fork, account);
                 Platform.runLater(() -> {
                     if (result.outcome() == MindustryCloudArchiveService.Outcome.CONFLICT) {
                         Controllers.showToast(i18n("xenon.cloud.archive.conflict"));
@@ -311,12 +428,11 @@ public final class MdtbbsCloudSaveDialog {
     }
 
     /// Restores the whole instance after confirmation.
-    private void restoreArchive() {
-        Controllers.confirm(i18n("xenon.cloud.archive.restore.confirm"),
+    private void restoreArchive(Snapshot snapshot, String head) {
+        Controllers.confirm(snapshot.id() + "\n" + i18n("xenon.cloud.archive.restore.confirm"),
                 i18n("xenon.cloud.title"), () -> Schedulers.io().execute(() -> {
                     try {
-                        var result = new MindustryCloudArchiveService(client, version, versionRoot)
-                                .restoreNow();
+                        var result = archiveService().restoreNow(snapshot, head, account);
                         Platform.runLater(() -> {
                             if (result.missingMods().isEmpty()) {
                                 Controllers.showToast(i18n("xenon.cloud.archive.restored"));
@@ -392,6 +508,7 @@ public final class MdtbbsCloudSaveDialog {
             }
             Schedulers.io().execute(() -> {
                 try {
+                    requireCurrent();
                     client.createSlot(name);
                     Platform.runLater(() -> {
                         handler.resolve();
@@ -414,6 +531,7 @@ public final class MdtbbsCloudSaveDialog {
             }
             Schedulers.io().execute(() -> {
                 try {
+                    requireCurrent();
                     client.renameSlot(slot.id(), name);
                     Platform.runLater(() -> {
                         handler.resolve();
@@ -431,6 +549,7 @@ public final class MdtbbsCloudSaveDialog {
         Controllers.confirm(i18n("xenon.cloud.delete.confirm", slot.name()),
                 i18n("xenon.cloud.title"), () -> Schedulers.io().execute(() -> {
                     try {
+                        requireCurrent();
                         client.deleteSlot(slot.id());
                         Platform.runLater(() -> {
                             Controllers.showToast(i18n("xenon.cloud.delete.done"));
@@ -466,34 +585,10 @@ public final class MdtbbsCloudSaveDialog {
     /// @param slot   slot to upload into
     /// @param source local `.msav` file
     private void uploadFile(Slot slot, Path source) {
-        String reason = "manual";
-        @Nullable String head = slot.currentSnapshotId().isBlank()
-                ? null : slot.currentSnapshotId();
-        try {
-            List<Snapshot> snapshots = client.snapshots(slot.id());
-            @Nullable Snapshot current = null;
-            for (Snapshot snapshot : snapshots) {
-                if (snapshot.id().equals(head)) {
-                    current = snapshot;
-                    break;
-                }
-            }
-            if (current != null) {
-                head = current.id();
-            } else if (head == null && !snapshots.isEmpty()) {
-                head = snapshots.stream().max(Comparator.comparing(Snapshot::createdAt))
-                        .map(Snapshot::id).orElse(null);
-            }
-        } catch (IOException e) {
-            if (head == null) {
-                Controllers.dialog(i18n("xenon.cloud.upload.failed", messageOf(e)),
-                        i18n("message.error"), MessageDialogPane.MessageType.ERROR);
-                return;
-            }
-            LOG.info("Cloud snapshot head lookup failed; using the slot head: "
-                    + messageOf(e));
-        }
-        uploadFile(slot, source, optionsFor(source, head, reason, "normal", null));
+        Snapshot snapshot = heads.get(slot.id());
+        if (snapshot != null && !snapshot.singleSave()) return;
+        uploadFile(slot, source, new UploadOptions("manual", snapshot == null ? null : snapshot.id(),
+                "normal", null, null));
     }
 
     /// Builds upload options with collected metadata.
@@ -508,7 +603,19 @@ public final class MdtbbsCloudSaveDialog {
     private void uploadFile(Slot slot, Path source, UploadOptions options) {
         showUploadProgress(source);
         Schedulers.io().execute(() -> {
-            try {
+            try (DataLease ignored = DataLease.acquire(versionRoot, dataDir, source.getParent())) {
+                requireCurrent();
+                Slot currentSlot = client.slot(slot.id());
+                Snapshot remote = MindustryCloudSaveSync.currentHead(currentSlot, client.snapshots(slot.id()));
+                if (!slot.id().equals(currentSlot.id()) || remote == null && !currentSlot.currentSnapshotId().isBlank()
+                        || remote != null && !remote.singleSave()) {
+                    throw new IOException("Cannot confirm the current single-save slot");
+                }
+                if (!"create_conflict_copy".equals(options.conflictResolution())
+                        && !java.util.Objects.equals(remote == null ? null : remote.id(), options.baseSnapshotId())) {
+                    throw new IOException("Cloud save changed. Refresh before uploading");
+                }
+                if (!MsavStructure.verify(source)) throw new IOException("Unknown MSAV version");
                 long size = Files.size(source);
                 MindustryCloudSaveSync.CleanupPlan plan =
                         MindustryCloudSaveSync.enforceQuota(client, slot.id(), size);
@@ -521,7 +628,21 @@ public final class MdtbbsCloudSaveDialog {
                     });
                     return;
                 }
-                client.uploadDetailed(slot.id(), source, options, this::reportUploadProgress);
+                Path stage = Files.createTempDirectory(versionRoot, ".xenon-cloud-upload-");
+                Path frozen = stage.resolve(source.getFileName());
+                try {
+                    Files.copy(source, frozen);
+                    if (Files.size(frozen) != size || Files.mismatch(source, frozen) != -1 || !MsavStructure.verify(frozen)) {
+                        throw new IOException("Save changed before upload");
+                    }
+                    UploadOptions current = optionsFor(frozen, options.baseSnapshotId(), options.reason(),
+                            options.conflictResolution(), options.confirmCurrentSnapshotId());
+                    requireCurrent();
+                    client.uploadDetailed(slot.id(), frozen, current, this::reportUploadProgress);
+                } finally {
+                    Files.deleteIfExists(frozen);
+                    Files.deleteIfExists(stage);
+                }
                 Platform.runLater(() -> {
                     Controllers.showToast(i18n("xenon.cloud.upload.done",
                             source.getFileName().toString()));
@@ -694,8 +815,13 @@ public final class MdtbbsCloudSaveDialog {
         HBox.setHgrow(text, Priority.ALWAYS);
 
         JFXButton download = FXUtils.newRaisedButton(i18n("xenon.cloud.download"));
-        download.setDisable(snapshot.manifest());
-        download.setOnAction(e -> restore(slot, snapshot));
+        if (snapshot.singleSave()) {
+            download.setOnAction(e -> restore(slot, snapshot));
+        } else {
+            download.setDisable(!slot.id().equals(version.getCloudArchiveSlotId())
+                    || version.getCloudArchiveOwner() != account || !heads.containsKey(slot.id()));
+            download.setOnAction(e -> restoreArchive(snapshot, heads.get(slot.id()).id()));
+        }
         JFXButton pin = FXUtils.newRaisedButton(snapshot.pinned()
                 ? i18n("xenon.cloud.unpin") : i18n("xenon.cloud.pin"));
         pin.setOnAction(e -> setPinned(slot, snapshot, !snapshot.pinned()));
@@ -714,7 +840,8 @@ public final class MdtbbsCloudSaveDialog {
     /// Downloads a snapshot and replaces the matching local save after a backup.
     private void restore(Slot slot, Snapshot snapshot) {
         Schedulers.io().execute(() -> {
-            try {
+            try (DataLease ignored = DataLease.acquire(versionRoot, dataDir)) {
+                requireCurrent();
                 Files.createDirectories(savesDir);
                 String fileName = safeSaveName(snapshot.fileName());
                 if (fileName.isBlank()) {
@@ -728,14 +855,34 @@ public final class MdtbbsCloudSaveDialog {
                 if (!target.startsWith(root)) {
                     throw new IOException("cloud save target escapes the saves directory");
                 }
-                Path temp = Files.createTempFile(savesDir, "xenon-cloud-", ".msav");
+                if (!DataLease.canonical(root).equals(DataLease.canonical(dataDir).resolve("saves"))) {
+                    throw new IOException("Unexpected saves directory");
+                }
+                Path temp = Files.createTempFile(dataDir, "xenon-cloud-", ".part");
                 try {
-                    client.download(slot.id(), snapshot.id(), temp, null);
-                    SaveFileReader.readHeaderLenient(temp);
+                    client.downloadDetailed(slot.id(), snapshot, temp, null);
+                    requireCurrent();
+                    Slot current = client.slot(slot.id());
+                    if (!slot.id().equals(current.id()) || (!slot.currentSnapshotId().isBlank()
+                            && !slot.currentSnapshotId().equals(current.currentSnapshotId()))
+                            || client.snapshots(slot.id()).stream().noneMatch(item ->
+                                item.id().equals(snapshot.id()) && item.size() == snapshot.size()
+                                        && item.sha256().equalsIgnoreCase(snapshot.sha256()))) {
+                        throw new IOException("Cloud save changed during transfer");
+                    }
+                    if (!MsavStructure.verify(temp)) {
+                        Path dir = Files.createDirectories(dataDir.resolve(".xenon-backups/unverified"));
+                        Path separate = Files.createTempFile(dir, "unknown-", ".msav");
+                        Files.move(temp, separate, StandardCopyOption.REPLACE_EXISTING);
+                        Platform.runLater(() -> Controllers.dialog(i18n("xenon.cloud.unverified", separate.toString()),
+                                i18n("message.warning"), MessageDialogPane.MessageType.WARNING));
+                        return;
+                    }
                     if (Files.exists(target)) {
+                        determination.xenon.mindustry.save.FullDataBackup.protect(versionRoot, dataDir, "cloud-save");
                         new SaveBackupService(savesDir).backupBeforeCloudReplace(target, target, false);
                     }
-                    Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+                    Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
                 } finally {
                     Files.deleteIfExists(temp);
                 }
@@ -757,6 +904,7 @@ public final class MdtbbsCloudSaveDialog {
         Controllers.confirm(i18n("xenon.cloud.snapshot.delete.confirm", name),
                 i18n("xenon.cloud.title"), () -> Schedulers.io().execute(() -> {
                     try {
+                        requireCurrent();
                         client.deleteSnapshot(slot.id(), snapshot.id());
                         Platform.runLater(() -> {
                             Controllers.showToast(i18n("xenon.cloud.snapshot.delete.done"));
@@ -787,6 +935,7 @@ public final class MdtbbsCloudSaveDialog {
     private void setPinned(Slot slot, Snapshot snapshot, boolean pinned) {
         Schedulers.io().execute(() -> {
             try {
+                requireCurrent();
                 client.setPinned(slot.id(), snapshot.id(), pinned);
                 Platform.runLater(() -> openSnapshots(slot));
             } catch (IOException e) {
@@ -813,7 +962,8 @@ public final class MdtbbsCloudSaveDialog {
     private void checkNow() {
         layout.setBody(new Label(i18n("xenon.cloud.loading")));
         Schedulers.io().execute(() -> {
-            try {
+            try (DataLease ignored = DataLease.acquire(versionRoot, dataDir)) {
+                requireCurrent();
                 List<HeadRef> refs = loadHeads();
                 List<CloudHead> heads = new ArrayList<>(refs.size());
                 for (HeadRef ref : refs) heads.add(ref.head());
@@ -832,16 +982,20 @@ public final class MdtbbsCloudSaveDialog {
     /// @throws IOException when the cloud cannot be reached
     private List<HeadRef> loadHeads() throws IOException {
         List<HeadRef> refs = new ArrayList<>();
-        SlotPage page = client.slots(null, 50);
-        for (Slot slot : page.slots()) {
-            if (slot.id().isBlank()) continue;
-            List<Snapshot> snapshots = client.snapshots(slot.id());
-            Snapshot newest = snapshots.stream()
-                    .max(Comparator.comparing(Snapshot::createdAt)).orElse(null);
-            if (newest == null) continue;
-            refs.add(new HeadRef(new CloudHead(slot.id(), slot.name(), newest.fileName(),
-                    newest.size(), newest.sha256(), newest.createdAt()), newest.id()));
-        }
+        java.util.Set<String> cursors = new java.util.HashSet<>();
+        String cursor = null;
+        do {
+            SlotPage page = client.slots(cursor, 50);
+            for (Slot slot : page.slots()) {
+                if (slot.id().isBlank()) continue;
+                List<Snapshot> snapshots = client.snapshots(slot.id());
+                Snapshot newest = MindustryCloudSaveSync.currentHead(slot, snapshots);
+                if (newest == null || !newest.singleSave()) continue;
+                refs.add(new HeadRef(new CloudHead(slot.id(), slot.name(), newest.fileName(),
+                        newest.size(), newest.sha256(), newest.createdAt()), newest.id()));
+            }
+            cursor = page.hasMore() ? page.nextCursor() : null;
+        } while (cursor != null && !cursor.isBlank() && cursors.add(cursor));
         return refs;
     }
 
@@ -1002,11 +1156,15 @@ public final class MdtbbsCloudSaveDialog {
         }
         Slot slot = slotOf(ref);
         Schedulers.io().execute(() -> {
-            try {
+            try (DataLease ignored = DataLease.acquire(versionRoot, dataDir)) {
+                requireCurrent();
                 // Preserve the cloud head locally before force-replacing it.
                 Path temp = Files.createTempFile(savesDir, "xenon-cloud-", ".tmp");
                 try {
-                    client.download(slot.id(), ref.snapshotId(), temp, null);
+                    Snapshot selected = new Snapshot(ref.snapshotId(), ref.head().size(), ref.head().sha256(),
+                            comparison.fileName(), false, ref.head().createdAt());
+                    client.downloadDetailed(slot.id(), selected, temp, null);
+                    if (!MsavStructure.verify(temp)) throw new IOException("Unknown MSAV version");
                     new SaveBackupService(savesDir).backupBeforeCloudReplace(temp, source, true);
                 } finally {
                     Files.deleteIfExists(temp);
@@ -1050,7 +1208,11 @@ public final class MdtbbsCloudSaveDialog {
     /// Replaces the dialog body with a loading label after a failure.
     private void fail(IOException error) {
         LOG.warning("MDTBBS cloud save operation failed", error);
-        Platform.runLater(() -> layout.setBody(new Label(messageOf(error))));
+        Platform.runLater(() -> {
+            JFXButton retry = FXUtils.newRaisedButton(i18n("button.refresh"));
+            retry.setOnAction(e -> reloadSlots());
+            layout.setBody(new VBox(8, new Label(messageOf(error)), retry));
+        });
     }
 
     /// Formats the latest archive snapshot and its container format.

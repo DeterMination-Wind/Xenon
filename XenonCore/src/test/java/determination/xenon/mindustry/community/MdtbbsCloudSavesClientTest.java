@@ -167,6 +167,35 @@ public final class MdtbbsCloudSavesClientTest {
         }
     }
 
+    /// The user's selection remains authoritative even when a later ticket changes.
+    @Test
+    public void rejectsChangedTicketAndWrongLengthBeforePublishing() throws Exception {
+        try (CloudServer server = CloudServer.start()) {
+            var client = server.client();
+            Path file = Files.createTempFile("selected-cloud", ".msav");
+            try {
+                Files.writeString(file, "old");
+                Snapshot wrong = new Snapshot("snap1", SAVE_CONTENT.length(), "a".repeat(64),
+                        "slot.msav", false, java.time.Instant.EPOCH);
+                assertThrows(IOException.class, () -> client.downloadDetailed("slot1", wrong, file, null));
+                assertEquals("", server.lastDownload());
+                assertEquals("old", Files.readString(file));
+                for (int delta : new int[]{-1, 1}) {
+                    Snapshot badSize = new Snapshot("snap1", SAVE_CONTENT.length() + delta, sha256(SAVE_CONTENT),
+                            "slot.msav", false, java.time.Instant.EPOCH);
+                    assertThrows(IOException.class, () -> client.downloadDetailed("slot1", badSize, file, null));
+                    assertEquals("old", Files.readString(file));
+                }
+                Snapshot valid = new Snapshot("snap1", SAVE_CONTENT.length(), sha256(SAVE_CONTENT),
+                        "slot.msav", false, java.time.Instant.EPOCH);
+                client.downloadDetailed("slot1", valid, file, null);
+                assertEquals(SAVE_CONTENT, Files.readString(file));
+            } finally {
+                Files.deleteIfExists(file);
+            }
+        }
+    }
+
     /// The download GET must use the returned API path and pass SHA-256
     /// verification.
     @Test

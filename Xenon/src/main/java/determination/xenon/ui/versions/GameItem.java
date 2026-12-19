@@ -113,7 +113,7 @@ public class GameItem {
         title.set(version.getName());
         StringBuilder sub = new StringBuilder(version.getVariant().getDisplayName());
         String buildLabel = MindustryVersionDisplay.buildLabel(
-                version.getVariant(), version.getBuild(), version.getBuildType(), version.getId(), version.getJarPath());
+                version.getVariant(), version.getBuild(), version.getBuildType(), version.getId(), version.getJarPath(), version.getReleaseTag());
         if (!buildLabel.isEmpty()) {
             sub.append("  ·  ").append(buildLabel);
         }

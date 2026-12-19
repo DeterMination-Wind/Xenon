@@ -74,12 +74,6 @@ public final class MindustryLaunchSaveService {
     /// Older releases shared this prefix between every longer archive name.
     private static final int LEGACY_NAME_LIMIT = 96;
 
-    /// Legacy helper mod from the earlier `.msav` based implementation.
-    private static final String LEGACY_HELPER_MOD_DIR = "xenon-launch-save-loader";
-
-    /// Legacy temporary `.msav` slot from the earlier implementation.
-    private static final String LEGACY_ACTIVE_SAVE_FILE = "xenon-selected.msav";
-
     /// Returns the archive storage directory for a version root.
     public static Path archivesDir(Path versionRoot) {
         return versionRoot.resolve(ARCHIVES_DIR).toAbsolutePath().normalize();
@@ -127,8 +121,17 @@ public final class MindustryLaunchSaveService {
         Path archivesDir = archivesDir(versionRoot);
         Files.createDirectories(archivesDir);
         Path target = uniqueArchivePath(archivesDir, source.getFileName().toString());
-        Files.copy(source, target, StandardCopyOption.COPY_ATTRIBUTES);
-        return readArchive(target);
+        Path staging = Files.createTempFile(archivesDir, ".import-", ".tmp");
+        try {
+            Files.copy(source, staging, StandardCopyOption.REPLACE_EXISTING);
+            if (Files.mismatch(source, staging) != -1 || !looksLikeDataArchive(readArchive(staging))) {
+                throw new IOException("Archive changed during import");
+            }
+            Files.move(staging, target);
+            return readArchive(target);
+        } finally {
+            Files.deleteIfExists(staging);
+        }
     }
 
     /// Trash the imported file but never discard a runtime with independent progress.
@@ -148,7 +151,7 @@ public final class MindustryLaunchSaveService {
     }
 
     /// Makes a first-use ZIP available to file operations. An existing runtime is authoritative
-    /// for export and backup even when the user has subsequently changed the source archive.
+    /// only while the source archive still matches the recorded digest.
     public static synchronized Path ensureLaunchDataDir(Path versionRoot, MindustryVersion version)
             throws IOException {
         Path base = version.resolveDataDir(versionRoot);
@@ -160,10 +163,43 @@ public final class MindustryLaunchSaveService {
         if (!runtime.equals(base)) {
             migrateLegacyRuntime(versionRoot, selected, runtime);
         }
-        if (!runtime.equals(base) && selected.equals(readMarker(runtime).getProperty("archive"))) {
+        if (Files.isDirectory(runtime) && !runtime.equals(base)) {
+            Path archive = resolveArchive(versionRoot, selected);
+            String digest = DigestUtils.digestToString("SHA-256", archive);
+            if (!isRuntimeCurrent(runtime, archive, digest)) {
+                throw new ChangedArchive(archive, runtime, digest);
+            }
             return runtime;
         }
         return prepareArchive(versionRoot, selected);
+    }
+
+    /// Adopt a changed archive only when the user explicitly elects to keep current progress.
+    public static synchronized void keepRuntime(Path root, String name) throws IOException {
+        Path archive = resolveArchive(root, name);
+        Path runtime = runtimeDir(root, name);
+        if (!name.equals(readMarker(runtime).getProperty("archive"))) throw new IOException("Unknown runtime owner");
+        writeMarker(runtime, archive, DigestUtils.digestToString("SHA-256", archive));
+    }
+
+    /// Only an explicit switch may replace progress made since the ZIP was imported.
+    public static final class ChangedArchive extends IOException {
+        private final Path file;
+        private final String digest;
+
+        private ChangedArchive(Path archive, Path runtime, String digest) {
+            super("Archive changed: " + archive + " / " + runtime);
+            this.file = archive;
+            this.digest = digest;
+        }
+
+        /// Confirmation belongs to the specific archive that triggered the question.
+        public void check(Path root, String selected) throws IOException {
+            if (!file.equals(resolveArchive(root, selected))
+                    || !digest.equals(DigestUtils.digestToString("SHA-256", file))) {
+                throw new IOException("Selected archive changed during confirmation");
+            }
+        }
     }
 
     /// A directory created by a browser or an interrupted extraction is not yet a
@@ -176,7 +212,8 @@ public final class MindustryLaunchSaveService {
             return false;
         }
         return selected == null || selected.isBlank()
-                || (!expected.equals(base) && selected.equals(readMarker(expected).getProperty("archive")));
+                || (!expected.equals(base) && isRuntimeCurrent(expected, resolveArchive(versionRoot, selected),
+                DigestUtils.digestToString("SHA-256", resolveArchive(versionRoot, selected))));
     }
 
     /// Resolve the effective data directory for launch.
@@ -189,7 +226,6 @@ public final class MindustryLaunchSaveService {
                                Path defaultDataDir,
                                @Nullable String selectedArchiveFile) throws IOException {
         if (selectedArchiveFile == null || selectedArchiveFile.isBlank()) {
-            removeLegacyAutoLoadFiles(defaultDataDir);
             return defaultDataDir;
         }
 
@@ -220,7 +256,6 @@ public final class MindustryLaunchSaveService {
             if (Files.isDirectory(runtime)) {
                 preserveRuntimeModState(runtime, staging);
             }
-            removeLegacyAutoLoadFiles(staging);
             // A launch marker shipped in a ZIP never describes a crash on this device.
             Files.deleteIfExists(staging.resolve(MindustryCrashRecovery.LAUNCH_MARKER_NAME));
             writeMarker(staging, archive, digest);
@@ -500,10 +535,6 @@ public final class MindustryLaunchSaveService {
             return false;
         }
         String previous = properties.getProperty("sha256");
-        if (previous == null && Long.toString(Files.size(archive)).equals(properties.getProperty("size"))) {
-            writeMarker(runtimeDir, archive, digest);
-            return true;
-        }
         return digest.equals(previous);
     }
 
@@ -516,11 +547,6 @@ public final class MindustryLaunchSaveService {
         properties.setProperty("sha256", digest);
         FileUtils.saveSafely(runtimeDir.resolve(MARKER_FILE),
                 out -> properties.store(out, "Xenon Mindustry save archive runtime"));
-    }
-
-    private static void removeLegacyAutoLoadFiles(Path dataDir) throws IOException {
-        FileUtils.deleteDirectory(dataDir.resolve("mods").resolve(LEGACY_HELPER_MOD_DIR));
-        Files.deleteIfExists(dataDir.resolve("saves").resolve(LEGACY_ACTIVE_SAVE_FILE));
     }
 
     private static String normalizeEntry(String name) {

@@ -94,7 +94,12 @@ public final class ServerInstance {
 
     /** Resolve the effective data directory for this server. */
     public Path resolveDataDir(Path serverRoot) {
-        Objects.requireNonNull(serverRoot, "serverRoot");
+        // Both upstream and X call Core.settings.setDataDirectory("config") relative to cwd.
+        return serverRoot.resolve("config");
+    }
+
+    /// Source of launcher-managed files before the server cwd mapping was corrected.
+    Path legacyDataDir(Path serverRoot) {
         DataDirectoryPolicy policy = getDataDirPolicy();
         switch (policy) {
             case ISOLATED:

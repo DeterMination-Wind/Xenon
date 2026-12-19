@@ -117,7 +117,7 @@ public final class MindustryCloudSyncService {
     /// @throws IOException when a file cannot be read
     public static String fingerprint(Path dataDir) throws IOException {
         List<Path> paths = new ArrayList<>();
-        for (String directory : List.of("saves", "maps", "schematics", "mods")) {
+        for (String directory : List.of("saves", "maps", "schematics", "assetCache", "mods")) {
             Path root = dataDir.resolve(directory);
             if (!Files.isDirectory(root)) continue;
             try (Stream<Path> stream = Files.walk(root)) {

@@ -121,20 +121,23 @@ public final class SettingsPage extends ScrollPane {
 
                     {
                         updateListener = any -> {
-                            boolean outdated = UpdateChecker.isOutdated();
+                            boolean outdated = UpdateChecker.getLatestVersion() != null && UpdateChecker.isOutdated();
 
                             updateButton.setVisible(outdated);
                             updateButton.setManaged(outdated);
                             updatePane.pseudoClassStateChanged(PseudoClass.getPseudoClass("active"), outdated);
 
-                            if (UpdateChecker.isOutdated()) {
-                                lblUpdateSubProperty.set(i18n("update.newest_version", UpdateChecker.getLatestVersion().version()));
-                            } else if (UpdateChecker.isCheckingUpdate()) {
-                                lblUpdateSubProperty.set(i18n("update.checking"));
-                            } else {
-                                lblUpdateSubProperty.set(i18n("update.latest"));
-                            }
+                            lblUpdateSubProperty.set(switch (UpdateChecker.statusProperty().get()) {
+                                case CHECKING -> i18n("update.checking");
+                                case OFFLINE -> i18n("update.offline");
+                                case FAILED -> i18n("update.failed");
+                                case UNCHECKED -> i18n("update.unchecked");
+                                case CHECKED -> outdated
+                                        ? i18n("update.newest_version", UpdateChecker.getLatestVersion().version())
+                                        : i18n("update.latest");
+                            });
                         };
+                        UpdateChecker.statusProperty().addListener(new WeakInvalidationListener(updateListener));
                         UpdateChecker.latestVersionProperty().addListener(new WeakInvalidationListener(updateListener));
                         UpdateChecker.outdatedProperty().addListener(new WeakInvalidationListener(updateListener));
                         UpdateChecker.checkingUpdateProperty().addListener(new WeakInvalidationListener(updateListener));

@@ -20,6 +20,9 @@ package determination.xenon.mindustry.ui;
 import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXDialogLayout;
 import determination.xenon.mindustry.MindustryVersion;
+import determination.xenon.mindustry.DataLease;
+import determination.xenon.mindustry.save.FullDataBackup;
+import determination.xenon.mindustry.modpack.XenonModpackPacker;
 import determination.xenon.mindustry.XenonGameRepository;
 import determination.xenon.mindustry.migrate.CrossInstanceResourceCopyService.ResourceKind;
 import determination.xenon.mindustry.save.BackupSummary;
@@ -142,7 +145,19 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
         JFXButton copySaves = FXUtils.newRaisedButton(i18n("xenon.mindustry.save.copy_to_instance"));
         copySaves.setOnAction(e -> copySavesToInstance());
 
-        FlowPane toolbar = new FlowPane(8, 6, refresh, importArchive, copySaves, cloud, openFolder, clearLaunch);
+        JFXButton snapshots = FXUtils.newRaisedButton(i18n("xenon.snapshot.title"));
+        snapshots.setOnAction(e -> showSnapshots());
+        JFXButton exportZip = FXUtils.newRaisedButton(i18n("xenon.snapshot.zip"));
+        exportZip.setOnAction(e -> exportPrivate(false));
+        JFXButton privatePack = FXUtils.newRaisedButton(i18n("xenon.snapshot.private"));
+        privatePack.setOnAction(e -> exportPrivate(true));
+        FlowPane toolbar = new FlowPane(8, 6, refresh, importArchive, snapshots, exportZip, privatePack,
+                copySaves, cloud, openFolder, clearLaunch);
+        if (Files.isDirectory(versionRoot.resolve(".trash"))) {
+            JFXButton legacy = new JFXButton(i18n("xenon.snapshot.legacy"));
+            legacy.setOnAction(e -> MindustryTrashDialog.show(null, versionRoot));
+            toolbar.getChildren().add(legacy);
+        }
         toolbar.setAlignment(Pos.CENTER_LEFT);
 
         VBox header = new VBox(6, title, hint, toolbar, launchStatus, status);
@@ -340,13 +355,147 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
     }
 
     /// Backs up every live save, skipping ones already backed up unchanged.
+    private void exportPrivate(boolean pack) {
+        Path data = backupService.getSavesDir().getParent();
+        Controllers.confirm(i18n("xenon.snapshot.privacy", data), i18n("message.warning"),
+                MessageDialogPane.MessageType.WARNING, () -> {
+                    String extension = pack ? ".xenon" : ".zip";
+                    FileChooser chooser = new FileChooser();
+                    chooser.setTitle(i18n(pack ? "xenon.snapshot.private" : "xenon.snapshot.zip"));
+                    chooser.setInitialFileName(version.getId() + "-backup" + extension);
+                    chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter(extension, "*" + extension));
+                    File output = FXUtils.showSaveDialog(chooser, Controllers.getStage());
+                    if (output == null) return;
+                    snapshotJob(data, () -> {
+                        if (pack) {
+                            determination.xenon.mindustry.uuid.MindustrySettingsBin.readForUpdate(data);
+                            XenonModpackPacker.pack(repository, version, output.toPath(),
+                                    XenonModpackPacker.ExportMonitor.NONE, false);
+                        } else {
+                            FullDataBackup.exportZip(data, output.toPath());
+                        }
+                    });
+                }, () -> {});
+    }
+
+    @FunctionalInterface
+    private interface SnapshotJob {
+        void run() throws IOException;
+    }
+
+    private void snapshotJob(Path data, SnapshotJob job) {
+        setDisable(true);
+        Schedulers.io().execute(() -> {
+            try (var lease = DataLease.acquire(versionRoot, data)) {
+                if (!data.equals(MindustryLaunchSaveService.ensureLaunchDataDir(versionRoot, version))) {
+                    throw new IOException(i18n("xenon.mindustry.launch.data_busy"));
+                }
+                job.run();
+                Platform.runLater(() -> {
+                    Controllers.showToast(i18n("message.success"));
+                    refreshSelection();
+                });
+            } catch (IOException | RuntimeException failed) {
+                Platform.runLater(() -> showError(failed));
+            } finally {
+                Platform.runLater(() -> setDisable(false));
+            }
+        });
+    }
+
+    private void showSnapshots() {
+        Path data = backupService.getSavesDir().getParent();
+        Schedulers.io().execute(() -> {
+            try {
+                List<Path> snapshots = FullDataBackup.list(versionRoot, data);
+                Platform.runLater(() -> snapshotDialog(data, snapshots));
+            } catch (IOException failed) {
+                Platform.runLater(() -> showError(failed));
+            }
+        });
+    }
+
+    private void snapshotDialog(Path data, List<Path> snapshots) {
+        JFXDialogLayout dialog = new JFXDialogLayout();
+        dialog.setHeading(new Label(i18n("xenon.snapshot.title")));
+        Label hint = new Label(i18n("xenon.snapshot.scope", data));
+        hint.setWrapText(true);
+        TextField keep = new TextField(Integer.toString(version.getAutoBackupKeep()));
+        TextField budget = new TextField(Integer.toString(version.getBackupBudgetMiB()));
+        keep.setPrefColumnCount(4);
+        budget.setPrefColumnCount(6);
+        JFXButton save = FXUtils.newRaisedButton(i18n("button.save"));
+        save.setOnAction(e -> {
+            try {
+                int count = Integer.parseInt(keep.getText());
+                int size = Integer.parseInt(budget.getText());
+                if (count < 1 || size < 1) throw new NumberFormatException();
+                dialog.fireEvent(new DialogCloseEvent());
+                snapshotJob(data, () -> {
+                    int oldCount = version.getAutoBackupKeep();
+                    int oldSize = version.getBackupBudgetMiB();
+                    version.setAutoBackupKeep(count);
+                    version.setBackupBudgetMiB(size);
+                    try {
+                        repository.save(version);
+                    } catch (IOException | RuntimeException failure) {
+                        version.setAutoBackupKeep(oldCount);
+                        version.setBackupBudgetMiB(oldSize);
+                        throw failure;
+                    }
+                });
+            } catch (NumberFormatException invalid) {
+                Controllers.showToast(i18n("xenon.snapshot.positive"));
+            }
+        });
+        VBox rows = new VBox(8, hint, new HBox(8, new Label(i18n("xenon.snapshot.keep")), keep,
+                new Label("MiB"), budget, save));
+        for (Path snapshot : snapshots) {
+            String name = snapshot.getFileName().toString();
+            Label label = new Label(formatInstant(Instant.ofEpochMilli(Long.parseLong(name.substring(0, 13))))
+                    + "  ·  " + i18n("xenon.snapshot." + name.split("-")[1]));
+            JFXButton restore = FXUtils.newRaisedButton(i18n("xenon.mindustry.backup.restore"));
+            restore.setOnAction(e -> Controllers.confirm(i18n("xenon.snapshot.replace", snapshot, data),
+                    i18n("message.warning"), MessageDialogPane.MessageType.WARNING, () -> {
+                        dialog.fireEvent(new DialogCloseEvent());
+                        snapshotJob(data, () -> FullDataBackup.restore(versionRoot, data, snapshot));
+                    }, () -> {}));
+            JFXButton pin = FXUtils.newRaisedButton(i18n(Files.exists(snapshot.resolve("pinned"))
+                    ? "xenon.snapshot.unpin" : "xenon.snapshot.pin"));
+            pin.setOnAction(e -> {
+                dialog.fireEvent(new DialogCloseEvent());
+                snapshotJob(data, () -> {
+                    Path flag = snapshot.resolve("pinned");
+                    if (!Files.deleteIfExists(flag)) Files.createFile(flag);
+                });
+            });
+            HBox row = new HBox(8, label, restore);
+            if (name.contains("-auto-")) row.getChildren().add(pin);
+            rows.getChildren().add(row);
+        }
+        ScrollPane scroll = new ScrollPane(rows);
+        scroll.setFitToWidth(true);
+        scroll.setPrefViewportHeight(340);
+        dialog.setBody(scroll);
+        JFXButton manual = FXUtils.newRaisedButton(i18n("xenon.snapshot.create"));
+        manual.setOnAction(e -> {
+            dialog.fireEvent(new DialogCloseEvent());
+            snapshotJob(data, () -> FullDataBackup.manual(versionRoot, data));
+        });
+        JFXButton close = new JFXButton(i18n("button.close"));
+        close.setOnAction(e -> dialog.fireEvent(new DialogCloseEvent()));
+        dialog.setActions(manual, close);
+        Controllers.dialog(dialog);
+    }
+
     private void backupAllSaves() {
         SaveBackupService selectedService = backupService;
         Path savesDir = selectedService.getSavesDir();
         Schedulers.io().execute(() -> {
             int written = 0;
             int skipped = 0;
-            try {
+            List<String> failures = new ArrayList<>();
+            try (var lease = DataLease.acquire(versionRoot, savesDir.getParent())) {
                 if (!MindustryLaunchSaveService.ensureLaunchDataDir(versionRoot, version)
                         .equals(savesDir.getParent())) {
                     return;
@@ -369,6 +518,7 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
                             }
                         } catch (IOException unreadable) {
                             // One corrupt or locked save must not stop the batch.
+                            failures.add(save.getFileName() + " " + unreadable.getMessage());
                             LOG.warning("Skipping unreadable save " + save.getFileName(), unreadable);
                         }
                     }
@@ -376,8 +526,10 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
                 int finalWritten = written;
                 int finalSkipped = skipped;
                 Platform.runLater(() -> {
-                    Controllers.showToast(i18n("xenon.mindustry.backup.now.done",
-                            finalWritten, finalSkipped));
+                    String report = i18n("xenon.backup.counts", finalWritten, finalSkipped, failures.size());
+                    if (failures.isEmpty()) Controllers.showToast(report);
+                    else Controllers.dialog(report + "\n" + String.join("\n", failures),
+                            i18n("message.warning"), MessageDialogPane.MessageType.WARNING);
                     reloadBackups();
                 });
             } catch (IOException ex) {
@@ -481,7 +633,8 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
         SaveBackupService selectedService = backupService;
         if (!target.getParent().equals(selectedService.getSavesDir())) return;
         Schedulers.io().execute(() -> {
-            try {
+            try (var lease = DataLease.acquire(versionRoot, target.getParent().getParent())) {
+                FullDataBackup.protect(versionRoot, target.getParent().getParent(), "restore-save");
                 MindustryTrashService trash = new MindustryTrashService(trashRoot());
                 @Nullable MindustryTrashService.Entry snapshot =
                         selectedService.restore(backup.file(), target, trash);
@@ -552,7 +705,7 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
     private void editNote(BackupSummary backup, @Nullable String current) {
         Controllers.prompt(i18n("xenon.mindustry.backup.note.prompt"),
                 (input, handler) -> {
-                    try {
+                    try (var lease = DataLease.acquire(versionRoot, backup.file().getParent().getParent().getParent())) {
                         new SaveBackupNotes(backup.file().getParent()).put(backup.fileName(), input);
                         handler.resolve();
                         reloadBackups();
@@ -567,8 +720,8 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
     /// @param backup backup to delete
     private void deleteBackup(BackupSummary backup) {
         Schedulers.io().execute(() -> {
-            try {
-                new MindustryTrashService(versionRoot).trash(backup.file(), "backup");
+            try (var lease = DataLease.acquire(versionRoot, backup.file().getParent().getParent().getParent())) {
+                new MindustryTrashService(trashRoot()).trash(backup.file(), "backup");
                 new SaveBackupNotes(backup.file().getParent()).remove(backup.fileName());
                 Platform.runLater(this::reloadBackups);
             } catch (IOException ex) {
@@ -609,7 +762,15 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
                 ? i18n("xenon.mindustry.save.launch.selected")
                 : i18n("xenon.mindustry.save.launch.use"));
         launch.setDisable(launchSelected);
-        launch.setOnAction(e -> setLaunchSave(fileName));
+        launch.setOnAction(e -> {
+            if (!archive.hasSettings() || archive.sectors() == 0) {
+                Controllers.confirm(i18n("xenon.snapshot.partial", archive.hasSettings() ? 1 : 0, archive.sectors()),
+                        i18n("message.warning"), MessageDialogPane.MessageType.WARNING,
+                        () -> setLaunchSave(fileName), () -> {});
+            } else {
+                setLaunchSave(fileName);
+            }
+        });
         JFXButton delete = FXUtils.newRaisedButton(i18n("button.delete"));
         delete.setOnAction(e -> deleteArchive(fileName));
         actions.getChildren().setAll(launch, delete);
@@ -618,7 +779,8 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
     }
 
     private String summary(MindustrySaveArchive archive) {
-        return DataSizeUnit.format(archive.size())
+        return (!archive.hasSettings() || archive.sectors() == 0 ? i18n("xenon.snapshot.incomplete") + "  ·  " : "")
+                + DataSizeUnit.format(archive.size())
                 + "  ·  "
                 + STAMP.format(archive.lastModified())
                 + "  ·  "
@@ -637,7 +799,7 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
         }
 
         Schedulers.io().execute(() -> {
-            try {
+            try (var lease = DataLease.acquire(versionRoot, MindustryLaunchSaveService.resolveLaunchDataDir(versionRoot, version))) {
                 MindustrySaveArchive imported = MindustryLaunchSaveService.importArchive(versionRoot, selected.toPath());
                 Platform.runLater(() -> {
                     Controllers.showToast(i18n("xenon.mindustry.save.import.done",
@@ -654,14 +816,14 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
     private void deleteArchive(String fileName) {
         setDisable(true);
         Schedulers.io().execute(() -> {
-            try {
+            try (var lease = DataLease.acquire(versionRoot, MindustryLaunchSaveService.resolveLaunchDataDir(versionRoot, version))) {
                 if (fileName.equals(version.getLaunchSaveFile())) {
                     persistSelection(null);
                 }
                 Path archive = versionRoot.resolve(MindustryLaunchSaveService.ARCHIVES_DIR)
                         .resolve(fileName);
                 if (java.nio.file.Files.exists(archive)) {
-                    new MindustryTrashService(versionRoot).trash(archive, "save");
+                    new MindustryTrashService(trashRoot()).trash(archive, "save");
                 }
             } catch (IOException ex) {
                 Platform.runLater(() -> showError(ex));
@@ -681,9 +843,16 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
     private void setLaunchSave(@Nullable String fileName) {
         setDisable(true);
         Schedulers.io().execute(() -> {
-            try {
+            try (var lease = DataLease.acquire(versionRoot, MindustryLaunchSaveService.resolveLaunchDataDir(versionRoot, version),
+                    MindustryLaunchSaveService.resolveLaunchDataDir(versionRoot, version.resolveDataDir(versionRoot), fileName))) {
                 if (fileName != null && !fileName.isBlank()) {
-                    MindustryLaunchSaveService.prepare(versionRoot, version.resolveDataDir(versionRoot), fileName);
+                    Path target = MindustryLaunchSaveService.resolveLaunchDataDir(versionRoot,
+                            version.resolveDataDir(versionRoot), fileName);
+                    determination.xenon.mindustry.MindustryLaunchService.checkSteamTarget(versionRoot, version, target);
+                    // A changed archive is resolved explicitly on launch, never silently rebuilt.
+                    if (Files.notExists(target)) {
+                        MindustryLaunchSaveService.prepare(versionRoot, version.resolveDataDir(versionRoot), fileName);
+                    }
                 }
                 persistSelection(fileName);
                 Platform.runLater(() -> Controllers.showToast(i18n("message.success")));

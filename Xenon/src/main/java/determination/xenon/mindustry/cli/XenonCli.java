@@ -23,6 +23,7 @@ import determination.xenon.Metadata;
 import determination.xenon.mindustry.LaunchOptions;
 import determination.xenon.mindustry.MindustryImportFlow;
 import determination.xenon.mindustry.MindustryInstanceName;
+import determination.xenon.mindustry.GameHandover;
 import determination.xenon.mindustry.MindustryLaunchService;
 import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.mindustry.VersionVariant;
@@ -36,6 +37,8 @@ import determination.xenon.mindustry.modpack.XenonModpackPacker;
 import determination.xenon.mindustry.save.MindustryBackupNaming;
 import determination.xenon.mindustry.save.MindustryLaunchSaveService;
 import determination.xenon.mindustry.save.SaveBackupService;
+import determination.xenon.mindustry.DataLease;
+import determination.xenon.mindustry.save.FullDataBackup;
 import determination.xenon.mindustry.save.SaveFileReader;
 import determination.xenon.setting.ConfigHolder;
 import determination.xenon.util.instance.LauncherInstance;
@@ -280,21 +283,28 @@ public final class XenonCli {
         if (version == null) {
             return notFound(args[1]);
         }
-        LaunchOptions options = MindustryLaunchService.buildLaunchOptions(repo, version);
-        ProcessBuilder builder = new ProcessBuilder(options.buildCommandLine()).inheritIO();
-        builder.directory(options.getWorkingDirectory().toFile());
-        builder.environment().put("MINDUSTRY_DATA_DIR",
-                options.getDataDir().toAbsolutePath().toString());
-        long started = System.nanoTime();
-        Process process = builder.start();
-        int exit = process.waitFor();
-        try {
-            SaveBackupService.backupAfterExit(version, options.getDataDir(),
-                    java.time.Duration.ofNanos(System.nanoTime() - started));
-        } catch (IOException | RuntimeException failure) {
-            System.err.println("xenon: save backup failed: " + failure.getMessage());
+        Path root = repo.getVersionRoot(version);
+        try (var lease = DataLease.acquire(root, MindustryLaunchSaveService.resolveLaunchDataDir(root, version))) {
+            LaunchOptions options = MindustryLaunchService.buildLaunchOptions(repo, version);
+            ProcessBuilder builder = new ProcessBuilder(options.buildCommandLine()).inheritIO();
+            builder.directory(options.getWorkingDirectory().toFile());
+            builder.environment().put("MINDUSTRY_DATA_DIR",
+                    options.getDataDir().toAbsolutePath().toString());
+            long started = System.nanoTime();
+            GameHandover handover = new GameHandover(options);
+            var startedAt = java.time.Instant.now();
+            Process process = builder.start();
+            int exit = handover.finish(process.toHandle(), startedAt, process.onExit().join().exitValue(),
+                    ignored -> { }, repo, version.getId());
+            try {
+                if (exit == 0) FullDataBackup.automatic(root, options.getDataDir(), version);
+                SaveBackupService.backupAfterExit(version, options.getDataDir(),
+                        java.time.Duration.ofNanos(System.nanoTime() - started));
+            } catch (IOException | RuntimeException failure) {
+                System.err.println("xenon: save backup failed: " + failure.getMessage());
+            }
+            return exit;
         }
-        return exit;
     }
 
     /// Exports one instance as a Xenon modpack.
@@ -319,9 +329,12 @@ public final class XenonCli {
                 return notFound(args[1]);
             }
             Path target = Path.of(args[2]).toAbsolutePath().normalize();
-            XenonModpackPacker.XenonModpackManifest manifest =
-                    XenonModpackPacker.pack(repo, version, target,
-                            XenonModpackPacker.ExportMonitor.NONE, !keepPersonal);
+            Path root = repo.getVersionRoot(version);
+            XenonModpackPacker.XenonModpackManifest manifest;
+            try (var lease = DataLease.acquire(root, MindustryLaunchSaveService.resolveLaunchDataDir(root, version))) {
+                manifest = XenonModpackPacker.pack(repo, version, target,
+                        XenonModpackPacker.ExportMonitor.NONE, !keepPersonal);
+            }
             System.out.println(target);
             if (manifest.sanitized && !manifest.removedSettingsKeys.isEmpty()) {
                 System.err.println("xenon: settings.bin exported without "
@@ -500,7 +513,8 @@ public final class XenonCli {
         if (id == null || id.isBlank()) {
             return notFound(args[1]);
         }
-        try {
+        Path root = repo.getVersionRoot(version);
+        try (var lease = DataLease.acquire(root, MindustryLaunchSaveService.resolveLaunchDataDir(root, version))) {
             if (!repo.delete(id)) {
                 System.err.println("xenon: instance not found: " + args[1]);
                 return NOT_FOUND;
@@ -542,7 +556,7 @@ public final class XenonCli {
             System.err.println("xenon: backup not found or selector is ambiguous in " + backupsDir);
             return NOT_FOUND;
         }
-        try {
+        try (var lease = DataLease.acquire(repo.getVersionRoot(version), backupsDir.getParent().getParent())) {
             new SaveBackupService(backupsDir.getParent()).delete(backup);
             System.out.println("deleted " + backup.getFileName());
             return OK;
@@ -594,7 +608,8 @@ public final class XenonCli {
         Path target = savesDir.resolve(slot + SaveBackupService.MSAV_EXT);
         SaveBackupService service = new SaveBackupService(savesDir);
         Path protection = null;
-        try {
+        try (var lease = DataLease.acquire(repo.getVersionRoot(version), backupsDir.getParent().getParent())) {
+            FullDataBackup.protect(repo.getVersionRoot(version), savesDir.getParent(), "restore-save");
             if (Files.isRegularFile(target)) {
                 protection = service.backup(SaveFileReader.readHeaderLenient(target));
             }

@@ -97,7 +97,7 @@ public final class MindustryCloudManifestInstaller {
         Files.createDirectories(dataDir);
         Path backup = backupRoot.resolve(MindustryCloudArchiveInstaller.backupName(now));
         MindustryCloudArchiveInstaller.backupExisting(dataDir, backup);
-        MindustryCloudArchiveInstaller.replaceTrees(staging, dataDir);
+        MindustryCloudArchiveInstaller.replaceTrees(staging, dataDir, manifest);
         return new MindustryCloudArchiveInstaller.RestoreResult(manifest, backup,
                 MindustryCloudArchiveInstaller.missingMods(dataDir, manifest));
     }

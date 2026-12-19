@@ -82,6 +82,13 @@ public final class MdtbbsCloudSavesClient {
         this.api = api;
     }
 
+    /// Account identity is stable across token refreshes.
+    public long ownerId() throws IOException {
+        long id = MdtbbsJson.longOf(MdtbbsJson.dataObject(api.getAuth("/me", null)), "id", 0);
+        if (id <= 0) throw new IOException("Cannot identify the cloud account");
+        return id;
+    }
+
     /// One cloud save slot.
     ///
     /// @param id         slot id
@@ -172,6 +179,11 @@ public final class MdtbbsCloudSavesClient {
         /// @return `true` when [`#format`] is anything other than `zip`
         public boolean manifest() {
             return !"zip".equalsIgnoreCase(format);
+        }
+
+        /// ZIP and single-save downloads share the legacy wire format.
+        public boolean singleSave() {
+            return !manifest() && fileName.toLowerCase(java.util.Locale.ROOT).endsWith(".msav");
         }
     }
 
@@ -986,11 +998,17 @@ public final class MdtbbsCloudSavesClient {
     ///         hash does not match
     public void downloadBlob(String absoluteUrl, Path target, String expectedSha256,
                              @Nullable ProgressCallback progress) throws IOException {
+        downloadBlob(absoluteUrl, target, expectedSha256, -1, progress);
+    }
+
+    /// Limit each blob by the advertised manifest size, even on chunked responses.
+    public void downloadBlob(String absoluteUrl, Path target, String expectedSha256, long expectedSize,
+                             @Nullable ProgressCallback progress) throws IOException {
         if (expectedSha256.isBlank()) {
             throw new IOException("Cloud save blob hash is missing");
         }
         String resolved = api.resolveUrl(absoluteUrl);
-        downloadVerified(resolved, target, expectedSha256, sameApiOrigin(resolved), progress);
+        downloadVerified(resolved, target, expectedSha256, expectedSize, sameApiOrigin(resolved), progress);
     }
 
     /// Adds the optional `game`/`save`/`mods`/`device_id` metadata block.
@@ -1120,7 +1138,7 @@ public final class MdtbbsCloudSavesClient {
     /// @return the verified file plus its `ETag` and `Last-Modified`
     /// @throws IOException when the download fails or the hash does not match
     private DownloadResult downloadVerified(String absoluteUrl, Path target,
-                                            String expectedSha256, boolean authenticated,
+                                            String expectedSha256, long expectedSize, boolean authenticated,
                                             @Nullable ProgressCallback progress)
             throws IOException {
         Path parent = target.getParent();
@@ -1144,11 +1162,17 @@ public final class MdtbbsCloudSavesClient {
             byte[] buffer = new byte[64 * 1024];
             int read;
             while ((read = input.read(buffer)) > 0) {
+                if (expectedSize >= 0 && read > expectedSize - readTotal) {
+                    throw new IOException("Cloud save is larger than advertised");
+                }
                 output.write(buffer, 0, read);
                 digest.update(buffer, 0, read);
                 readTotal += read;
                 if (progress != null) progress.onProgress(readTotal, total);
             }
+        }
+        if (expectedSize >= 0 && readTotal != expectedSize) {
+            throw new IOException("Cloud save size mismatch");
         }
         String expected = expectedSha256.trim();
         if (!expected.isEmpty()) {
@@ -1211,6 +1235,21 @@ public final class MdtbbsCloudSavesClient {
     /// @throws IOException when the download fails or the hash does not match
     public DownloadResult downloadDetailed(String slotId, String snapshotId, Path target,
                                            @Nullable ProgressCallback progress) throws IOException {
+        return downloadSelected(slotId, snapshotId, null, target, progress);
+    }
+
+    /// Verify against both the selected revision and the download ticket.
+    public DownloadResult downloadDetailed(String slotId, Snapshot snapshot, Path target,
+                                           @Nullable ProgressCallback progress) throws IOException {
+        if (snapshot.id().isBlank() || snapshot.size() <= 0
+                || !snapshot.sha256().matches("[0-9a-fA-F]{64}")) {
+            throw new IOException("Incomplete cloud snapshot identity");
+        }
+        return downloadSelected(slotId, snapshot.id(), snapshot, target, progress);
+    }
+
+    private DownloadResult downloadSelected(String slotId, String snapshotId, @Nullable Snapshot snapshot,
+                                            Path target, @Nullable ProgressCallback progress) throws IOException {
         JsonObject data = MdtbbsJson.dataObject(api.post(
                 "/game-saves/" + slotId + "/snapshots/" + snapshotId + "/download",
                 new JsonObject()));
@@ -1219,9 +1258,34 @@ public final class MdtbbsCloudSavesClient {
         String url = MdtbbsJson.stringOf(download, "url");
         if (url.isBlank()) throw new IOException("Cloud save download URL is missing");
         String resolved = api.resolveUrl(url);
-        return downloadVerified(resolved, target,
-                MdtbbsJson.stringOf(download, "sha256"),
-                sameApiOrigin(resolved), progress);
+        String hash = MdtbbsJson.stringOf(download, "sha256");
+        long size = MdtbbsJson.longOf(download, "size", -1);
+        if (snapshot != null) {
+            for (JsonObject response : List.of(download, data)) {
+                String slot = MdtbbsJson.stringOf(response, "slot_id");
+                String revision = MdtbbsJson.stringOf(response, "snapshot_id");
+                String digest = MdtbbsJson.stringOf(response, "sha256");
+                long bytes = MdtbbsJson.longOf(response, "size", -1);
+                if ((!slot.isBlank() && !slot.equals(slotId))
+                        || (!revision.isBlank() && !revision.equals(snapshotId))
+                        || (!digest.isBlank() && !digest.equalsIgnoreCase(snapshot.sha256()))
+                        || (bytes >= 0 && bytes != snapshot.size())) {
+                    throw new IOException("Cloud ticket does not match the selected snapshot");
+                }
+            }
+            hash = snapshot.sha256();
+            size = snapshot.size();
+        }
+        Path parent = target.toAbsolutePath().getParent();
+        Files.createDirectories(parent);
+        Path temp = Files.createTempFile(parent, ".cloud-", ".part");
+        try {
+            DownloadResult result = downloadVerified(resolved, temp, hash, size, sameApiOrigin(resolved), progress);
+            Files.move(temp, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            return new DownloadResult(target, result.etag(), result.lastModified(), result.size());
+        } finally {
+            Files.deleteIfExists(temp);
+        }
     }
 
     /// Parses one slot object with tolerant key names.
@@ -1240,6 +1304,7 @@ public final class MdtbbsCloudSavesClient {
         if (currentId.isBlank() && current != null) {
             currentId = MdtbbsJson.stringOf(current, "snapshot_id");
         }
+        if (currentId.isBlank()) currentId = MdtbbsJson.stringOf(object, "current_snapshot_id");
         return new Slot(id, name,
                 MdtbbsJson.instantOf(object, "updated_at"),
                 size,
