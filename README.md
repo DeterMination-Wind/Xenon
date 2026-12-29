@@ -85,7 +85,7 @@ Xenon 源自 [HMCL](https://github.com/HMCL-dev/HMCL)，但工作流完全围绕
 
 - [GIML](https://github.com/SquareCM2/GIML)（WinUI 3，开发中）
 - [zenonet/MindustryLauncher](https://github.com/zenonet/MindustryLauncher)（Avalonia）
-- [GXFQE/mindustry-launcher](https://github.com/GXFQE/mindustry-launcher)（Python/tkinter，CAS、隔离存档、自动备份、CLI；v1.3.4 补下载截断判定与进度速率，v1.4.0 导入版本时从 jar 本体读版本号）
+- [GXFQE/mindustry-launcher](https://github.com/GXFQE/mindustry-launcher)（已失效 / 2026-12-17 起 HTTP 404；原 Python/tkinter，CAS、隔离存档、自动备份、CLI；v1.3.4 补下载截断判定与进度速率，v1.4.0 导入版本时从 jar 本体读版本号）
 - [Eliezer516/mindustry-launcher](https://github.com/Eliezer516/mindustry-launcher)（2026-10-27 最后推送）
 - [Walker196/Mindustry-Launcher](https://github.com/Walker196/Mindustry-Launcher)（Tauri + React + Rust）
 - [NixaVulpi/MindustryLauncher](https://github.com/NixaVulpi/MindustryLauncher)（便携包装，自备 jar/JRE）
@@ -96,7 +96,7 @@ Xenon 源自 [HMCL](https://github.com/HMCL-dev/HMCL)，但工作流完全围绕
 移动端 / 其他平台：
 
 - [haohandc/MindustryArk](https://github.com/haohandc/MindustryArk)（HarmonyOS NEXT，C；仓库已拆分）
-- [GXFQE/mindustry-launcher-android](https://github.com/GXFQE/mindustry-launcher-android)（Android，APK 插件）
+- [GXFQE/mindustry-launcher-android](https://github.com/GXFQE/mindustry-launcher-android)（已失效 / 2026-12-17 起 HTTP 404；原 Android，APK 插件）
 - [EmmM9O/oxygen-launcher](https://github.com/EmmM9O/oxygen-launcher)（Android，Kotlin，已停更）
 
 ## 文档

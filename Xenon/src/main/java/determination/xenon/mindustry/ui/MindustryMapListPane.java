@@ -20,6 +20,9 @@ package determination.xenon.mindustry.ui;
 import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXCheckBox;
 import com.jfoenix.controls.JFXTextField;
+import determination.xenon.mindustry.map.MapResourceAnalyzer;
+import determination.xenon.mindustry.map.MapResourceStats;
+import determination.xenon.mindustry.map.ModResourceLayer;
 import determination.xenon.mindustry.migrate.CrossInstanceResourceCopyService;
 import determination.xenon.mindustry.migrate.CrossInstanceResourceCopyService.ResourceKind;
 import determination.xenon.mindustry.trash.MindustryTrashService;
@@ -62,22 +65,32 @@ import java.util.Set;
 import static determination.xenon.util.i18n.I18n.i18n;
 import static determination.xenon.util.logging.Logger.LOG;
 
-/// Per-instance custom maps manager (`maps/*.msav`) supporting multi-select,
-/// cross-instance copy, import, and recycle-bin deletion.
+/// Per-instance custom maps manager (`maps/*.msav`) supporting seven-category
+/// resource & terrain statistics (effective-area denominator + mod attribute
+/// fallback), multi-select, pagination/back-to-top, cross-instance copy,
+/// import, and recycle-bin deletion.
 @NotNullByDefault
 public final class MindustryMapListPane extends BorderPane implements PageAware {
 
     private static final DateTimeFormatter STAMP =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault());
 
-    private record MapItem(Path file, String name, long size, Instant modified) {
-    }
+    private record MapItem(
+            Path file,
+            String name,
+            long size,
+            Instant modified,
+            @Nullable MapResourceStats stats
+    ) {}
 
+    private final Path dataDir;
     private final Path mapsDir;
     private final Path trashRoot;
     private final Label status = new Label();
     private final JFXTextField search = new JFXTextField();
     private final VBox listBox = new VBox(2);
+    private final ScrollPane scroll;
+    private final ResourceListShell shell;
     private final Set<Path> selectedFiles = new LinkedHashSet<>();
     private final Map<Path, CheckBox> rowCheckBoxes = new LinkedHashMap<>();
     private List<MapItem> allMaps = List.of();
@@ -93,6 +106,7 @@ public final class MindustryMapListPane extends BorderPane implements PageAware 
     /// @param dataDir   effective instance data directory owning `maps/`
     /// @param trashRoot root directory that owns `.trash/`
     public MindustryMapListPane(Path dataDir, Path trashRoot) {
+        this.dataDir = dataDir;
         this.mapsDir = dataDir.resolve("maps");
         this.trashRoot = trashRoot;
         setPadding(new Insets(12));
@@ -124,19 +138,25 @@ public final class MindustryMapListPane extends BorderPane implements PageAware 
         FlowPane batchBar = new FlowPane(8, 6, selectAll, clearSelection, copyToInstance, batchDelete);
         batchBar.setAlignment(Pos.CENTER_LEFT);
 
-        search.setPromptText(i18n("xenon.mindustry.map.search"));
-        search.textProperty().addListener((obs, o, n) -> rebuildList());
-
-        VBox header = new VBox(6, title, hint, toolbar, batchBar, search, status);
-        header.setPadding(new Insets(0, 0, 8, 0));
-        setTop(header);
-
-        ScrollPane scroll = new ScrollPane(listBox);
+        scroll = new ScrollPane(listBox);
         scroll.setFitToWidth(true);
         scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
         scroll.setVbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
         FXUtils.smoothScrolling(scroll);
+
+        shell = new ResourceListShell(scroll, this::rebuildList);
+
+        search.setPromptText(i18n("xenon.mindustry.map.search"));
+        search.textProperty().addListener((obs, o, n) -> {
+            shell.resetToFirstPage();
+            rebuildList();
+        });
+
+        VBox header = new VBox(6, title, hint, toolbar, batchBar, search, status);
+        header.setPadding(new Insets(0, 0, 8, 0));
+        setTop(header);
         setCenter(scroll);
+        setBottom(shell.getFooterBar());
 
         updateBatchBar();
         reload();
@@ -144,6 +164,7 @@ public final class MindustryMapListPane extends BorderPane implements PageAware 
 
     @Override
     public void onPageShown() {
+        shell.resetToFirstPage();
         reload();
     }
 
@@ -151,14 +172,22 @@ public final class MindustryMapListPane extends BorderPane implements PageAware 
         status.setText(i18n("message.doing"));
         Schedulers.io().execute(() -> {
             try {
+                ModResourceLayer modLayer = ModResourceLayer.loadFromDataDir(dataDir);
                 List<Path> files = CrossInstanceResourceCopyService.listMatchingFiles(mapsDir, ResourceKind.MAPS);
                 List<MapItem> items = new ArrayList<>(files.size());
                 for (Path f : files) {
+                    @Nullable MapResourceStats stats = null;
+                    try {
+                        stats = MapResourceAnalyzer.analyze(f, modLayer);
+                    } catch (IOException | RuntimeException ex) {
+                        LOG.debug("Skipping resource analysis for " + f.getFileName() + ": " + ex.getMessage());
+                    }
                     items.add(new MapItem(
                             f,
                             f.getFileName().toString(),
                             Files.size(f),
-                            Files.getLastModifiedTime(f).toInstant()));
+                            Files.getLastModifiedTime(f).toInstant(),
+                            stats));
                 }
                 Platform.runLater(() -> {
                     allMaps = List.copyOf(items);
@@ -185,16 +214,17 @@ public final class MindustryMapListPane extends BorderPane implements PageAware 
             }
         }
         visibleMaps = List.copyOf(filtered);
+        List<MapItem> pageSlice = shell.slice(visibleMaps);
         listBox.getChildren().clear();
         rowCheckBoxes.clear();
 
-        if (visibleMaps.isEmpty()) {
+        if (pageSlice.isEmpty()) {
             Label empty = new Label(i18n("xenon.mindustry.map.empty"));
             empty.getStyleClass().add("subtitle-label");
             empty.setPadding(new Insets(12));
             listBox.getChildren().add(empty);
         } else {
-            for (MapItem item : visibleMaps) {
+            for (MapItem item : pageSlice) {
                 listBox.getChildren().add(buildRow(item));
             }
         }
@@ -217,19 +247,72 @@ public final class MindustryMapListPane extends BorderPane implements PageAware 
 
         Label name = new Label(item.name());
         name.getStyleClass().add("title-label");
-        Label meta = new Label(formatSize(item.size()) + " · " + STAMP.format(item.modified()));
+
+        StringBuilder metaText = new StringBuilder(formatSize(item.size()))
+                .append(" · ")
+                .append(STAMP.format(item.modified()));
+        @Nullable MapResourceStats stats = item.stats();
+        if (stats != null) {
+            metaText.append(" · ").append(stats.formatCompactSummary());
+        }
+        Label meta = new Label(metaText.toString());
         meta.getStyleClass().add("subtitle-label");
         VBox info = new VBox(2, name, meta);
         HBox.setHgrow(info, Priority.ALWAYS);
 
+        JFXButton detailBtn = FXUtils.newRaisedButton(i18n("xenon.mindustry.map.stats.button"));
+        detailBtn.setDisable(stats == null);
+        detailBtn.setOnAction(e -> {
+            if (stats != null) {
+                showResourceDetails(item.name(), stats);
+            }
+        });
+
         JFXButton deleteBtn = FXUtils.newRaisedButton(i18n("button.delete"));
         deleteBtn.setOnAction(e -> confirmDelete(List.of(item.file())));
 
-        HBox row = new HBox(8, check, info, deleteBtn);
+        HBox row = new HBox(8, check, info, detailBtn, deleteBtn);
         row.setAlignment(Pos.CENTER_LEFT);
         row.setPadding(new Insets(6, 8, 6, 8));
         row.getStyleClass().add("community-reply");
         return row;
+    }
+
+    private void showResourceDetails(String mapName, MapResourceStats stats) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(i18n("xenon.mindustry.map.stats.effective",
+                stats.width(), stats.height(), stats.effectiveTiles(), stats.totalTiles(), stats.solidWallTiles()))
+                .append("\n\n");
+        appendCategory(sb, i18n("xenon.mindustry.map.stats.floor_ores"), stats.floorOres(), stats, false);
+        appendCategory(sb, i18n("xenon.mindustry.map.stats.wall_ores"), stats.wallOres(), stats, false);
+        appendCategory(sb, i18n("xenon.mindustry.map.stats.mineable_floors"), stats.mineableFloors(), stats, false);
+        appendCategory(sb, i18n("xenon.mindustry.map.stats.liquid_floors"), stats.liquidFloors(), stats, false);
+        appendCategory(sb, i18n("xenon.mindustry.map.stats.attribute_floors"), stats.attributeFloors(), stats, true);
+        sb.append(String.format(Locale.ROOT, "• %s: %d (%.1f%%)%n",
+                i18n("xenon.mindustry.map.stats.buildable"),
+                stats.buildableTiles(), stats.percentOfEffective(stats.buildableTiles())));
+        sb.append(String.format(Locale.ROOT, "• %s: %d (%.1f%%)%n",
+                i18n("xenon.mindustry.map.stats.core"),
+                stats.coreTiles(), stats.percentOfEffective(stats.coreTiles())));
+        Controllers.dialog(sb.toString(),
+                i18n("xenon.mindustry.map.stats.title", mapName),
+                MessageDialogPane.MessageType.INFO);
+    }
+
+    private static void appendCategory(StringBuilder sb, String title, Map<String, Long> items,
+                                       MapResourceStats stats, boolean isAttributeCategory) {
+        long total = 0L;
+        for (long v : items.values()) {
+            total += v;
+        }
+        sb.append(String.format(Locale.ROOT, "• %s: %d (%.1f%%)%n",
+                title, total, stats.percentOfEffective(total)));
+        for (Map.Entry<String, Long> entry : items.entrySet()) {
+            String key = entry.getKey();
+            String customTag = isAttributeCategory && MapResourceStats.isCustomAttribute(key) ? " [mod]" : "";
+            sb.append(String.format(Locale.ROOT, "    - %s%s: %d (%.1f%%)%n",
+                    key, customTag, entry.getValue(), stats.percentOfEffective(entry.getValue())));
+        }
     }
 
     private void selectVisible(boolean select) {

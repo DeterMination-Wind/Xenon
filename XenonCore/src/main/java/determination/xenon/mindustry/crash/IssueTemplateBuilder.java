@@ -89,7 +89,20 @@ public final class IssueTemplateBuilder {
         if (report.getRootClass() != null) {
             sb.append("- Root cause class: `").append(report.getRootClass()).append("`\n");
         }
-        sb.append("- Category: ").append(report.getCategory()).append("\n\n");
+        sb.append("- Category: ").append(report.getCategory()).append('\n');
+        if (!report.getDiagnoses().isEmpty()) {
+            sb.append("- Diagnoses: ");
+            List<CrashDiagnosis> diagnoses = report.getDiagnoses();
+            for (int i = 0; i < diagnoses.size(); i++) {
+                if (i > 0) sb.append(", ");
+                sb.append('`').append(diagnoses.get(i).rule().getId()).append('`');
+            }
+            sb.append('\n');
+        }
+        if (!report.getSuspectedMods().isEmpty()) {
+            sb.append("- Suspected mods: ").append(String.join(", ", report.getSuspectedMods())).append('\n');
+        }
+        sb.append('\n');
 
         sb.append("### Top stack frames\n");
         sb.append("```\n");

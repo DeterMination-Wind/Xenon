@@ -42,7 +42,7 @@ public final class UpdateChecker {
     private static final BooleanBinding outdated = Bindings.createBooleanBinding(
             () -> {
                 RemoteVersion latest = latestVersion.get();
-                if (latest == null || isDevelopmentVersion(Metadata.VERSION)) {
+                if (latest == null || isDevelopmentVersion(Metadata.VERSION) || isSkipped(latest)) {
                     return false;
                 } else if (latest.force()
                         || Metadata.isNightly()
@@ -53,7 +53,7 @@ public final class UpdateChecker {
                     return VersionNumber.compare(Metadata.VERSION, latest.version()) < 0;
                 }
             },
-            latestVersion);
+            latestVersion, config().skippedUpdateVersionProperty());
     private static final AtomicLong generation = new AtomicLong();
     private static final ReadOnlyObjectWrapper<Status> status = new ReadOnlyObjectWrapper<>(Status.UNCHECKED);
 
@@ -77,6 +77,20 @@ public final class UpdateChecker {
 
     public static ReadOnlyObjectProperty<RemoteVersion> latestVersionProperty() {
         return latestVersion;
+    }
+
+    /// Returns `true` when the user opted to skip this non-critical update version.
+    public static boolean isSkipped(RemoteVersion version) {
+        if (version.force() || version.importance() == RemoteVersion.Importance.CRITICAL) {
+            return false;
+        }
+        String skipped = config().getSkippedUpdateVersion();
+        return skipped != null && !skipped.isBlank() && skipped.equals(version.version());
+    }
+
+    /// Marks the given version as skipped so non-critical update prompts stay quiet.
+    public static void skipVersion(String version) {
+        config().setSkippedUpdateVersion(version);
     }
 
     public static boolean isOutdated() {

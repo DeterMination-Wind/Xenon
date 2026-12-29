@@ -34,6 +34,7 @@ import determination.xenon.util.SwingUtils;
 import determination.xenon.util.TaskCancellationAction;
 import determination.xenon.util.io.FileUtils;
 import determination.xenon.util.io.JarUtils;
+import determination.xenon.util.platform.LinuxDesktopIntegration;
 import determination.xenon.util.platform.OperatingSystem;
 import org.jetbrains.annotations.Nullable;
 
@@ -273,6 +274,11 @@ public final class UpdateHandler {
     /// @throws IOException when the installed launcher cannot be replaced
     private static void applyUpdate(Path target) throws IOException {
         Path self = getCurrentLocation();
+        if (OperatingSystem.CURRENT_OS.isLinuxOrBSD()
+                && LinuxDesktopIntegration.isLinuxSelfUpdateAsset(target.getFileName().toString())) {
+            LinuxDesktopIntegration.replaceAppImage(self, target);
+            return;
+        }
         target = requireTarget(target);
         if (isPackagedInstall(target.getParent())) throw new IOException("Packaged launchers require a bootstrap update");
         String workspace = System.getenv("XENON_UPDATE_WORK");

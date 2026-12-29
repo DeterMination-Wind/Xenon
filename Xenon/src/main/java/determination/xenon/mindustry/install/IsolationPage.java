@@ -64,6 +64,7 @@ public final class IsolationPage extends VBox implements WizardPage {
     private final RadioButton global;
     private final RadioButton custom;
     private final TextField customDir;
+    private final Label beIsolationBanner = new Label();
     private final CheckBox copyToggle;
     private final ComboBox<MindustryVersion> copySourceBox;
 
@@ -95,8 +96,13 @@ public final class IsolationPage extends VBox implements WizardPage {
         customDir.setPromptText(i18n("xenon.install.isolation.custom.prompt"));
         customDir.disableProperty().bind(custom.selectedProperty().not());
 
+        beIsolationBanner.setWrapText(true);
+        beIsolationBanner.getStyleClass().add("card");
+        beIsolationBanner.setPadding(new Insets(8, 12, 8, 12));
+        beIsolationBanner.setManaged(false);
+        beIsolationBanner.setVisible(false);
         body.getChildren().addAll(new Label(i18n("xenon.install.isolation.policy.label")),
-                isolated, global, custom, customDir);
+                beIsolationBanner, isolated, global, custom, customDir);
 
         // Optional: seed the new instance from an existing one. The copy runs
         // after the instance directory is created, see XenonInstallWizardProvider.
@@ -187,6 +193,26 @@ public final class IsolationPage extends VBox implements WizardPage {
         MindustryRemoteVersion ver = settings.get(WizardKeys.REMOTE_VERSION);
         if (ver != null && (idField.getText() == null || idField.getText().isEmpty())) {
             idField.setText(ver.getVariant().name().toLowerCase(Locale.ROOT) + "-" + ver.getBuild());
+        }
+        boolean isBe = ver != null && ver.getVariant() == determination.xenon.mindustry.VersionVariant.BE;
+        boolean noDataDirSupport = ver != null
+                && !determination.xenon.mindustry.download.VersionCompatibilityFilter.supportsDataDirIsolation(
+                        ver.getVariant(), ver.getBuild());
+        if (isBe) {
+            isolated.setSelected(true);
+            global.setDisable(true);
+            beIsolationBanner.setText(i18n("xenon.install.isolation.be_enforced"));
+            beIsolationBanner.setManaged(true);
+            beIsolationBanner.setVisible(true);
+        } else if (noDataDirSupport) {
+            global.setDisable(false);
+            beIsolationBanner.setText(i18n("xenon.install.isolation.legacy_no_override"));
+            beIsolationBanner.setManaged(true);
+            beIsolationBanner.setVisible(true);
+        } else {
+            global.setDisable(false);
+            beIsolationBanner.setManaged(false);
+            beIsolationBanner.setVisible(false);
         }
         determination.xenon.mindustry.XenonGameRepository repository =
                 MindustryImportFlow.currentRepository();

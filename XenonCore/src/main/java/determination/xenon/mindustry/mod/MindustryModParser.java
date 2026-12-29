@@ -127,6 +127,27 @@ public final class MindustryModParser {
         }
     }
 
+    /// Returns whether the mod archive contains compiled JVM bytecode (`.class`
+    /// entries) or Android DEX payloads (`classes.dex`), matching Mindustry's
+    /// `ZipFi` / `Mods` Java-mod classification.
+    public static boolean hasJavaBytecode(Path file) throws IOException {
+        try (ZipFile zip = new ZipFile(file.toFile())) {
+            Enumeration<? extends ZipEntry> entries = zip.entries();
+            while (entries.hasMoreElements()) {
+                ZipEntry entry = entries.nextElement();
+                if (entry.isDirectory()) continue;
+                String lower = entry.getName().replace('\\', '/').toLowerCase(java.util.Locale.ROOT);
+                if (lower.startsWith("__macosx/") || lower.contains("/__macosx/")) {
+                    continue;
+                }
+                if (lower.endsWith(".class") || lower.endsWith("classes.dex")) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
     /// Locates both the game-priority descriptor and all candidate descriptors
     /// with at most one pass over `zip.entries()`.
     private static DescriptorLookup locateDescriptors(ZipFile zip) {
@@ -211,7 +232,10 @@ public final class MindustryModParser {
             if (entry.isDirectory()) {
                 continue;
             }
-            String name = entry.getName();
+            String name = entry.getName().replace('\\', '/');
+            if (name.startsWith("__MACOSX/") || name.endsWith("/.DS_Store") || ".DS_Store".equals(name)) {
+                continue;
+            }
             int slash = name.indexOf('/');
             if (slash <= 0) {
                 return null;

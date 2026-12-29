@@ -223,6 +223,32 @@ public record RemoteVersion(UpdateChannel channel, String version,
         return "[" + version + " from " + (jarUrl != null ? jarUrl : executableUrl) + "]";
     }
 
+    /// Severity level of an update release used to guide notification prominence.
+    public enum Importance {
+        NORMAL,
+        IMPORTANT,
+        CRITICAL
+    }
+
+    /// Determines the update importance from the `force` flag and release notes keywords.
+    public Importance importance() {
+        if (force) {
+            return Importance.CRITICAL;
+        }
+        if (body != null && !body.isBlank()) {
+            String lower = body.toLowerCase(Locale.ROOT);
+            if (lower.contains("[critical]") || lower.contains("[security]")
+                    || lower.contains("安全修复") || lower.contains("关键修复")) {
+                return Importance.CRITICAL;
+            }
+            if (lower.contains("[important]") || lower.contains("重要修复")
+                    || lower.contains("重要更新") || lower.contains("breaking")) {
+                return Importance.IMPORTANT;
+            }
+        }
+        return Importance.NORMAL;
+    }
+
     /// Launcher artifact kinds published by a release.
     public enum Type {
         /// Portable launcher jar, needs an installed Java 17+.

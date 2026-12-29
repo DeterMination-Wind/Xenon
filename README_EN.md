@@ -85,7 +85,7 @@ Other Windows-capable launchers:
 
 - [GIML](https://github.com/SquareCM2/GIML) (WinUI 3, in development)
 - [zenonet/MindustryLauncher](https://github.com/zenonet/MindustryLauncher) (Avalonia)
-- [GXFQE/mindustry-launcher](https://github.com/GXFQE/mindustry-launcher) (Python/tkinter; CAS, isolated saves, automatic backup, CLI; v1.3.4 adds truncation checks and speed in progress, v1.4.0 reads the version from the jar itself)
+- [GXFQE/mindustry-launcher](https://github.com/GXFQE/mindustry-launcher) (Unavailable / HTTP 404 since 2026-12-17; formerly Python/tkinter; CAS, isolated saves, automatic backup, CLI; v1.3.4 adds truncation checks and speed in progress, v1.4.0 reads the version from the jar itself)
 - [Eliezer516/mindustry-launcher](https://github.com/Eliezer516/mindustry-launcher) (last push 2026-10-27)
 - [Walker196/Mindustry-Launcher](https://github.com/Walker196/Mindustry-Launcher) (Tauri + React + Rust)
 - [NixaVulpi/MindustryLauncher](https://github.com/NixaVulpi/MindustryLauncher) (portable wrapper, bring your own jar/JRE)
@@ -96,7 +96,7 @@ Other Windows-capable launchers:
 Mobile / other platforms:
 
 - [haohandc/MindustryArk](https://github.com/haohandc/MindustryArk) (HarmonyOS NEXT, C; repository split)
-- [GXFQE/mindustry-launcher-android](https://github.com/GXFQE/mindustry-launcher-android) (Android, APK plugin)
+- [GXFQE/mindustry-launcher-android](https://github.com/GXFQE/mindustry-launcher-android) (Unavailable / HTTP 404 since 2026-12-17; formerly Android, APK plugin)
 - [EmmM9O/oxygen-launcher](https://github.com/EmmM9O/oxygen-launcher) (Android, Kotlin, discontinued)
 
 ## Documentation

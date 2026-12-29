@@ -436,6 +436,40 @@ public final class MindustryRoutes {
     /// @param directConnectAddress optional server address (`host:port`), or `null`
     public static void launch(MindustryVersion version, @Nullable String directConnectAddress) {
         XenonGameRepository repo = MindustryImportFlow.repositoryForVersion(version);
+        Path versionRootCheck = repo.getVersionRoot(version);
+        var guard = MindustryLaunchService.assessLaunchGuard(versionRootCheck, version);
+        if (guard.requiresPrompt()) {
+            String promptKey = switch (guard.status()) {
+                case BE_ISOLATION_REQUIRED -> "xenon.launch.guard.be_isolation";
+                case SHARED_DOWNGRADE_RISK -> guard.sharingReason()
+                        == determination.xenon.mindustry.SharedDataDirectoryGuard.SharingReason.LEGACY_NO_DATA_DIR_OVERRIDE
+                        ? "xenon.launch.guard.legacy_downgrade"
+                        : "xenon.launch.guard.shared_downgrade";
+                case SHARED_UPGRADE_RISK -> guard.sharingReason()
+                        == determination.xenon.mindustry.SharedDataDirectoryGuard.SharingReason.LEGACY_NO_DATA_DIR_OVERRIDE
+                        ? "xenon.launch.guard.legacy_upgrade"
+                        : "xenon.launch.guard.shared_upgrade";
+                case SAFE -> "";
+            };
+            if (!promptKey.isEmpty()) {
+                String prevDesc = guard.previous() == null
+                        ? "?"
+                        : guard.previous().variant().getDisplayName() + " b" + guard.previous().build();
+                String nextDesc = version.getVariant().getDisplayName() + " b" + version.getBuild();
+                Controllers.confirm(
+                        i18n(promptKey, prevDesc, nextDesc),
+                        i18n("xenon.launch.guard.title"),
+                        () -> launchConfirmed(repo, version, directConnectAddress),
+                        null);
+                return;
+            }
+        }
+        launchConfirmed(repo, version, directConnectAddress);
+    }
+
+    private static void launchConfirmed(XenonGameRepository repo,
+                                        MindustryVersion version,
+                                        @Nullable String directConnectAddress) {
         Schedulers.io().execute(() -> {
             try {
                 Path versionRoot = repo.getVersionRoot(version);

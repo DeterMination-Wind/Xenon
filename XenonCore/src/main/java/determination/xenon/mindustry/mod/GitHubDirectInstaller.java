@@ -134,13 +134,14 @@ public final class GitHubDirectInstaller {
         for (GitHubAsset a : assets) {
             if (a == null || a.getName() == null) continue;
             String name = a.getName().toLowerCase(Locale.ROOT);
-            if (isSourceBundle(name)) continue;
+            if (isSourceBundle(name) || isNonModArtifact(name)) continue;
             if (name.endsWith(".jar")) {
                 jars.add(a);
             } else if (name.endsWith(".zip")) {
                 zips.add(a);
             }
         }
+        jars.sort(java.util.Comparator.comparingInt(a -> jarAssetPriority(a.getName().toLowerCase(Locale.ROOT))));
         List<GitHubAsset> ordered = new ArrayList<>(jars.size() + zips.size());
         ordered.addAll(jars);
         ordered.addAll(zips);
@@ -157,6 +158,34 @@ public final class GitHubDirectInstaller {
      * @param lowerCaseName asset name already lower-cased
      * @return whether the asset should be ignored when choosing a mod archive
      */
+    /// Returns whether an asset is clearly non-installable documentation or checksum metadata.
+    private static boolean isNonModArtifact(String lowerCaseName) {
+        String stem = stripExtension(lowerCaseName).replace('_', '-').replace(' ', '-');
+        return stem.endsWith("-javadoc") || stem.endsWith("-javadocs")
+                || stem.endsWith("-sha256") || stem.endsWith("-checksums");
+    }
+
+    /// Priority rank for multi-JAR releases (lower is tried first):
+    /// 0 = desktop/client/main mod JAR, 1 = generic JAR, 2 = server/plugin JAR, 3 = android/dex JAR.
+    private static int jarAssetPriority(String lowerCaseName) {
+        String stem = stripExtension(lowerCaseName).replace('_', '-').replace(' ', '-');
+        if (stem.contains("android") || stem.endsWith("-dex") || stem.contains("-mobile")) {
+            return 3;
+        }
+        if (stem.endsWith("-server") || stem.contains("-server-") || stem.endsWith("-plugin") || stem.contains("-plugin-")) {
+            return 2;
+        }
+        if (stem.endsWith("-desktop") || stem.contains("-desktop-") || stem.endsWith("-client") || stem.contains("-client-")) {
+            return 0;
+        }
+        return 1;
+    }
+
+    private static String stripExtension(String lowerCaseName) {
+        int dot = lowerCaseName.lastIndexOf('.');
+        return dot > 0 ? lowerCaseName.substring(0, dot) : lowerCaseName;
+    }
+
     private static boolean isSourceBundle(String lowerCaseName) {
         String stem = lowerCaseName;
         int dot = stem.lastIndexOf('.');

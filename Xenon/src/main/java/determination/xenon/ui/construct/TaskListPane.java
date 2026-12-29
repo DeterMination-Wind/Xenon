@@ -40,6 +40,9 @@ import determination.xenon.task.TaskListener;
 import determination.xenon.ui.FXUtils;
 import determination.xenon.ui.SVG;
 import determination.xenon.util.FXThread;
+import determination.xenon.util.io.TransferProgressFormatter;
+import javafx.scene.control.Hyperlink;
+import javafx.scene.layout.VBox;
 import org.jetbrains.annotations.NotNull;
 
 import java.lang.ref.WeakReference;
@@ -169,9 +172,12 @@ public final class TaskListPane extends StackPane {
                             stageNode.fail();
                     });
                 }
-                ProgressListNode node = nodes.remove(task);
-                if (node != null)
-                    Platform.runLater(() -> node.setThrowable(throwable));
+                Platform.runLater(() -> {
+                    ProgressListNode node = nodes.remove(task);
+                    if (node != null) {
+                        node.setThrowable(throwable);
+                    }
+                });
             }
 
             @Override
@@ -207,6 +213,9 @@ public final class TaskListPane extends StackPane {
         private final Label title = new Label();
         private final Label message = new Label();
         private final JFXProgressBar bar = new JFXProgressBar();
+        private final Hyperlink diagToggle = new Hyperlink();
+        private final Label diagLabel = new Label();
+        private final VBox bottomBox = new VBox(2, bar, diagToggle, diagLabel);
 
         private WeakReference<StageNode> prevStageNodeRef;
         private StatusChangeListener statusChangeListener;
@@ -233,6 +242,10 @@ public final class TaskListPane extends StackPane {
             bar.prefWidthProperty().bind(barWidth);
             bar.maxWidthProperty().bind(barWidth);
             BorderPane.setMargin(bar, PROGRESS_BAR_MARGIN);
+            diagToggle.setPadding(Insets.EMPTY);
+            diagToggle.setFocusTraversable(false);
+            diagLabel.setWrapText(true);
+            diagLabel.setStyle("-fx-font-size: 11px; -fx-opacity: 0.8;");
 
             setGraphic(pane);
         }
@@ -248,6 +261,13 @@ public final class TaskListPane extends StackPane {
             pane.paddingProperty().unbind();
             title.textProperty().unbind();
             message.textProperty().unbind();
+            diagLabel.textProperty().unbind();
+            diagLabel.visibleProperty().unbind();
+            diagLabel.managedProperty().unbind();
+            diagToggle.textProperty().unbind();
+            diagToggle.visibleProperty().unbind();
+            diagToggle.managedProperty().unbind();
+            diagToggle.setOnAction(null);
 
             bar.setSmoothProgress(false);
             bar.progressProperty().unbind();
@@ -259,11 +279,29 @@ public final class TaskListPane extends StackPane {
                 title.setText(progressListNode.title);
                 message.textProperty().bind(progressListNode.message);
                 bar.progressProperty().bind(progressListNode.progress);
+                diagLabel.textProperty().unbind();
+                diagLabel.textProperty().bind(progressListNode.diagnosticSummary);
+                diagToggle.visibleProperty().unbind();
+                diagToggle.managedProperty().unbind();
+                diagToggle.visibleProperty().bind(progressListNode.diagnosticSummary.isNotEmpty());
+                diagToggle.managedProperty().bind(progressListNode.diagnosticSummary.isNotEmpty());
+                diagToggle.textProperty().unbind();
+                diagToggle.textProperty().bind(Bindings.when(progressListNode.diagnosticExpanded)
+                        .then(i18n("xenon.task.diagnostic.hide"))
+                        .otherwise(i18n("xenon.task.diagnostic.show")));
+                diagToggle.setOnAction(e -> progressListNode.diagnosticExpanded.set(
+                        !progressListNode.diagnosticExpanded.get()));
+                diagLabel.visibleProperty().unbind();
+                diagLabel.managedProperty().unbind();
+                diagLabel.visibleProperty().bind(
+                        progressListNode.diagnosticExpanded.and(progressListNode.diagnosticSummary.isNotEmpty()));
+                diagLabel.managedProperty().bind(
+                        progressListNode.diagnosticExpanded.and(progressListNode.diagnosticSummary.isNotEmpty()));
 
                 pane.paddingProperty().bind(progressNodePadding);
                 pane.setLeft(null);
                 pane.setRight(message);
-                pane.setBottom(bar);
+                pane.setBottom(bottomBox);
             } else if (item instanceof StageNode stageNode) {
                 title.textProperty().bind(stageNode.title);
                 message.setText("");
@@ -405,10 +443,16 @@ public final class TaskListPane extends StackPane {
         private final String title;
         private final StringProperty message = new SimpleStringProperty("");
         private final DoubleProperty progress = new SimpleDoubleProperty(0.0);
+        private final StringProperty diagnosticSummary = new SimpleStringProperty("");
+        private final BooleanProperty diagnosticExpanded = new SimpleBooleanProperty(false);
+        private final long startedAtMillis = System.currentTimeMillis();
 
         private ProgressListNode(Task<?> task) {
             this.title = task.getName();
             progress.bind(task.progressProperty());
+            if (task.getStage() != null) {
+                diagnosticSummary.set("stage=" + task.getStage());
+            }
         }
 
         public void unbind() {
@@ -417,7 +461,11 @@ public final class TaskListPane extends StackPane {
 
         public void setThrowable(Throwable throwable) {
             unbind();
-            message.set(throwable.getLocalizedMessage());
+            String summary = TransferProgressFormatter.summarizeThrowable(throwable);
+            long elapsedSec = Math.max(0L, (System.currentTimeMillis() - startedAtMillis) / 1000L);
+            message.set(throwable.getLocalizedMessage() != null ? throwable.getLocalizedMessage() : summary);
+            diagnosticSummary.set(summary + " (" + TransferProgressFormatter.formatEta(elapsedSec) + ")");
+            diagnosticExpanded.set(true);
             progress.set(0.);
         }
     }

@@ -23,6 +23,7 @@ import com.jfoenix.controls.JFXTextField;
 import determination.xenon.Metadata;
 import determination.xenon.mindustry.MindustryLogFinder;
 import determination.xenon.mindustry.VersionVariant;
+import determination.xenon.mindustry.crash.CrashDiagnosis;
 import determination.xenon.mindustry.crash.CrashReport;
 import determination.xenon.mindustry.crash.IssueTemplateBuilder;
 import determination.xenon.mindustry.crash.MindustryCrashAnalyzer;
@@ -45,6 +46,8 @@ import javafx.scene.control.ListCell;
 import javafx.scene.control.OverrunStyle;
 import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
+import javafx.scene.input.Dragboard;
+import javafx.scene.input.TransferMode;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
@@ -56,9 +59,10 @@ import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.format.DateTimeFormatter;
 import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -66,7 +70,8 @@ import java.util.Locale;
 import static determination.xenon.util.i18n.I18n.i18n;
 import static determination.xenon.util.logging.Logger.LOG;
 
-/// Per-instance Mindustry crash report viewer.
+/// Per-instance Mindustry crash report viewer with 13-rule diagnostics, mod
+/// attribution, and native desktop drag-to-export for log files.
 @NotNullByDefault
 public final class MindustryCrashListPane extends BorderPane implements PageAware {
 
@@ -97,10 +102,10 @@ public final class MindustryCrashListPane extends BorderPane implements PageAwar
 
     /// Creates a crash report pane for one Mindustry data directory.
     ///
-    /// @param dataDir data directory the instance launches with
+    /// @param dataDir     data directory the instance launches with
     /// @param versionRoot instance version root, used to find launcher-captured
     ///                    logs; may be `null`
-    /// @param variant variant used to choose the upstream feedback target
+    /// @param variant     variant used to choose the upstream feedback target
     public MindustryCrashListPane(Path dataDir, @Nullable Path versionRoot, @Nullable VersionVariant variant) {
         this.dataDir = dataDir;
         this.versionRoot = versionRoot;
@@ -110,7 +115,7 @@ public final class MindustryCrashListPane extends BorderPane implements PageAwar
         Label title = new Label(i18n("xenon.mindustry.logs.title"));
         title.getStyleClass().add("title");
         Label hint = new Label(i18n("xenon.mindustry.crash.hint",
-                Metadata.QQ_GROUP, Metadata.GROUPS_URL));
+                Metadata.QQ_GROUP, Metadata.GROUPS_URL) + " " + i18n("xenon.mindustry.crash.drag_export.hint"));
         hint.setWrapText(true);
 
         JFXButton refresh = FXUtils.newRaisedButton(i18n("button.refresh"));
@@ -121,7 +126,12 @@ public final class MindustryCrashListPane extends BorderPane implements PageAwar
         lastLogButton.setOnAction(e -> openLastLog());
 
         search.setPromptText(i18n("xenon.mindustry.crash.search"));
-        search.textProperty().addListener((obs, old, value) -> rebuildList());
+        search.textProperty().addListener((obs, old, value) -> {
+            rebuildList();
+            if (value == null || value.isBlank()) {
+                list.scrollTo(0);
+            }
+        });
         HBox.setHgrow(search, Priority.ALWAYS);
 
         HBox toolbar = new HBox(8, refresh, openFolder, lastLogButton);
@@ -134,7 +144,7 @@ public final class MindustryCrashListPane extends BorderPane implements PageAwar
         list.getStyleClass().addAll("no-padding", "no-horizontal-scrollbar");
         list.setItems(FXCollections.observableArrayList());
         list.setCellFactory(lv -> new CrashCell());
-        list.setFixedCellSize(68);
+        list.setFixedCellSize(72);
         list.setPlaceholder(new Label(i18n("xenon.mindustry.crash.empty")));
         setCenter(list);
 
@@ -142,11 +152,6 @@ public final class MindustryCrashListPane extends BorderPane implements PageAwar
     }
 
     /// Opens the most useful log of the selected instance.
-    ///
-    /// The game's `last_log.txt` wins when present; otherwise the launcher's
-    /// own capture of the latest run is opened, and finally a crash report. An
-    /// instance that has never been launched falls back to its log folder so
-    /// the click is never a dead end.
     private void openLastLog() {
         @Nullable Path log = MindustryLogFinder.resolveLog(dataDir, null, versionRoot);
         if (log == null) {
@@ -163,16 +168,13 @@ public final class MindustryCrashListPane extends BorderPane implements PageAwar
     private boolean firstShow = true;
 
     /// Rescans crash reports when the tab becomes active.
-    ///
-    /// A crash written by the run the user just finished must be visible
-    /// without reopening the instance page. The constructor already ran the
-    /// first scan, so the first activation is skipped.
     @Override
     public void onPageShown() {
         if (firstShow) {
             firstShow = false;
             return;
         }
+        list.scrollTo(0);
         reload();
     }
 
@@ -213,7 +215,8 @@ public final class MindustryCrashListPane extends BorderPane implements PageAwar
         status.setText(i18n("xenon.mindustry.crash.count", visible.size()));
     }
 
-    /// Builds a single crash report row for the virtual list.
+    /// Builds a single crash report row for the virtual list, with native
+    /// drag-to-export support for dragging the log file into chat apps or issues.
     private Node buildRow(CrashReport r) {
         BorderPane row = new BorderPane();
         row.setMinWidth(0);
@@ -237,9 +240,18 @@ public final class MindustryCrashListPane extends BorderPane implements PageAwar
 
         @Nullable Path file = r.getFile();
         String fname = file == null ? "(in-memory)" : file.getFileName().toString();
-        text.setTitle("[" + r.getCategory() + "] " + fname);
+        StringBuilder titleText = new StringBuilder("[").append(r.getCategory()).append("] ").append(fname);
+        if (!r.getDiagnoses().isEmpty()) {
+            titleText.append(" · ").append(i18n(r.getDiagnoses().get(0).rule().getTitleKey()));
+        }
+        text.setTitle(titleText.toString());
+
         StringBuilder subtitle = new StringBuilder();
         if (r.getWhen() != null) subtitle.append(STAMP.format(r.getWhen())).append("  ·  ");
+        if (!r.getSuspectedMods().isEmpty()) {
+            subtitle.append(i18n("xenon.mindustry.crash.suspected_mods",
+                    String.join(", ", r.getSuspectedMods()))).append("  ·  ");
+        }
         subtitle.append(truncate(r.getSummary(), 140));
         text.setSubtitle(subtitle.toString());
         row.setCenter(text);
@@ -276,6 +288,17 @@ public final class MindustryCrashListPane extends BorderPane implements PageAwar
         pane.setMinWidth(0);
         pane.setMaxWidth(Double.MAX_VALUE);
         StackPane.setMargin(row, new Insets(10, 16, 10, 16));
+
+        if (file != null && Files.isRegularFile(file)) {
+            pane.setOnDragDetected(event -> {
+                Dragboard db = pane.startDragAndDrop(TransferMode.COPY);
+                ClipboardContent content = new ClipboardContent();
+                content.putFiles(List.of(file.toFile()));
+                content.putString(r.getFullText());
+                db.setContent(content);
+                event.consume();
+            });
+        }
         return pane;
     }
 
@@ -287,16 +310,28 @@ public final class MindustryCrashListPane extends BorderPane implements PageAwar
         HBox.setHgrow(label, Priority.ALWAYS);
     }
 
-    /// Shows a truncated preview of the full crash text.
+    /// Shows matched Mindustry diagnoses, suspected mods, and a truncated preview of the crash text.
     private void showFullText(CrashReport r) {
-        // MessageDialogPane truncates long bodies sensibly; for full text users
-        // hit "Copy" instead.
+        StringBuilder sb = new StringBuilder();
+        if (!r.getDiagnoses().isEmpty()) {
+            sb.append(i18n("xenon.mindustry.crash.diagnosis.header")).append('\n');
+            for (CrashDiagnosis diagnosis : r.getDiagnoses()) {
+                sb.append("• ").append(i18n(diagnosis.rule().getTitleKey())).append('\n');
+                sb.append("  ").append(i18n(diagnosis.rule().getHintKey())).append('\n');
+            }
+            sb.append('\n');
+        }
+        if (!r.getSuspectedMods().isEmpty()) {
+            sb.append(i18n("xenon.mindustry.crash.suspected_mods",
+                    String.join(", ", r.getSuspectedMods()))).append("\n\n");
+        }
         String body = r.getFullText();
         if (body.length() > 4000) {
             body = body.substring(0, 4000) + "\n\n... (" + (r.getFullText().length() - 4000)
                     + " more chars; use Copy to get the full text)";
         }
-        Controllers.dialog(body, r.getSummary(), MessageDialogPane.MessageType.ERROR);
+        sb.append(body);
+        Controllers.dialog(sb.toString(), r.getSummary(), MessageDialogPane.MessageType.ERROR);
     }
 
     /// Shows manual feedback destinations for variants without a known repository.
@@ -321,6 +356,12 @@ public final class MindustryCrashListPane extends BorderPane implements PageAwar
         if (contains(report.getSummary(), q)) return true;
         if (contains(report.getRootClass(), q)) return true;
         if (contains(report.getCategory().name(), q)) return true;
+        for (CrashDiagnosis d : report.getDiagnoses()) {
+            if (contains(d.rule().getId(), q)) return true;
+        }
+        for (String mod : report.getSuspectedMods()) {
+            if (contains(mod, q)) return true;
+        }
         @Nullable Path file = report.getFile();
         return file != null && contains(file.getFileName().toString(), q);
     }

@@ -108,24 +108,32 @@ public final class MsavStructure {
             length -= 3;
             tiles--;
             if ((flags & 4) != 0) {
+                if (length < 7) throw new IOException("Truncated MSAV data tile");
                 in.skipNBytes(7);
                 length -= 7;
             }
             if ((flags & 1) != 0) {
+                if (length < 1) throw new IOException("Truncated MSAV entity flag");
                 length--;
                 if (in.readBoolean()) {
+                    int hdr = version < 10 ? 2 : 4;
+                    if (length < hdr) throw new IOException("Truncated MSAV building chunk header");
                     int chunk = version < 10 ? in.readUnsignedShort() : in.readInt();
-                    length -= version < 10 ? 2 : 4;
+                    length -= hdr;
                     if (chunk < 1 || chunk > length) throw new IOException("Invalid MSAV building chunk");
                     in.skipNBytes(chunk);
                     length -= chunk;
                 }
             } else if (version < 10 && (flags & 2) != 0) {
+                if (length < 1) throw new IOException("Truncated MSAV tile data byte");
                 in.readByte();
                 length--;
             } else if ((flags & 4) == 0) {
-                tiles -= in.readUnsignedByte();
+                if (length < 1) throw new IOException("Truncated MSAV wall run length");
+                int run = in.readUnsignedByte();
                 length--;
+                if (run > tiles) throw new IOException("MSAV wall run exceeds remaining tiles");
+                tiles -= run;
             }
         }
         if (tiles != 0 || length != 0) throw new IOException("Invalid MSAV wall runs");

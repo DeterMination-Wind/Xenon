@@ -1476,12 +1476,14 @@ public final class MindustryModBrowserPane extends BorderPane implements PageAwa
                     }
                 }
                 case INSTALLED -> {
+                    twoLine.addTag(i18n("xenon.mindustry.mod.browser.state.installed"));
                     installBtn.setText(i18n("xenon.mindustry.mod.browser.state.installed"));
                     installBtn.setDisable(true);
                     hint = i18n("xenon.mindustry.mod.browser.state.installed.tooltip",
                             installedVersionOrUnknown(state));
                 }
                 case LOCAL_NEWER -> {
+                    twoLine.addTag(i18n("xenon.mindustry.mod.browser.state.installed"));
                     installBtn.setText(i18n("xenon.mindustry.mod.browser.state.installed"));
                     installBtn.setDisable(true);
                     String localVersion = state.installedVersion();

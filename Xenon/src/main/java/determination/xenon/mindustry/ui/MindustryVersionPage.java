@@ -145,6 +145,7 @@ public final class MindustryVersionPage extends DecoratorAnimatedPage implements
                 .addNavigationDrawerItem(i18n("xenon.game_update.title"), SVG.CHECK,
                         () -> GameUpdateDialog.show(repo, version))
                 .addNavigationDrawerItem(i18n("version.launch.test"), SVG.ROCKET_LAUNCH, this::launch)
+                .addNavigationDrawerItem(i18n("xenon.mindustry.safe_mode.toggle"), SVG.EXTENSION, this::toggleSafeNoModsMode)
                 .addNavigationDrawerItem(i18n("settings.game.exploration"), SVG.FOLDER_OPEN, () -> FXUtils.openFolder(workingDirectory))
                 .addNavigationDrawerItem(i18n("xenon.mindustry.migrate.button"), SVG.CONTENT_COPY, this::migrateFromInstance)
                 .addNavigationDrawerItem(i18n("version.manage.duplicate"), SVG.CONTENT_COPY, this::duplicateVersion)
@@ -154,7 +155,7 @@ public final class MindustryVersionPage extends DecoratorAnimatedPage implements
                 .addNavigationDrawerItem(i18n("xenon.group.title"), SVG.FOLDER_OPEN, this::editGroup)
                 .addNavigationDrawerItem(i18n("version.manage.remove"), SVG.DELETE, this::deleteVersion);
         toolbar.getStyleClass().add("advanced-list-box-clear-padding");
-        FXUtils.setLimitHeight(toolbar, 40 * 10 + 12 * 2);
+        FXUtils.setLimitHeight(toolbar, 40 * 11 + 12 * 2);
 
         setLeft(sideBar, toolbar);
         if (beV9) {
@@ -200,6 +201,24 @@ public final class MindustryVersionPage extends DecoratorAnimatedPage implements
 
     private void launch() {
         MindustryRoutes.launch(version);
+    }
+
+    private void toggleSafeNoModsMode() {
+        boolean next = !version.isSafeNoModsMode();
+        version.setSafeNoModsMode(next);
+        try {
+            XenonGameRepository repo = MindustryImportFlow.repositoryForVersion(version);
+            repo.save(version);
+            Controllers.showToast(i18n(next
+                    ? "xenon.mindustry.safe_mode.enabled"
+                    : "xenon.mindustry.safe_mode.disabled"));
+            if (modTab.isInitialized()) {
+                modTab.getNode().refreshSafeModeBanner();
+            }
+        } catch (IOException ex) {
+            LOG.warning("Failed to persist safe no-mods mode for " + version.getId(), ex);
+            Controllers.dialog(ex.getMessage(), i18n("message.error"), MessageDialogPane.MessageType.ERROR);
+        }
     }
 
     /// Opens the cross-instance data migration dialog for this instance.

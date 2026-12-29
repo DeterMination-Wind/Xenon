@@ -140,7 +140,7 @@ public final class GameListCell extends ListCell<GameListItem> {
                 return;
 
             if (e.getButton() == MouseButton.PRIMARY) {
-                if (e.getClickCount() == 1) {
+                if (e.getClickCount() == 1 && !e.isControlDown() && !e.isShiftDown() && !e.isShortcutDown()) {
                     item.modifyGameSettings();
                 }
             } else if (e.getButton() == MouseButton.SECONDARY) {

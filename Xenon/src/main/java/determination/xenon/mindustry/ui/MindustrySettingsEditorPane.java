@@ -101,6 +101,23 @@ public final class MindustrySettingsEditorPane extends BorderPane implements Pag
     /// Keys whose values the launcher writes during launch; editable but marked.
     private static final Set<String> LAUNCHER_MANAGED_KEYS = Set.of("name", "uuid", "name-forced");
 
+    /// Known Mindustry advanced settings that show an inline `?` help tooltip.
+    private static final Map<String, String> ADVANCED_SETTING_HELP = Map.ofEntries(
+            Map.entry("fpscap", "xenon.mindustry.settings.help.fpscap"),
+            Map.entry("vsync", "xenon.mindustry.settings.help.vsync"),
+            Map.entry("uiscale", "xenon.mindustry.settings.help.uiscale"),
+            Map.entry("multithreading", "xenon.mindustry.settings.help.multithreading"),
+            Map.entry("antialias", "xenon.mindustry.settings.help.antialias"),
+            Map.entry("lighting", "xenon.mindustry.settings.help.lighting"),
+            Map.entry("bloom", "xenon.mindustry.settings.help.bloom"),
+            Map.entry("pixelate", "xenon.mindustry.settings.help.pixelate"),
+            Map.entry("autosave", "xenon.mindustry.settings.help.autosave"),
+            Map.entry("autosaveSpacing", "xenon.mindustry.settings.help.autosaveSpacing"),
+            Map.entry("maxLogLength", "xenon.mindustry.settings.help.maxLogLength"),
+            Map.entry("locale", "xenon.mindustry.settings.help.locale"),
+            Map.entry("fullscreen", "xenon.mindustry.settings.help.fullscreen")
+    );
+
     /// Mod enable flags are written by the mod list; editable but marked.
     private static final Pattern LAUNCHER_MANAGED_MOD_KEY = Pattern.compile("mod-.+-enabled");
 
@@ -276,11 +293,18 @@ public final class MindustrySettingsEditorPane extends BorderPane implements Pag
         keyColumn.setCellFactory(column -> new TableCell<>() {
             private final Label keyLabel = new Label();
             private final Label managedLabel = new Label(i18n("xenon.mindustry.settings.managed"));
-            private final HBox box = new HBox(6, keyLabel, managedLabel);
+            private final JFXButton helpBtn = new JFXButton("?");
+            private final HBox box = new HBox(6, keyLabel, managedLabel, helpBtn);
 
             {
                 box.setAlignment(Pos.CENTER_LEFT);
                 managedLabel.getStyleClass().add("settings-managed-tag");
+                helpBtn.setMinWidth(22);
+                helpBtn.setPrefWidth(22);
+                helpBtn.setMinHeight(20);
+                helpBtn.setPrefHeight(20);
+                helpBtn.setPadding(Insets.EMPTY);
+                helpBtn.setFocusTraversable(false);
             }
 
             @Override
@@ -295,6 +319,19 @@ public final class MindustrySettingsEditorPane extends BorderPane implements Pag
                 boolean managed = isLauncherManaged(item.key);
                 managedLabel.setVisible(managed);
                 managedLabel.setManaged(managed);
+                String helpKey = ADVANCED_SETTING_HELP.get(item.key);
+                boolean hasHelp = helpKey != null;
+                helpBtn.setVisible(hasHelp);
+                helpBtn.setManaged(hasHelp);
+                if (hasHelp) {
+                    String helpText = i18n(helpKey);
+                    helpBtn.setTooltip(new Tooltip(helpText));
+                    helpBtn.setOnAction(e -> Controllers.dialog(
+                            helpText, item.key, MessageDialogPane.MessageType.INFO));
+                } else {
+                    helpBtn.setTooltip(null);
+                    helpBtn.setOnAction(null);
+                }
                 setTooltip(managed
                         ? new Tooltip(i18n("xenon.mindustry.settings.managed.hint"))
                         : null);
@@ -323,7 +360,67 @@ public final class MindustrySettingsEditorPane extends BorderPane implements Pag
         valueColumn.setSortable(false);
         valueColumn.setPrefWidth(360);
 
-        table.getColumns().setAll(List.of(keyColumn, typeColumn, valueColumn));
+        if (repository != null && versionId != null) {
+            TableColumn<SettingEntry, SettingEntry> overrideColumn =
+                    new TableColumn<>(i18n("xenon.mindustry.settings.column.override"));
+            overrideColumn.setCellValueFactory(data -> new SimpleObjectProperty<>(data.getValue()));
+            overrideColumn.setCellFactory(column -> new TableCell<>() {
+                private final CheckBox checkBox = new CheckBox();
+                private boolean updating;
+
+                {
+                    checkBox.setTooltip(new Tooltip(i18n("xenon.mindustry.settings.override.hint")));
+                    checkBox.selectedProperty().addListener((obs, oldVal, newVal) -> {
+                        if (updating) return;
+                        SettingEntry item = getItem();
+                        if (item != null) {
+                            toggleGlobalOverride(item.key, newVal);
+                        }
+                    });
+                }
+
+                @Override
+                protected void updateItem(@Nullable SettingEntry item, boolean empty) {
+                    super.updateItem(item, empty);
+                    if (empty || item == null) {
+                        setGraphic(null);
+                        return;
+                    }
+                    updating = true;
+                    try {
+                        MindustryVersion ver = repository.get(versionId).orElse(null);
+                        checkBox.setSelected(ver != null && ver.isOverridingGlobal(item.key));
+                    } finally {
+                        updating = false;
+                    }
+                    setGraphic(checkBox);
+                }
+            });
+            overrideColumn.setSortable(false);
+            overrideColumn.setPrefWidth(110);
+            table.getColumns().setAll(List.of(keyColumn, typeColumn, overrideColumn, valueColumn));
+        } else {
+            table.getColumns().setAll(List.of(keyColumn, typeColumn, valueColumn));
+        }
+    }
+
+    /// Persists a per-setting global override toggle on the active instance.
+    private void toggleGlobalOverride(String key, boolean overrideGlobal) {
+        if (repository == null || versionId == null) {
+            return;
+        }
+        MindustryVersion version = repository.get(versionId).orElse(null);
+        if (version == null) {
+            return;
+        }
+        version.setOverrideGlobal(key, overrideGlobal);
+        Schedulers.io().execute(() -> {
+            try {
+                repository.save(version);
+            } catch (IOException ex) {
+                LOG.warning("Failed to persist per-setting global override for " + key, ex);
+            }
+        });
     }
 
     /// Builds the type-specific editor used inside the value column.

@@ -205,6 +205,21 @@ public final class Config extends ObservableSetting {
         this.promptedVersion.set(promptedVersion);
     }
 
+    @SerializedName("skippedUpdateVersion")
+    private final StringProperty skippedUpdateVersion = new SimpleStringProperty("");
+
+    public String getSkippedUpdateVersion() {
+        return skippedUpdateVersion.get();
+    }
+
+    public StringProperty skippedUpdateVersionProperty() {
+        return skippedUpdateVersion;
+    }
+
+    public void setSkippedUpdateVersion(String skippedUpdateVersion) {
+        this.skippedUpdateVersion.set(skippedUpdateVersion == null ? "" : skippedUpdateVersion);
+    }
+
     @SerializedName("acceptPreviewUpdate")
     private final BooleanProperty acceptPreviewUpdate = new SimpleBooleanProperty(false);
 
