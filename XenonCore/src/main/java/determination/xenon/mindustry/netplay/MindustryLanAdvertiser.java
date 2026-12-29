@@ -68,18 +68,35 @@ public final class MindustryLanAdvertiser implements AutoCloseable {
     /// so the client never rejects the room as "server is newer".
     public static final int ADVERTISED_VERSION = -1;
 
+    /// Default server description when a caller does not specify one.
+    public static final String DEFAULT_DESCRIPTION = "MDTBBS relay room";
+
     /// One advertisement.
     ///
-    /// @param name       room name shown in the LAN list
-    /// @param mapName    map name shown in the LAN list
-    /// @param players    current player count
-    /// @param maxPlayers player limit
-    /// @param gamePort   port the client should connect to (the guest proxy)
-    /// @param wave       wave number shown in the LAN list
+    /// @param name        room name shown in the LAN list
+    /// @param mapName     map name shown in the LAN list
+    /// @param players     current player count
+    /// @param maxPlayers  player limit
+    /// @param gamePort    port the client should connect to (the guest proxy)
+    /// @param wave        wave number shown in the LAN list
+    /// @param description server description shown in the LAN list
     public record Config(String name, String mapName, int players, int maxPlayers,
-                         int gamePort, int wave) {
+                         int gamePort, int wave, String description) {
 
-        /// Builds an advertisement for wave zero.
+        /// Builds an advertisement with the default description.
+        ///
+        /// @param name       room name
+        /// @param mapName    map name
+        /// @param players    current player count
+        /// @param maxPlayers player limit
+        /// @param gamePort   proxy port
+        /// @param wave       wave number
+        public Config(String name, String mapName, int players, int maxPlayers,
+                      int gamePort, int wave) {
+            this(name, mapName, players, maxPlayers, gamePort, wave, DEFAULT_DESCRIPTION);
+        }
+
+        /// Builds an advertisement for wave zero with the default description.
         ///
         /// @param name       room name
         /// @param mapName    map name
@@ -87,7 +104,7 @@ public final class MindustryLanAdvertiser implements AutoCloseable {
         /// @param maxPlayers player limit
         /// @param gamePort   proxy port
         public Config(String name, String mapName, int players, int maxPlayers, int gamePort) {
-            this(name, mapName, players, maxPlayers, gamePort, 0);
+            this(name, mapName, players, maxPlayers, gamePort, 0, DEFAULT_DESCRIPTION);
         }
     }
 
@@ -249,7 +266,7 @@ public final class MindustryLanAdvertiser implements AutoCloseable {
         writeString(buffer, "", 32);
         buffer.put((byte) 0); // Gamemode.survival ordinal
         buffer.putInt(Math.max(0, config.maxPlayers()));
-        writeString(buffer, "MDTBBS relay room", 100);
+        writeString(buffer, config.description(), 100);
         writeString(buffer, "", 50);
         buffer.putShort((short) Math.max(0, Math.min(65535, config.gamePort())));
         byte[] packet = new byte[buffer.position()];

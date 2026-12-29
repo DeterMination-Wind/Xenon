@@ -190,7 +190,7 @@ public final class MdtbbsRealtimeClient implements AutoCloseable {
             String path;
             try {
                 JsonObject data = MdtbbsJson.dataObject(
-                        api.post("/realtime/tickets", new JsonObject()));
+                        api.v2().post("/realtime/tickets", new JsonObject()));
                 ticket = MdtbbsJson.stringOf(data, "ticket");
                 path = MdtbbsJson.stringOf(data, "websocket_path");
             } catch (IOException | RuntimeException e) {

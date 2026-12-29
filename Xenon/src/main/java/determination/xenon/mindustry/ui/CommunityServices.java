@@ -25,6 +25,7 @@ import determination.xenon.mindustry.community.MdtbbsGameContentClient;
 import determination.xenon.mindustry.community.MdtbbsMultiplayerClient;
 import determination.xenon.mindustry.community.MdtbbsPresenceService;
 import determination.xenon.mindustry.community.MdtbbsSocialClient;
+import determination.xenon.mindustry.netplay.LanLinkManager;
 import determination.xenon.mindustry.netplay.MdtbbsNetplayManager;
 import org.jetbrains.annotations.NotNullByDefault;
 
@@ -56,6 +57,10 @@ public final class CommunityServices {
     private static final MdtbbsPresenceService PRESENCE = new MdtbbsPresenceService(COMMUNITY);
     /// Shared MDTBBS multiplayer session manager.
     private static final MdtbbsNetplayManager NETPLAY = new MdtbbsNetplayManager(COMMUNITY);
+    /// Shared built-in LanLink relay session manager.
+    private static final LanLinkManager LANLINK = new LanLinkManager();
+    /// Whether the LanLink shutdown hook has been installed.
+    private static volatile boolean lanLinkShutdownWired;
     /// Whether the netplay activity sink has been installed.
     private static volatile boolean netplayWired;
 
@@ -100,6 +105,20 @@ public final class CommunityServices {
             }
         }
         return NETPLAY;
+    }
+
+    /// Shared built-in LanLink relay session manager.
+    public static LanLinkManager lanLink() {
+        if (!lanLinkShutdownWired) {
+            synchronized (CommunityServices.class) {
+                if (!lanLinkShutdownWired) {
+                    Runtime.getRuntime().addShutdownHook(
+                            new Thread(LANLINK::leave, "xenon-lanlink-stop"));
+                    lanLinkShutdownWired = true;
+                }
+            }
+        }
+        return LANLINK;
     }
 
     private CommunityServices() {

@@ -8,6 +8,7 @@ All notable changes to Xenon will be documented in this file.
 
 ### Added
 
+- **Built-in LanLink (`ll.mdtbbs.cn`) official relay netplay**: hosts LanLink rooms directly from Xenon without installing the LanLink mod inside Mindustry (protocol v3 `/ws/mod` control channel with `vanilla_join: true`, `LLK1` TCP relay bridge, and `LLKU` UDP relay bridge), plus a zero-mod guest proxy with automatic LAN discovery advertisement, public room browser, relay node picker, and LanLink account sign-in.
 - **BE forced isolation and shared data-directory guard**: Bleeding-Edge (BE) builds enforce isolated data directories by default; legacy builds without `MINDUSTRY_DATA_DIR` support show explicit warnings; shared data directories prompt before cross-version upgrades or downgrades.
 - **Instance update lock and pre-update checklist**: locks an instance against concurrent launches or updates while an in-place update or version switch is active, and previews automatic backup, lock status, and same-branch vs. cross-branch compatibility warnings.
 - **13-rule crash diagnosis and drag-to-export**: diagnoses 13 common Mindustry crash patterns (Java module access, VRAM/atlas limits, mod dependency/config/archive/version issues, truncated game JAR, incompatible save/map, audio init, Steam API, native JVM/driver crash, system OOM, and OpenGL context failure), highlights suspected mods, builds issue templates, and supports native drag-to-export for crash log files.
@@ -21,6 +22,7 @@ All notable changes to Xenon will be documented in this file.
 
 ### Changed
 
+- **MDTBBS v2 & MindAuth OIDC protocol sync**: migrated MindAuth OAuth endpoints from `/api/{authorize,token,revoke}` to `/oauth/{authorize,token,revoke}`, switched CSRF warm-up to `/api/v2/site/capabilities`, updated forum endpoints to `/api/v2/posts` / `/api/v2/categories` / `/api/v2/me` / `/api/v2/notifications`, and moved realtime ticket requests to `POST /api/v2/realtime/tickets`.
 - Updated `docs/` guides, `FEATURE.md`, and both Chinese and English `README` feature highlights and competitor comparison tables (Xenon column re-checked 2026-12-29), noting HTTP 404 competitor repositories.
 
 ### Fixed

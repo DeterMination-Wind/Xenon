@@ -56,7 +56,7 @@ import java.util.function.Consumer;
 ///
 /// The client binds a loopback callback server on `127.0.0.1`, opens the
 /// system browser, validates the returned `state`, and exchanges the
-/// authorization code for tokens at `/api/token`. No client secret is ever
+/// authorization code for tokens at `/oauth/token`. No client secret is ever
 /// used or stored; the public client must register the redirect URI
 /// `http://127.0.0.1:0/oauth/callback` so any runtime port matches.
 @NotNullByDefault
@@ -123,7 +123,7 @@ public final class MdtbbsOauthClient {
             if (code != null && state.equals(returnedState)) {
                 callback.complete(new Callback(code, null));
                 respond(exchange, 200, SUCCESS_HTML);
-            } else if (error != null) {
+            } else if (error != null && state.equals(returnedState)) {
                 callback.complete(new Callback(null, error));
                 respond(exchange, 400, FAILURE_HTML);
             } else {
@@ -184,7 +184,7 @@ public final class MdtbbsOauthClient {
         body.addProperty("client_id", clientId);
         body.addProperty("token", session.refreshToken() == null
                 ? session.accessToken() : session.refreshToken());
-        HttpRequest request = HttpRequest.newBuilder(URI.create(issuer + "/api/revoke"))
+        HttpRequest request = HttpRequest.newBuilder(URI.create(issuer + "/oauth/revoke"))
                 .timeout(Duration.ofSeconds(15))
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
@@ -228,7 +228,7 @@ public final class MdtbbsOauthClient {
     /// @return the full authorize URL
     public String buildAuthorizeUrl(String clientId, String redirectUri, String scope,
                                     String state, String codeChallenge) {
-        return issuer + "/api/authorize"
+        return issuer + "/oauth/authorize"
                 + "?response_type=code"
                 + "&client_id=" + encode(clientId)
                 + "&redirect_uri=" + encode(redirectUri)
@@ -263,7 +263,7 @@ public final class MdtbbsOauthClient {
 
     /// Sends one token-endpoint request and parses the response.
     private MdtbbsOauthSession tokenRequest(JsonObject body, String clientId) throws IOException {
-        HttpRequest request = HttpRequest.newBuilder(URI.create(issuer + "/api/token"))
+        HttpRequest request = HttpRequest.newBuilder(URI.create(issuer + "/oauth/token"))
                 .timeout(Duration.ofSeconds(20))
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")

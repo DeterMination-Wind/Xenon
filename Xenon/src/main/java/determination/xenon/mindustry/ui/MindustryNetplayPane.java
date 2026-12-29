@@ -95,6 +95,10 @@ public final class MindustryNetplayPane extends BorderPane {
     private final Label hostAddress = new Label();
     private final TextField roomField = new TextField();
 
+    /// Built-in LanLink official relay section.
+    private final LanLinkNetplaySection lanLinkSection =
+            new LanLinkNetplaySection(MindustryNetplayPane::launchSelectedInstance);
+
     /// Shared MDTBBS multiplayer session manager.
     private final MdtbbsNetplayManager mdtbbs = CommunityServices.netplay();
     private final ComboBox<Choice> mdtbbsVisibility = new ComboBox<>();
@@ -163,6 +167,7 @@ public final class MindustryNetplayPane extends BorderPane {
 
         VBox root = new VBox(10,
                 title, hint,
+                lanLinkSection,
                 mdtbbsControls(),
                 mdtbbsApprovalSection(),
                 mdtbbsLobbySection(),
@@ -184,9 +189,11 @@ public final class MindustryNetplayPane extends BorderPane {
         mdtbbs.setStateListener(listener);
         sceneProperty().addListener((obs, oldScene, newScene) -> {
             if (oldScene != null && newScene == null) {
+                lanLinkSection.detach();
                 mdtbbs.setStateListener(null);
                 Profiles.selectedVersionProperty().removeListener(versionListener);
             } else if (oldScene == null && newScene != null) {
+                lanLinkSection.attach();
                 mdtbbs.setStateListener(listener);
                 Profiles.selectedVersionProperty().addListener(versionListener);
                 refreshMdtbbs();

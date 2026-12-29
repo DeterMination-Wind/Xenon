@@ -134,6 +134,7 @@ public final class MdtbbsApiClientTest {
             HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             ApiServer fixture = new ApiServer(server);
             server.createContext("/api/v1", fixture::handle);
+            server.createContext("/api/v2", fixture::handle);
             server.start();
             return fixture;
         }

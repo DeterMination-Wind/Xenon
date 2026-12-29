@@ -107,7 +107,7 @@ public final class MdtbbsForumClientTest {
         static ForumServer start() throws IOException {
             HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             ForumServer fixture = new ForumServer(server);
-            server.createContext("/api/v1", fixture::handle);
+            server.createContext("/api/v2", fixture::handle);
             server.start();
             return fixture;
         }
@@ -128,15 +128,15 @@ public final class MdtbbsForumClientTest {
             String path = exchange.getRequestURI().getPath();
             String method = exchange.getRequestMethod();
             String body;
-            if (path.equals("/api/v1/threads") && method.equals("GET")) {
+            if (path.equals("/api/v2/posts") && method.equals("GET")) {
                 body = LIST_JSON;
-            } else if (path.equals("/api/v1/threads/7") && method.equals("GET")) {
+            } else if (path.equals("/api/v2/posts/7") && method.equals("GET")) {
                 body = DETAIL_JSON;
-            } else if (path.equals("/api/v1/threads") && method.equals("POST")) {
-                body = "{\"data\":{\"id\":99}}";
-            } else if (path.equals("/api/v1/threads/7/replies") && method.equals("POST")) {
-                body = "{\"data\":{\"id\":5}}";
-            } else if (path.equals("/api/v1/notifications") && method.equals("GET")) {
+            } else if (path.equals("/api/v2/posts") && method.equals("POST")) {
+                body = "{\"data\":{\"post\":{\"id\":99}}}";
+            } else if (path.equals("/api/v2/posts/7/replies") && method.equals("POST")) {
+                body = "{\"data\":{\"reply\":{\"id\":5}}}";
+            } else if (path.equals("/api/v2/notifications") && method.equals("GET")) {
                 body = NOTIFICATIONS_JSON;
             } else {
                 body = "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"missing\"}}";
@@ -158,13 +158,13 @@ public final class MdtbbsForumClientTest {
     }
 
     private static final String LIST_JSON = """
-            {"data":[{
+            {"data":{"items":[{
               "id":7,"title":"新手建筑布局","is_pinned":true,"is_locked":false,
               "view_count":245,"reply_count":8,"created_at":"2026-09-30T12:00:00.000Z",
-              "author":{"id":45,"username":"builder","avatar_url":null},
-              "category":{"id":2,"name":"交流","slug":"talk"},
+              "user_id":45,"author_name":"builder","author_avatar":null,
+              "category_id":2,"category_name":"交流",
               "excerpt":"分享一套适合新手的建筑布局"
-            }],
+            }]},
             "meta":{"request_id":"req-1","pagination":{"page":1,"limit":20,"total":2,"has_more":false}}}
             """;
 
@@ -177,7 +177,7 @@ public final class MdtbbsForumClientTest {
             """;
 
     private static final String DETAIL_JSON = """
-            {"data":{
+            {"data":{"post":{
               "id":7,"title":"新手建筑布局","is_pinned":true,"is_locked":false,
               "view_count":245,"reply_count":1,"created_at":"2026-09-30T12:00:00.000Z",
               "author":{"id":45,"username":"builder","avatar_url":null},
@@ -196,7 +196,7 @@ public final class MdtbbsForumClientTest {
                 "like_count":1,"is_owner":true,"created_at":"2026-09-30T12:30:00.000Z"
               }],
               "reply_pagination":{"page":1,"limit":20,"total":1,"has_more":false}
-            },
+            }},
             "meta":{"request_id":"req-2"}}
             """;
 }

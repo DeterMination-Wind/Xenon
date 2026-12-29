@@ -61,8 +61,10 @@ import java.util.concurrent.ConcurrentHashMap;
 /// for consistency with the other mainland endpoints.
 @NotNullByDefault
 public final class MdtbbsApiClient {
-    /// Default API origin including the version prefix.
+    /// Default V1 API origin including the version prefix.
     public static final String DEFAULT_BASE_URL = "https://mdtbbs.cn/api/v1";
+    /// Default V2 API origin including the version prefix.
+    public static final String DEFAULT_V2_BASE_URL = "https://mdtbbs.cn/api/v2";
     /// JSON codec shared by all requests.
     private static final Gson GSON = new Gson();
     /// How many times a rate-limited GET is retried before failing.
@@ -79,7 +81,9 @@ public final class MdtbbsApiClient {
     /// Supplies the current bearer token, or `null` for anonymous requests.
     private final TokenProvider tokenProvider;
     /// Captured cookies, currently only the `csrf_token` value.
-    private final Map<String, String> cookies = new ConcurrentHashMap<>();
+    private final Map<String, String> cookies;
+    /// Whether a CSRF warm-up probe has already been attempted.
+    private volatile boolean csrfWarmupAttempted;
 
     /// Supplies bearer tokens to the API client.
     @FunctionalInterface
@@ -106,9 +110,16 @@ public final class MdtbbsApiClient {
     /// @param http          HTTP client used for requests
     /// @param tokenProvider bearer-token supplier
     MdtbbsApiClient(String baseUrl, HttpClient http, TokenProvider tokenProvider) {
+        this(baseUrl, http, tokenProvider, new ConcurrentHashMap<>());
+    }
+
+    /// Creates a client sharing a cookie jar with a sibling API version.
+    private MdtbbsApiClient(String baseUrl, HttpClient http, TokenProvider tokenProvider,
+                            Map<String, String> cookies) {
         this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
         this.http = http;
         this.tokenProvider = tokenProvider;
+        this.cookies = cookies;
         this.rawHttp = HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
                 .followRedirects(HttpClient.Redirect.NEVER)
@@ -119,6 +130,18 @@ public final class MdtbbsApiClient {
 
     /// API origin including the version prefix.
     public String baseUrl() { return baseUrl; }
+
+    /// Returns a sibling client targeting `/api/v2` while sharing HTTP transport,
+    /// bearer-token provider, and CSRF cookies.
+    public MdtbbsApiClient v2() {
+        if (baseUrl.endsWith("/api/v2")) {
+            return this;
+        }
+        String v2Base = baseUrl.endsWith("/api/v1")
+                ? baseUrl.substring(0, baseUrl.length() - 2) + "v2"
+                : origin() + "/api/v2";
+        return new MdtbbsApiClient(v2Base, http, tokenProvider, cookies);
+    }
 
     /// Resolves a URL returned by the API into an absolute URL.
     ///
@@ -233,6 +256,7 @@ public final class MdtbbsApiClient {
                     csrfRetried = true;
                     if (Objects.equals(csrfBefore, cookies.get("csrf_token"))) {
                         cookies.remove("csrf_token");
+                        csrfWarmupAttempted = false;
                     }
                     continue;
                 }
@@ -300,6 +324,7 @@ public final class MdtbbsApiClient {
                     csrfRetried = true;
                     if (Objects.equals(csrfBefore, cookies.get("csrf_token"))) {
                         cookies.remove("csrf_token");
+                        csrfWarmupAttempted = false;
                     }
                     continue;
                 }
@@ -436,6 +461,7 @@ public final class MdtbbsApiClient {
                 csrfRetried = true;
                 if (Objects.equals(csrfBefore, cookies.get("csrf_token"))) {
                     cookies.remove("csrf_token");
+                    csrfWarmupAttempted = false;
                 }
                 continue;
             }
@@ -508,7 +534,9 @@ public final class MdtbbsApiClient {
     private @Nullable String csrfToken() throws IOException {
         String token = cookies.get("csrf_token");
         if (token != null && !token.isBlank()) return token;
-        HttpRequest warm = HttpRequest.newBuilder(URI.create(origin() + "/api/v1/capabilities"))
+        if (csrfWarmupAttempted) return null;
+        csrfWarmupAttempted = true;
+        HttpRequest warm = HttpRequest.newBuilder(URI.create(origin() + "/api/v2/site/capabilities"))
                 .timeout(Duration.ofSeconds(15))
                 .header("Accept", "application/json")
                 .header("User-Agent", "Xenon-Launcher")

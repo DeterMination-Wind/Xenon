@@ -31,7 +31,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/// Reader and writer for the MDTBBS forum surface (`/api/v1`).
+/// Reader and writer for the MDTBBS forum surface (`/api/v2`).
 ///
 /// The client itself is stateless; authentication is injected through the
 /// [`MdtbbsApiClient`] token provider, so public reads work anonymously while
@@ -46,7 +46,7 @@ public final class MdtbbsForumClient {
     ///
     /// @param api API transport carrying the bearer token
     public MdtbbsForumClient(MdtbbsApiClient api) {
-        this.api = api;
+        this.api = api.v2();
     }
 
     /// Web profile URL of a forum user.
@@ -199,7 +199,7 @@ public final class MdtbbsForumClient {
     public List<Category> categories() throws IOException {
         JsonObject root = api.get("/categories");
         List<Category> result = new ArrayList<>();
-        for (JsonElement element : dataArray(root)) {
+        for (JsonElement element : itemsArray(root)) {
             JsonObject object = asObject(element);
             if (object == null) continue;
             result.add(new Category(
@@ -207,7 +207,7 @@ public final class MdtbbsForumClient {
                     stringOf(object, "name"),
                     stringOf(object, "slug"),
                     stringOf(object, "color"),
-                    stringOf(object, "icon"),
+                    firstNonBlank(stringOf(object, "icon"), stringOf(object, "pixel_icon")),
                     longOf(object, "post_count", 0)));
         }
         return result;
@@ -231,9 +231,9 @@ public final class MdtbbsForumClient {
             parameters.put("q", query.trim());
             parameters.put("sort", "relevance");
         }
-        JsonObject root = api.get("/threads", parameters);
+        JsonObject root = api.get("/posts", parameters);
         List<ThreadSummary> items = new ArrayList<>();
-        for (JsonElement element : dataArray(root)) {
+        for (JsonElement element : itemsArray(root)) {
             JsonObject object = asObject(element);
             if (object != null) items.add(parseThread(object));
         }
@@ -246,13 +246,19 @@ public final class MdtbbsForumClient {
     /// @return the thread detail
     /// @throws IOException when the request fails
     public ThreadDetail thread(long id) throws IOException {
-        JsonObject data = dataObject(api.get("/threads/" + id));
+        JsonObject data = dataObject(api.get("/posts/" + id));
+        JsonObject post = objectOf(data, "post");
+        JsonObject source = post != null ? post : data;
         List<Reply> replies = new ArrayList<>();
-        for (JsonElement element : arrayOf(data, "replies")) {
+        JsonArray rawReplies = arrayOf(source, "replies");
+        if (rawReplies.isEmpty() && post != null) {
+            rawReplies = arrayOf(data, "replies");
+        }
+        for (JsonElement element : rawReplies) {
             JsonObject object = asObject(element);
             if (object != null) replies.add(parseReply(object));
         }
-        return parseDetail(data, replies);
+        return parseDetail(source, replies);
     }
 
     /// Loads one page of replies.
@@ -266,9 +272,9 @@ public final class MdtbbsForumClient {
         Map<String, String> parameters = new LinkedHashMap<>();
         parameters.put("page", Integer.toString(Math.max(1, page)));
         parameters.put("limit", Integer.toString(Math.max(1, Math.min(50, limit))));
-        JsonObject root = api.get("/threads/" + threadId + "/replies", parameters);
+        JsonObject root = api.get("/posts/" + threadId + "/replies", parameters);
         List<Reply> items = new ArrayList<>();
-        for (JsonElement element : dataArray(root)) {
+        for (JsonElement element : itemsArray(root)) {
             JsonObject object = asObject(element);
             if (object != null) items.add(parseReply(object));
         }
@@ -280,7 +286,9 @@ public final class MdtbbsForumClient {
     /// @return the current user
     /// @throws IOException when the request fails or no token is available
     public Me me() throws IOException {
-        return parseMe(dataObject(api.getAuth("/me", null)));
+        JsonObject data = dataObject(api.getAuth("/me", null));
+        JsonObject user = objectOf(data, "user");
+        return parseMe(user != null ? user : data);
     }
 
     /// Creates a thread from Markdown and returns its id.
@@ -295,7 +303,10 @@ public final class MdtbbsForumClient {
         body.addProperty("title", title);
         if (categoryId > 0) body.addProperty("category_id", categoryId);
         body.addProperty("content", markdown);
-        return longOf(dataObject(api.post("/threads", body)), "id", -1);
+        body.addProperty("content_text", markdown);
+        JsonObject data = dataObject(api.post("/posts", body));
+        JsonObject post = objectOf(data, "post");
+        return longOf(post != null ? post : data, "id", -1);
     }
 
     /// Creates a reply from Markdown and returns its id.
@@ -309,8 +320,11 @@ public final class MdtbbsForumClient {
                             @Nullable Long parentReplyId) throws IOException {
         JsonObject body = new JsonObject();
         body.addProperty("content", markdown);
+        body.addProperty("content_text", markdown);
         if (parentReplyId != null) body.addProperty("parent_reply_id", parentReplyId);
-        return longOf(dataObject(api.post("/threads/" + threadId + "/replies", body)), "id", -1);
+        JsonObject data = dataObject(api.post("/posts/" + threadId + "/replies", body));
+        JsonObject reply = objectOf(data, "reply");
+        return longOf(reply != null ? reply : data, "id", -1);
     }
 
     /// Sets or clears the authenticated user's like on a thread.
@@ -319,11 +333,10 @@ public final class MdtbbsForumClient {
     /// @param liked    desired state
     /// @throws IOException when the request fails
     public void setThreadLiked(long threadId, boolean liked) throws IOException {
-        if (liked) {
-            api.put("/threads/" + threadId + "/like", null);
-        } else {
-            api.delete("/threads/" + threadId + "/like", null);
-        }
+        // MDTBBS v2 exposes POST /api/v2/posts/{id}/like as a toggle endpoint.
+        JsonObject body = new JsonObject();
+        body.addProperty("liked", liked);
+        api.post("/posts/" + threadId + "/like", body);
     }
 
     /// Sets or clears the authenticated user's bookmark on a thread.
@@ -332,11 +345,10 @@ public final class MdtbbsForumClient {
     /// @param bookmarked desired state
     /// @throws IOException when the request fails
     public void setThreadBookmarked(long threadId, boolean bookmarked) throws IOException {
-        if (bookmarked) {
-            api.put("/threads/" + threadId + "/bookmark", null);
-        } else {
-            api.delete("/threads/" + threadId + "/bookmark", null);
-        }
+        // MDTBBS v2 exposes POST /api/v2/posts/{id}/bookmark as a toggle endpoint.
+        JsonObject body = new JsonObject();
+        body.addProperty("bookmarked", bookmarked);
+        api.post("/posts/" + threadId + "/bookmark", body);
     }
 
     /// Lists notifications for the authenticated user.
@@ -367,13 +379,20 @@ public final class MdtbbsForumClient {
     /// @return unread count, or 0 when the response has no value
     /// @throws IOException when the request fails
     public long unreadNotificationCount() throws IOException {
-        JsonElement data = api.getAuth("/notifications/unread-count", null).get("data");
-        if (data == null || data.isJsonNull()) return 0;
-        if (data.isJsonObject()) {
-            return longOf(data.getAsJsonObject(), "count",
-                    longOf(data.getAsJsonObject(), "unread_count", 0));
+        try {
+            JsonElement data = api.getAuth("/notifications/unread-count", null).get("data");
+            if (data == null || data.isJsonNull()) return 0;
+            if (data.isJsonObject()) {
+                return longOf(data.getAsJsonObject(), "count",
+                        longOf(data.getAsJsonObject(), "unread_count", 0));
+            }
+            return data.getAsLong();
+        } catch (MdtbbsApiException e) {
+            if (e.getStatusCode() == 404) {
+                return 0;
+            }
+            throw e;
         }
-        return data.getAsLong();
     }
 
     /// Parses a thread summary row.
@@ -389,14 +408,15 @@ public final class MdtbbsForumClient {
                 longOf(object, "reply_count", 0),
                 instantOf(object, "created_at"),
                 authorObject == null ? flatAuthorOf(object) : parseAuthor(authorObject),
-                categoryObject == null ? null : new Category(
+                categoryObject == null ? flatCategoryOf(object) : new Category(
                         longOf(categoryObject, "id", 0),
                         stringOf(categoryObject, "name"),
                         stringOf(categoryObject, "slug"),
                         stringOf(categoryObject, "color"),
-                        stringOf(categoryObject, "icon"),
+                        firstNonBlank(stringOf(categoryObject, "icon"),
+                                stringOf(categoryObject, "pixel_icon")),
                         0),
-                stringOf(object, "excerpt"));
+                firstNonBlank(stringOf(object, "excerpt"), stringOf(object, "content_text")));
     }
 
     /// Parses a thread detail object with its embedded replies.
@@ -445,8 +465,18 @@ public final class MdtbbsForumClient {
         String username = stringOf(object, "author_name");
         if (username.isBlank()) username = stringOf(object, "username");
         if (username.isBlank()) return null;
-        return new Author(longOf(object, "user_id", 0), username,
-                nullableString(object, "author_avatar_url"));
+        String avatar = nullableString(object, "author_avatar_url");
+        if (avatar == null) avatar = nullableString(object, "author_avatar");
+        return new Author(longOf(object, "user_id", 0), username, avatar);
+    }
+
+    /// Builds a category from the flat `category_*` fields used by v2 post rows.
+    private static @Nullable Category flatCategoryOf(JsonObject object) {
+        String name = stringOf(object, "category_name");
+        long id = longOf(object, "category_id", 0);
+        if (name.isBlank() && id <= 0) return null;
+        return new Category(id, name, stringOf(object, "category_slug"),
+                stringOf(object, "category_color"), "", 0);
     }
 
     /// Parses one notification object.
@@ -477,6 +507,16 @@ public final class MdtbbsForumClient {
                 replyCreate == null ? null : nullableString(replyCreate, "reason"));
     }
 
+    /// Reads `data.items` when present (v2), falling back to a plain `data` array.
+    private static JsonArray itemsArray(JsonObject root) {
+        JsonObject data = objectOf(root, "data");
+        if (data != null) {
+            JsonArray items = arrayOf(data, "items");
+            if (!items.isEmpty() || data.has("items")) return items;
+        }
+        return dataArray(root);
+    }
+
     /// Reads the `data` array of a list response.
     private static JsonArray dataArray(JsonObject root) {
         JsonElement data = root.get("data");
@@ -493,6 +533,7 @@ public final class MdtbbsForumClient {
     private static <T> Page<T> pageOf(JsonObject root, List<T> items) {
         JsonObject meta = objectOf(root, "meta");
         JsonObject pagination = meta == null ? null : objectOf(meta, "pagination");
+        if (pagination == null && meta != null) pagination = objectOf(meta, "cursor");
         if (pagination == null) pagination = meta == null ? new JsonObject() : meta;
         int page = (int) longOf(pagination, "page", 1);
         int limit = (int) longOf(pagination, "limit", Math.max(1, items.size()));

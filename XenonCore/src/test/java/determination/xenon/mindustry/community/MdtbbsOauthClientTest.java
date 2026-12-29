@@ -94,7 +94,7 @@ public final class MdtbbsOauthClientTest {
         static TokenServer start(String response, int status) throws IOException {
             HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             TokenServer fixture = new TokenServer(server, response, status);
-            server.createContext("/api/token", fixture::handle);
+            server.createContext("/oauth/token", fixture::handle);
             server.start();
             return fixture;
         }
