@@ -111,6 +111,12 @@ public final class MindustryVersion {
     private record CloudSlot(long owner, String id) {}
     /// Single-level user group, or empty.
     private String group = "";
+
+    /// Temporary safe/pure launch mode that skips loading mods for this instance.
+    private boolean safeNoModsMode;
+
+    /// Per-parameter override switches allowing individual settings to override global defaults.
+    private Map<String, Boolean> globalOverrides = new HashMap<>();
     /// Whether a finished session creates an automatic save backup.
     private boolean autoBackupEnabled = true;
     /// Minimum session length before an automatic backup runs.
@@ -537,5 +543,38 @@ public final class MindustryVersion {
         this.repositoryRoot = repositoryRoot == null
                 ? null
                 : repositoryRoot.toAbsolutePath().normalize();
+    }
+
+    /// Returns whether temporary pure/no-mod safe mode is active for this instance.
+    public boolean isSafeNoModsMode() {
+        return safeNoModsMode;
+    }
+
+    /// Enables or disables temporary pure/no-mod safe mode for this instance.
+    public void setSafeNoModsMode(boolean safeNoModsMode) {
+        this.safeNoModsMode = safeNoModsMode;
+    }
+
+    /// Returns whether `settingKey` overrides the global default instead of inheriting it.
+    public boolean isOverridingGlobal(String settingKey) {
+        if (globalOverrides == null) return false;
+        return Boolean.TRUE.equals(globalOverrides.get(settingKey));
+    }
+
+    /// Sets whether `settingKey` overrides the global default.
+    public void setOverrideGlobal(String settingKey, boolean override) {
+        if (globalOverrides == null) {
+            globalOverrides = new HashMap<>();
+        }
+        if (override) {
+            globalOverrides.put(settingKey, Boolean.TRUE);
+        } else {
+            globalOverrides.remove(settingKey);
+        }
+    }
+
+    /// Returns an immutable snapshot of active per-setting global overrides.
+    public Map<String, Boolean> getGlobalOverrides() {
+        return globalOverrides == null ? Map.of() : Map.copyOf(globalOverrides);
     }
 }

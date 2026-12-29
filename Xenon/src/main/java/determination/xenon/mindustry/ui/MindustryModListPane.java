@@ -103,6 +103,12 @@ public final class MindustryModListPane extends BorderPane implements PageAware 
     /// Files selected for batch operations, keyed by path so a rescan keeps the selection.
     private final Set<Path> selectedFiles = new LinkedHashSet<>();
 
+    private final ResourceListShell shell;
+
+    /// Banner shown when temporary pure/no-mod safe launch mode is active.
+    private final HBox safeModeBanner = new HBox(8);
+    private final Label safeModeBannerLabel = new Label();
+
     /// Banner offering to restore the snapshot taken by crash-recovery safe mode.
     private final HBox crashBanner = new HBox(8);
     private final Label crashBannerLabel = new Label();
@@ -152,8 +158,12 @@ public final class MindustryModListPane extends BorderPane implements PageAware 
         JFXButton openFolder = FXUtils.newRaisedButton(i18n("folder.mod"));
         openFolder.setOnAction(e -> FXUtils.openFolder(modsDir));
 
+        shell = new ResourceListShell(scroll, this::rebuildList);
         search.setPromptText(i18n("xenon.mindustry.modlist.search"));
-        search.textProperty().addListener((obs, oldValue, newValue) -> rebuildList());
+        search.textProperty().addListener((obs, oldValue, newValue) -> {
+            shell.resetToFirstPage();
+            rebuildList();
+        });
         HBox.setHgrow(search, Priority.ALWAYS);
 
         HBox toolbar = new HBox(8, refresh, install, openFolder);
@@ -194,7 +204,18 @@ public final class MindustryModListPane extends BorderPane implements PageAware 
         discardSnapshot.setOnAction(e -> discardCrashSnapshot());
         crashBanner.getChildren().setAll(crashBannerLabel, restoreSnapshot, discardSnapshot);
 
-        VBox header = new VBox(6, title, hint, crashBanner, toolbar, batchToolbar, search, status);
+        safeModeBanner.setAlignment(Pos.CENTER_LEFT);
+        safeModeBanner.getStyleClass().add("card");
+        safeModeBanner.setPadding(new Insets(6, 10, 6, 10));
+        safeModeBannerLabel.setText(i18n("xenon.mindustry.safe_mode.banner"));
+        safeModeBannerLabel.setWrapText(true);
+        HBox.setHgrow(safeModeBannerLabel, Priority.ALWAYS);
+        JFXButton disableSafeMode = FXUtils.newRaisedButton(i18n("xenon.mindustry.safe_mode.disable_button"));
+        disableSafeMode.setOnAction(e -> disableSafeNoModsMode());
+        safeModeBanner.getChildren().setAll(safeModeBannerLabel, disableSafeMode);
+        refreshSafeModeBanner();
+
+        VBox header = new VBox(6, title, hint, safeModeBanner, crashBanner, toolbar, batchToolbar, search, status);
         header.setPadding(new Insets(0, 0, 8, 0));
         setTop(header);
 
@@ -203,6 +224,7 @@ public final class MindustryModListPane extends BorderPane implements PageAware 
         scroll.setVbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
         FXUtils.smoothScrolling(scroll);
         setCenter(scroll);
+        setBottom(shell.getFooterBar());
 
         installDragAndDrop();
         refreshSelectionUi();
@@ -211,7 +233,28 @@ public final class MindustryModListPane extends BorderPane implements PageAware 
 
     /** Refresh the list from the instance's {@code mods/} folder. */
     public void refreshFromDisk() {
+        refreshSafeModeBanner();
         reload();
+    }
+
+    /// Updates visibility of the temporary pure/no-mod launch mode status banner.
+    public void refreshSafeModeBanner() {
+        boolean active = version != null && version.isSafeNoModsMode();
+        safeModeBanner.setVisible(active);
+        safeModeBanner.setManaged(active);
+    }
+
+    private void disableSafeNoModsMode() {
+        if (version == null) return;
+        version.setSafeNoModsMode(false);
+        try {
+            determination.xenon.mindustry.MindustryImportFlow.repositoryForVersion(version).save(version);
+            refreshSafeModeBanner();
+            Controllers.showToast(i18n("xenon.mindustry.safe_mode.disabled"));
+        } catch (IOException ex) {
+            LOG.warning("Failed to disable safe no-mods mode", ex);
+            Controllers.dialog(ex.getMessage(), i18n("message.error"), MessageDialogPane.MessageType.ERROR);
+        }
     }
 
     /// Whether the constructor's first scan is still the current snapshot.
@@ -387,14 +430,15 @@ public final class MindustryModListPane extends BorderPane implements PageAware 
         status.setText(unparsable == 0
                 ? i18n("xenon.mindustry.modlist.count", installed)
                 : i18n("xenon.mindustry.modlist.count.unparsable", installed, unparsable));
-        if (visible.isEmpty()) {
+        List<MindustryLocalMod> page = shell.slice(visible);
+        if (page.isEmpty()) {
             Label empty = new Label(i18n("xenon.mindustry.modlist.empty"));
             empty.setPadding(new Insets(8));
             listBox.getChildren().add(empty);
             refreshSelectionUi();
             return;
         }
-        for (MindustryLocalMod mod : visible) {
+        for (MindustryLocalMod mod : page) {
             listBox.getChildren().add(buildRow(mod));
         }
         refreshSelectionUi();
@@ -790,7 +834,16 @@ public final class MindustryModListPane extends BorderPane implements PageAware 
             event.setDropCompleted(accepted);
             event.consume();
             if (accepted) {
-                importDropped(files);
+                java.util.List<Path> paths = files.stream().map(File::toPath).toList();
+                boolean hasNonModResource = paths.stream().anyMatch(p -> {
+                    String lower = p.getFileName().toString().toLowerCase(Locale.ROOT);
+                    return lower.endsWith(".msav") || lower.endsWith(".msch");
+                });
+                if (hasNonModResource || version != null) {
+                    MindustryDropImportDialog.show(paths, version, this::reload);
+                } else {
+                    importDropped(files);
+                }
             }
         });
     }

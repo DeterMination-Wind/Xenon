@@ -229,7 +229,10 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
                     searchField.setPromptText(i18n("search"));
                     HBox.setHgrow(searchField, Priority.ALWAYS);
                     PauseTransition pause = new PauseTransition(Duration.millis(100));
-                    pause.setOnFinished(e -> skinnable.filteredList.setPredicate(skinnable.createPredicate(searchField.getText())));
+                    pause.setOnFinished(e -> {
+                        skinnable.filteredList.setPredicate(skinnable.createPredicate(searchField.getText()));
+                        listView.scrollTo(0);
+                    });
                     searchField.textProperty().addListener((observable, oldValue, newValue) -> {
                         pause.setRate(1);
                         pause.playFromStart();
@@ -238,13 +241,23 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
                     JFXButton closeSearchBar = createToolbarButton2(null, SVG.CLOSE, () -> {
                         changeToolbar(toolbarNormal);
                         searchField.clear();
+                        listView.scrollTo(0);
                     });
 
                     onEscPressed(searchField, closeSearchBar::fire);
 
                     searchBar.getChildren().setAll(searchField, closeSearchBar);
 
-                    toolbarNormal.getChildren().setAll(createToolbarButton2(i18n("button.refresh"), SVG.REFRESH, skinnable::refreshList), createToolbarButton2(i18n("search"), SVG.SEARCH, () -> changeToolbar(searchBar)));
+                    toolbarNormal.getChildren().setAll(
+                            createToolbarButton2(i18n("button.refresh"), SVG.REFRESH, () -> {
+                                skinnable.refreshList();
+                                listView.scrollTo(0);
+                            }),
+                            createToolbarButton2(i18n("search"), SVG.SEARCH, () -> changeToolbar(searchBar)),
+                            createToolbarButton2(i18n("xenon.gamelist.batch_group"), SVG.FOLDER_OPEN,
+                                    () -> batchAssignGroup(skinnable, listView)),
+                            createToolbarButton2(i18n("xenon.gamelist.batch_delete"), SVG.DELETE,
+                                    () -> batchDeleteInstances(skinnable, listView)));
 
                     toolbarPane.setContent(toolbarNormal, ContainerAnimations.FADE);
 
@@ -259,6 +272,7 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
                     center.loadingProperty().bind(skinnable.loadingProperty());
                     center.failedReasonProperty().bind(skinnable.failedReasonProperty());
 
+                    listView.getSelectionModel().setSelectionMode(javafx.scene.control.SelectionMode.MULTIPLE);
                     listView.setCellFactory(x -> new GameListCell());
                     listView.setItems(skinnable.getItems());
 
@@ -270,6 +284,85 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
 
                 pane.getChildren().setAll(root);
                 getChildren().setAll(pane);
+            }
+
+            private static void batchAssignGroup(GameList skinnable, JFXListView<GameListItem> listView) {
+                java.util.List<GameListItem> selected = java.util.List.copyOf(
+                        listView.getSelectionModel().getSelectedItems());
+                if (selected.isEmpty()) {
+                    Controllers.showToast(i18n("xenon.gamelist.batch_select_hint"));
+                    return;
+                }
+                Controllers.prompt(i18n("xenon.gamelist.batch_group.prompt", selected.size()), (groupName, handler) -> {
+                    determination.xenon.mindustry.XenonGameRepository repo =
+                            determination.xenon.mindustry.MindustryImportFlow.currentRepository();
+                    java.util.List<String> failures = new java.util.ArrayList<>();
+                    int updated = 0;
+                    String trimmed = groupName == null ? "" : groupName.trim();
+                    for (GameListItem item : selected) {
+                        try {
+                            var opt = repo.get(item.id);
+                            if (opt.isPresent()) {
+                                var ver = opt.get();
+                                ver.setGroup(trimmed);
+                                repo.save(ver);
+                                updated++;
+                            }
+                        } catch (Exception ex) {
+                            determination.xenon.util.logging.Logger.LOG.warning(
+                                    "Failed to update group for instance " + item.id, ex);
+                            failures.add(item.id + ": " + ex.getMessage());
+                        }
+                    }
+                    handler.resolve();
+                    if (!failures.isEmpty()) {
+                        Controllers.dialog(String.join("\n", failures),
+                                i18n("xenon.gamelist.batch_group"),
+                                determination.xenon.ui.construct.MessageDialogPane.MessageType.ERROR);
+                    } else if (updated > 0) {
+                        Controllers.showToast(i18n("xenon.gamelist.batch_group.done", updated));
+                    }
+                    skinnable.refreshList();
+                    listView.scrollTo(0);
+                }, "");
+            }
+
+            private static void batchDeleteInstances(GameList skinnable, JFXListView<GameListItem> listView) {
+                java.util.List<GameListItem> selected = java.util.List.copyOf(
+                        listView.getSelectionModel().getSelectedItems());
+                if (selected.isEmpty()) {
+                    Controllers.showToast(i18n("xenon.gamelist.batch_select_hint"));
+                    return;
+                }
+                Controllers.confirm(
+                        i18n("xenon.gamelist.batch_delete.confirm", selected.size()),
+                        i18n("xenon.gamelist.batch_delete"),
+                        () -> {
+                            determination.xenon.mindustry.XenonGameRepository repo =
+                                    determination.xenon.mindustry.MindustryImportFlow.currentRepository();
+                            java.util.List<String> failures = new java.util.ArrayList<>();
+                            int removed = 0;
+                            for (GameListItem item : selected) {
+                                try {
+                                    repo.delete(item.id);
+                                    removed++;
+                                } catch (Exception ex) {
+                                    determination.xenon.util.logging.Logger.LOG.warning(
+                                            "Failed to delete instance " + item.id, ex);
+                                    failures.add(item.id + ": " + ex.getMessage());
+                                }
+                            }
+                            if (!failures.isEmpty()) {
+                                Controllers.dialog(String.join("\n", failures),
+                                        i18n("xenon.gamelist.batch_delete"),
+                                        determination.xenon.ui.construct.MessageDialogPane.MessageType.ERROR);
+                            } else if (removed > 0) {
+                                Controllers.showToast(i18n("xenon.gamelist.batch_delete.done", removed));
+                            }
+                            skinnable.refreshList();
+                            listView.scrollTo(0);
+                        },
+                        null);
             }
 
             private void changeToolbar(HBox newToolbar) {

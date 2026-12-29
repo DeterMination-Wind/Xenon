@@ -18,6 +18,7 @@
 package determination.xenon.mindustry.download;
 
 import determination.xenon.mindustry.DataLease;
+import determination.xenon.mindustry.InstanceUpdateLockRegistry;
 import determination.xenon.mindustry.MindustryEra;
 import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.mindustry.MindustryVersion.GameRevision;
@@ -119,20 +120,43 @@ public final class GameUpdateService {
     /// Back up all active data locations and switch to a verified download.
     public static void update(XenonGameRepository repo, MindustryVersion version, String snapshot,
                               MindustryRemoteVersion release, Path source, String hash) throws IOException {
-        switchGame(repo, version, snapshot, release, source, hash);
+        update(repo, version, snapshot, release, source, hash, null);
+    }
+
+    /// Back up all active data locations and switch to a verified download, reusing `callerLock` if held.
+    public static void update(XenonGameRepository repo, MindustryVersion version, String snapshot,
+                              MindustryRemoteVersion release, Path source, String hash,
+                              @Nullable InstanceUpdateLockRegistry.LockHandle callerLock) throws IOException {
+        switchGame(repo, version, snapshot, release, source, hash, callerLock);
     }
 
     /// Swap the current and previous game. Never automatically downgrade player data.
     public static void rollback(XenonGameRepository repo, MindustryVersion version, String snapshot) throws IOException {
-        switchGame(repo, version, snapshot, null, null, null);
+        rollback(repo, version, snapshot, null);
+    }
+
+    /// Swap the current and previous game, reusing `callerLock` if held.
+    public static void rollback(XenonGameRepository repo, MindustryVersion version, String snapshot,
+                                @Nullable InstanceUpdateLockRegistry.LockHandle callerLock) throws IOException {
+        switchGame(repo, version, snapshot, null, null, null, callerLock);
     }
 
     private static void switchGame(XenonGameRepository repo, MindustryVersion version, String snapshot,
                                    @Nullable MindustryRemoteVersion release,
-                                   @Nullable Path source, @Nullable String hash) throws IOException {
+                                   @Nullable Path source, @Nullable String hash,
+                                   @Nullable InstanceUpdateLockRegistry.LockHandle callerLock) throws IOException {
         Path root = repo.getVersionRoot(version);
         Path data = version.resolveDataDir(root);
         Path launch = MindustryLaunchSaveService.resolveLaunchDataDir(root, version);
+        String lockId = version.getId() == null ? root.getFileName().toString() : version.getId();
+        String reason = release == null ? "game-rollback" : "game-update";
+        @Nullable var updateLock = (callerLock != null && callerLock.owns(lockId))
+                ? null
+                : InstanceUpdateLockRegistry.tryLock(lockId, reason);
+        boolean acquiredHere = updateLock != null;
+        if (!acquiredHere && (callerLock == null || !callerLock.owns(lockId))) {
+            throw new IOException("Instance is currently locked by another update: " + lockId);
+        }
         try (var lease = DataLease.acquire(root, data, launch)) {
             if (!snapshot.equals(snapshot(root))) throw new IOException("Instance has changed. Reopen the update dialog.");
             Path current = managed(root, version.resolveJar(root));
@@ -153,7 +177,7 @@ public final class GameUpdateService {
                         staged.getReleaseTag(), staged.getBuild(), staged.getBuildType(), staged.getJavaReq());
             }
             try {
-                String reason = release == null ? "game-rollback" : "game-update";
+
                 if (Files.exists(data)) FullDataBackup.protect(root, data, reason);
                 if (!DataLease.canonical(data).equals(DataLease.canonical(launch)) && Files.exists(launch))
                     FullDataBackup.protect(root, launch, reason);
@@ -174,6 +198,10 @@ public final class GameUpdateService {
             } catch (IOException | RuntimeException failure) {
                 if (downloaded != null) Files.deleteIfExists(downloaded);
                 throw failure;
+            }
+        } finally {
+            if (acquiredHere && updateLock != null) {
+                updateLock.close();
             }
         }
     }

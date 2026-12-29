@@ -96,6 +96,7 @@ public final class MindustrySchematicListPane extends BorderPane implements Page
 
     /// Last fully scanned schematic list before search filtering.
     private @Unmodifiable List<SchematicSummary> allItems = List.of();
+    private final ResourceListShell paginationShell;
 
     /// Selected schematic files for cross-instance copy.
     private final Set<Path> selectedFiles = new LinkedHashSet<>();
@@ -171,7 +172,11 @@ public final class MindustrySchematicListPane extends BorderPane implements Page
         list.setCellFactory(lv -> new SchematicCell());
         list.setFixedCellSize(68);
         list.setPlaceholder(new Label(i18n("xenon.mindustry.schematic.empty")));
+        this.paginationShell = new ResourceListShell(
+                ResourceListShell.DEFAULT_PAGE_SIZE, this::rebuildList, () -> list.scrollTo(0));
+        search.textProperty().addListener((obs, oldVal, newVal) -> paginationShell.resetToFirstPage());
         setCenter(list);
+        setBottom(paginationShell.getFooterBar());
 
         reload();
     }
@@ -304,7 +309,7 @@ public final class MindustrySchematicListPane extends BorderPane implements Page
                 visible.add(item);
             }
         }
-        list.getItems().setAll(visible);
+        list.getItems().setAll(paginationShell.slice(visible));
         status.setText(i18n("xenon.mindustry.schematic.count", visible.size()));
         updateBatchButtons();
     }

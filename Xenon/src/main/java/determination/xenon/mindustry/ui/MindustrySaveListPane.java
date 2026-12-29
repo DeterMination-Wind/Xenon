@@ -86,6 +86,8 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
     private final Label status = new Label();
     private final Label launchStatus = new Label();
     private final VBox listBox = new VBox(2);
+    private List<MindustrySaveArchive> allArchives = List.of();
+    private final ResourceListShell paginationShell;
 
     /// Bound on the FX thread. Each asynchronous operation captures its own target.
     private SaveBackupService backupService;
@@ -169,10 +171,12 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
         scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
         scroll.setVbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
         FXUtils.smoothScrolling(scroll);
+        this.paginationShell = new ResourceListShell(scroll, this::renderArchivesPage);
 
         VBox all = new VBox(10, scroll, buildBackupSection());
         VBox.setVgrow(scroll, Priority.ALWAYS);
         setCenter(all);
+        setBottom(paginationShell.getFooterBar());
 
         reload();
         reloadBackups();
@@ -731,16 +735,22 @@ public final class MindustrySaveListPane extends BorderPane implements PageAware
     }
 
     private void populate(List<MindustrySaveArchive> archives) {
-        listBox.getChildren().clear();
+        allArchives = List.copyOf(archives);
         updateLaunchStatus();
-        status.setText(i18n("xenon.mindustry.save.count", archives.size()));
-        if (archives.isEmpty()) {
+        status.setText(i18n("xenon.mindustry.save.count", allArchives.size()));
+        renderArchivesPage();
+    }
+
+    private void renderArchivesPage() {
+        listBox.getChildren().clear();
+        List<MindustrySaveArchive> pageItems = paginationShell.slice(allArchives);
+        if (pageItems.isEmpty()) {
             Label empty = new Label(i18n("xenon.mindustry.save.empty"));
             empty.setPadding(new Insets(8));
             listBox.getChildren().add(empty);
             return;
         }
-        for (MindustrySaveArchive archive : archives) {
+        for (MindustrySaveArchive archive : pageItems) {
             listBox.getChildren().add(buildRow(archive));
         }
     }

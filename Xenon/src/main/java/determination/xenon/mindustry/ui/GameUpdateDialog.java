@@ -21,6 +21,7 @@ import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXDialogLayout;
 import determination.xenon.mindustry.MindustryImportFlow;
 import determination.xenon.mindustry.MindustryJavaPicker;
+import determination.xenon.mindustry.InstanceUpdateLockRegistry;
 import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.mindustry.VersionVariant;
 import determination.xenon.mindustry.XenonGameRepository;
@@ -80,6 +81,7 @@ final class GameUpdateDialog {
     private final Path cache = MindustryImportFlow.cachesDirectory();
     private final DownloadControl control = new DownloadControl();
     private int generation;
+    private @Nullable InstanceUpdateLockRegistry.LockHandle instanceLock;
 
     static void show(XenonGameRepository repo, MindustryVersion version) {
         var dialog = new GameUpdateDialog(repo, version);
@@ -135,7 +137,10 @@ final class GameUpdateDialog {
         rollback.setDisable(version.getPreviousGame() == null);
         rollback.setOnAction(e -> begin(null));
         close.setOnAction(e -> pane.fireEvent(new DialogCloseEvent()));
-        pane.addEventHandler(DialogCloseEvent.CLOSE, e -> control.cancel());
+        pane.addEventHandler(DialogCloseEvent.CLOSE, e -> {
+            control.cancel();
+            releaseInstanceLock();
+        });
         pane.setActions(rollback, check, close);
     }
 
@@ -172,6 +177,16 @@ final class GameUpdateDialog {
         if (id != null && !XenonGameRepository.isValidId(id)) {
             status.setText(text("invalid"));
             return;
+        }
+        if (id == null) {
+            String lockId = version.getId() == null ? root.getFileName().toString() : version.getId();
+            String reason = release == null ? "game-rollback" : "game-update";
+            releaseInstanceLock();
+            instanceLock = InstanceUpdateLockRegistry.tryLock(lockId, reason);
+            if (instanceLock == null) {
+                status.setText(text("locked"));
+                return;
+            }
         }
         ++generation;
         for (var node : java.util.List.of(branch, releases, fresh, check, rollback)) node.setDisable(true);
@@ -225,8 +240,19 @@ final class GameUpdateDialog {
                 if (!concerns.isEmpty()) warning += "\n" + text("mods", String.join(", ", concerns.stream().limit(10).toList()));
             }
             Path java = MindustryJavaPicker.resolveJavaExecutable(proposed, id == null ? root : repo.getVersionRoot(id));
+            String checklist = "";
+            if (id == null) {
+                boolean branchChanged = version.getVariant() != proposed.getVariant();
+                String saveImpact = branchChanged
+                        ? text("checklist.save_branch_change", version.getVariant().getDisplayName(), proposed.getVariant().getDisplayName())
+                        : text("checklist.save_same_branch");
+                checklist = "\n" + text("checklist.header")
+                        + "\n• " + saveImpact
+                        + "\n• " + text("checklist.backup_auto")
+                        + "\n• " + text("checklist.lock_active");
+            }
             var review = text("review", proposed.getVariant().getDisplayName(), proposed.getBuild(),
-                    proposed.getJavaReq(), java) + warning + "\n\n"
+                    proposed.getJavaReq(), java) + checklist + warning + "\n\n"
                     + (id == null ? text("replace_confirm") : text("new_confirm", id));
             String hash = GameUpdateService.digest(candidate);
             Platform.runLater(() -> {
@@ -240,8 +266,8 @@ final class GameUpdateDialog {
                     Schedulers.io().execute(() -> {
                         try {
                             if (control.isCancelled()) return;
-                            if (release == null) GameUpdateService.rollback(repo, version, snapshot);
-                            else if (id == null) GameUpdateService.update(repo, version, snapshot, release, candidate, hash);
+                            if (release == null) GameUpdateService.rollback(repo, version, snapshot, instanceLock);
+                            else if (id == null) GameUpdateService.update(repo, version, snapshot, release, candidate, hash, instanceLock);
                             else GameUpdateService.installNew(repo, id, release, candidate, hash);
                             Platform.runLater(() -> {
                                 pane.fireEvent(new DialogCloseEvent());
@@ -277,6 +303,14 @@ final class GameUpdateDialog {
             Files.deleteIfExists(file);
         } catch (IOException ignored) {
             file.toFile().deleteOnExit();
+        }
+    }
+
+    private void releaseInstanceLock() {
+        @Nullable InstanceUpdateLockRegistry.LockHandle lock = instanceLock;
+        instanceLock = null;
+        if (lock != null) {
+            lock.close();
         }
     }
 }

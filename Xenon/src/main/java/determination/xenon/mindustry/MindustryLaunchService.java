@@ -228,7 +228,17 @@ public final class MindustryLaunchService {
         }
     }
 
+    /// Evaluates BE isolation and shared data directory cross-version risks before launching.
+    public static SharedDataDirectoryGuard.GuardAssessment assessLaunchGuard(Path root, MindustryVersion version) {
+        Path directory = MindustryLaunchSaveService.resolveLaunchDataDir(root, version);
+        return SharedDataDirectoryGuard.assess(version, directory);
+    }
+
     public static Path preflight(Path root, MindustryVersion version) throws IOException {
+        if (InstanceUpdateLockRegistry.isLocked(version.getId())) {
+            throw new IOException(determination.xenon.util.i18n.I18n.i18n(
+                    "xenon.game_update.locked_launch", version.getName()));
+        }
         Path directory = MindustryLaunchSaveService.resolveLaunchDataDir(root, version);
         checkSteamTarget(root, version, directory);
         String selected = version.getLaunchSaveFile();
@@ -237,6 +247,7 @@ public final class MindustryLaunchService {
         if (!prepared.equals(directory)) throw new IOException("Launch target changed");
         determination.xenon.mindustry.save.DataTransaction.check(prepared);
         MindustrySettingsBin.readForUpdate(prepared);
+        SharedDataDirectoryGuard.recordLaunch(version, prepared);
         return prepared;
     }
 
@@ -285,7 +296,7 @@ public final class MindustryLaunchService {
                 .workingDirectory(version.resolveWorkingDirectory(versionRoot))
                 .dataDir(dataDir)
                 .launchLogFile(launchLog)
-                .jvmArgs(LaunchOptions.tokenize(version.getJvmArgs()))
+                .jvmArgs(buildJvmArgs(version))
                 .gameArgs(LaunchOptions.tokenize(version.getGameArgs()));
         applyMemoryDefaults(builder, version, dataDir);
 
@@ -330,6 +341,16 @@ public final class MindustryLaunchService {
     /// instances.
     ///
     /// @param builder   launch options under construction
+    /// Builds JVM arguments for launch, appending `-Dmindustry.mods.skip=true` when
+    /// temporary pure / no-mod mode is enabled on the instance.
+    private static List<String> buildJvmArgs(MindustryVersion version) {
+        List<String> args = new java.util.ArrayList<>(LaunchOptions.tokenize(version.getJvmArgs()));
+        if (version.isSafeNoModsMode() && !args.contains("-Dmindustry.mods.skip=true")) {
+            args.add("-Dmindustry.mods.skip=true");
+        }
+        return List.copyOf(args);
+    }
+
     /// @param version   instance about to launch
     /// @param dataDir   effective Mindustry data directory of the launch
     private static void applyMemoryDefaults(LaunchOptions.Builder builder,

@@ -139,6 +139,9 @@ public final class SchematicReader {
                 } catch (EOFException e) {
                     throw new IOException("Truncated .msch (size/tag-count) for " + msch, e);
                 }
+                if (width <= 0 || height <= 0) {
+                    throw new IOException("Invalid .msch dimensions " + width + "x" + height + " for " + msch);
+                }
 
                 Map<String, String> tags = new LinkedHashMap<>(Math.max(8, tagCount * 2));
                 for (int i = 0; i < tagCount; i++) {
@@ -212,6 +215,9 @@ public final class SchematicReader {
             try (DataInputStream stream = new DataInputStream(new InflaterInputStream(buffered))) {
                 int width = stream.readShort();
                 int height = stream.readShort();
+                if (width <= 0 || height <= 0) {
+                    throw new IOException("Invalid .msch dimensions " + width + "x" + height + " for " + msch);
+                }
                 int tagCount = stream.readUnsignedByte();
                 Map<String, String> tags = new LinkedHashMap<>(Math.max(8, tagCount * 2));
                 for (int i = 0; i < tagCount; i++) {

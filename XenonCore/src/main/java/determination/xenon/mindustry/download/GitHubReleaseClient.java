@@ -20,6 +20,8 @@ package determination.xenon.mindustry.download;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonDeserializer;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParser;
 import com.google.gson.JsonSyntaxException;
 import com.google.gson.reflect.TypeToken;
 import determination.xenon.util.io.NetworkUtils;
@@ -352,7 +354,7 @@ public final class GitHubReleaseClient {
         // Attach the optional token only when the final URL still targets
         // api.github.com; mirror hosts must never see the credential.
         GitHubAuth.authorize(rb, URI.create(mirroredUrl));
-        if (bodyFile != null && Files.isRegularFile(bodyFile)) {
+        if (isCacheBodyIntact(bodyFile)) {
             if (etag != null) rb.header("If-None-Match", etag);
             if (lastModified != null) rb.header("If-Modified-Since", lastModified);
         }
@@ -369,7 +371,15 @@ public final class GitHubReleaseClient {
         int code = resp.statusCode();
         if (code == 304) {
             String cached = readCachedBody(bodyFile);
-            return cached; // null is caller's signal to retry
+            if (cached != null) {
+                return cached;
+            }
+            // Local cache body is missing or corrupt despite 304: drop stale validators
+            // so the next retry performs a full unconditional fetch to repair local cache.
+            if (metaFile != null) {
+                Files.deleteIfExists(metaFile);
+            }
+            return null;
         }
         if (code / 100 == 2) {
             String body = resp.body();
@@ -450,11 +460,24 @@ public final class GitHubReleaseClient {
         }
     }
 
-    private static String readCachedBody(Path bodyFile) {
+    /// Returns whether the cached JSON body exists, is non-empty, and parses cleanly.
+    static boolean isCacheBodyIntact(@Nullable Path bodyFile) {
+        return readCachedBody(bodyFile) != null;
+    }
+
+    static @Nullable String readCachedBody(@Nullable Path bodyFile) {
         if (bodyFile == null || !Files.isRegularFile(bodyFile)) return null;
         try {
-            return Files.readString(bodyFile, StandardCharsets.UTF_8);
-        } catch (IOException e) {
+            String content = Files.readString(bodyFile, StandardCharsets.UTF_8);
+            if (content.isBlank()) {
+                return null;
+            }
+            JsonElement parsed = JsonParser.parseString(content);
+            if (parsed == null || parsed.isJsonNull()) {
+                return null;
+            }
+            return content;
+        } catch (IOException | JsonSyntaxException e) {
             return null;
         }
     }

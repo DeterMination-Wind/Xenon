@@ -21,7 +21,12 @@ import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXListView;
 import determination.xenon.mindustry.MindustryEra;
 import determination.xenon.mindustry.MindustryImportFlow;
+import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.mindustry.MindustryVersionDisplay;
+import determination.xenon.mindustry.XenonGameRepository;
+import determination.xenon.mindustry.download.GitHubAsset;
+import determination.xenon.mindustry.download.GitHubRelease;
+import determination.xenon.mindustry.download.VersionCompatibilityFilter;
 import determination.xenon.mindustry.VersionVariant;
 import determination.xenon.mindustry.download.GitHubReleaseClient;
 import determination.xenon.mindustry.download.MindustryDownloadSource;
@@ -89,6 +94,7 @@ public final class XenonVersionsPage extends VBox implements WizardPage, Refresh
     private final Label sourceHint = new Label();
 
     private @Nullable VersionVariant variant;
+    private java.util.Set<String> installedKeys = java.util.Set.of();
 
     /// Creates the release selection page bound to `controller` and `client`.
     ///
@@ -203,6 +209,7 @@ public final class XenonVersionsPage extends VBox implements WizardPage, Refresh
             return;
         }
         next.setDisable(true);
+        refreshInstalledKeys();
         updateBeV9Banner(target);
         updateLegacyHint(null);
         updateSourceHint();
@@ -290,6 +297,8 @@ public final class XenonVersionsPage extends VBox implements WizardPage, Refresh
         private final TwoLineListItem twoLine = new TwoLineListItem();
         private final StackPane pane = new StackPane();
         private final JFXButton notesButton;
+        private final JFXButton externalLinkButton;
+        private final JFXButton extraAssetsButton;
 
         VersionCell() {
             HBox hbox = new HBox(12);
@@ -321,7 +330,27 @@ public final class XenonVersionsPage extends VBox implements WizardPage, Refresh
                     commit();
                 }
             });
-            actions.getChildren().addAll(notesButton, actionBtn);
+            externalLinkButton = newToggleButton4(SVG.OPEN_IN_NEW);
+            FXUtils.installFastTooltip(externalLinkButton, i18n("xenon.install.versions.open_release"));
+            externalLinkButton.setOnAction(e -> {
+                @Nullable MindustryRemoteVersion item = getItem();
+                if (item == null) return;
+                @Nullable String url = releasePageUrl(item);
+                if (url != null) {
+                    FXUtils.openLink(url);
+                }
+            });
+
+            extraAssetsButton = newToggleButton4(SVG.DOWNLOAD);
+            FXUtils.installFastTooltip(extraAssetsButton, i18n("xenon.install.versions.extra_assets"));
+            extraAssetsButton.setOnAction(e -> {
+                @Nullable MindustryRemoteVersion item = getItem();
+                if (item != null) {
+                    openExtraAssetsDialog(item);
+                }
+            });
+
+            actions.getChildren().addAll(notesButton, externalLinkButton, extraAssetsButton, actionBtn);
 
             hbox.getChildren().setAll(twoLine, actions);
             pane.getStyleClass().add("md-list-cell");
@@ -361,6 +390,15 @@ public final class XenonVersionsPage extends VBox implements WizardPage, Refresh
             twoLine.setSubtitle(sub.length() == 0 ? null : sub.toString());
 
             twoLine.getTags().clear();
+            if (isInstalledLocally(item)) {
+                twoLine.addTag(i18n("xenon.install.versions.installed_badge"));
+            }
+            @Nullable String releaseUrl = releasePageUrl(item);
+            externalLinkButton.setManaged(releaseUrl != null);
+            externalLinkButton.setVisible(releaseUrl != null);
+            boolean hasRepo = upstreamRepoFor(item.getVariant()) != null && !item.getTagName().isBlank();
+            extraAssetsButton.setManaged(hasRepo);
+            extraAssetsButton.setVisible(hasRepo);
             boolean hasNotes = !item.getReleaseNotes().isBlank();
             notesButton.setManaged(hasNotes);
             notesButton.setVisible(hasNotes);
@@ -415,5 +453,103 @@ public final class XenonVersionsPage extends VBox implements WizardPage, Refresh
             return DataSizeUnit.KILOBYTES.formatBytes(bytes);
         }
         return bytes + " B";
+    }
+
+    private void refreshInstalledKeys() {
+        java.util.Set<String> keys = new java.util.HashSet<>();
+        XenonGameRepository repo = MindustryImportFlow.currentRepository();
+        for (MindustryVersion v : repo.all()) {
+            keys.add(installedKey(v.getVariant(), v.getBuild(), v.getReleaseTag()));
+            if (v.getBuild() > 0) {
+                keys.add(v.getVariant().name() + ":build:" + v.getBuild());
+            }
+        }
+        installedKeys = java.util.Set.copyOf(keys);
+    }
+
+    private boolean isInstalledLocally(MindustryRemoteVersion item) {
+        if (installedKeys.contains(installedKey(item.getVariant(), item.getBuild(), item.getTagName()))) {
+            return true;
+        }
+        return item.getBuild() > 0
+                && installedKeys.contains(item.getVariant().name() + ":build:" + item.getBuild());
+    }
+
+    private static String installedKey(VersionVariant variant, int build, @Nullable String tag) {
+        String normalizedTag = tag == null ? "" : tag.trim().toLowerCase(Locale.ROOT);
+        return variant.name() + ":" + build + ":" + normalizedTag;
+    }
+
+    private static @Nullable String upstreamRepoFor(VersionVariant variant) {
+        return switch (variant) {
+            case VANILLA -> "Anuken/Mindustry";
+            case BE -> "Anuken/MindustryBuilds";
+            case MINDUSTRY_X -> "TinyLake/MindustryX";
+            case CN_ARC -> "BlueWolf3434/Mindustry-CN-ARC";
+            case FOO -> "mindustry-antigrief/mindustry-client";
+            case CUSTOM -> null;
+        };
+    }
+
+    private static @Nullable String releasePageUrl(MindustryRemoteVersion item) {
+        @Nullable String repo = upstreamRepoFor(item.getVariant());
+        if (repo == null) return null;
+        if (!item.getTagName().isBlank()) {
+            return "https://github.com/" + repo + "/releases/tag/" + item.getTagName();
+        }
+        return "https://github.com/" + repo + "/releases";
+    }
+
+    private void openExtraAssetsDialog(MindustryRemoteVersion item) {
+        @Nullable String repo = upstreamRepoFor(item.getVariant());
+        if (repo == null) return;
+        Controllers.showToast(i18n("xenon.install.versions.extra_assets.loading"));
+        Schedulers.io().execute(() -> {
+            try {
+                List<GitHubRelease> releases = client.listReleases(repo, 30);
+                @Nullable GitHubRelease match = null;
+                for (GitHubRelease rel : releases) {
+                    if (item.getTagName().equalsIgnoreCase(rel.getTagName())) {
+                        match = rel;
+                        break;
+                    }
+                }
+                List<GitHubAsset> extras = match == null ? List.of() : match.getAssets().stream()
+                        .filter(a -> VersionCompatibilityFilter.isExtraReleaseAttachment(a.getName()))
+                        .toList();
+                Platform.runLater(() -> showExtraAssetsPicker(item, extras));
+            } catch (Exception ex) {
+                LOG.warning("Failed to load extra release assets for " + item.getTagName(), ex);
+                Platform.runLater(() -> Controllers.showToast(
+                        i18n("xenon.install.versions.extra_assets.failed") + " " + ex.getMessage()));
+            }
+        });
+    }
+
+    private void showExtraAssetsPicker(MindustryRemoteVersion item, List<GitHubAsset> extras) {
+        if (extras.isEmpty()) {
+            Controllers.showToast(i18n("xenon.install.versions.extra_assets.empty"));
+            return;
+        }
+        javafx.stage.DirectoryChooser chooser = new javafx.stage.DirectoryChooser();
+        chooser.setTitle(i18n("xenon.install.versions.extra_assets.pick_dir"));
+        @Nullable java.io.File dir = chooser.showDialog(Controllers.getStage());
+        if (dir == null) return;
+        java.nio.file.Path targetDir = dir.toPath();
+        Controllers.showToast(i18n("xenon.install.versions.extra_assets.downloading", extras.size()));
+        Schedulers.io().execute(() -> {
+            int ok = 0;
+            for (GitHubAsset asset : extras) {
+                try {
+                    client.downloadAsset(asset, targetDir.resolve(asset.getName()), null);
+                    ok++;
+                } catch (Exception ex) {
+                    LOG.warning("Failed to download extra asset " + asset.getName(), ex);
+                }
+            }
+            int downloaded = ok;
+            Platform.runLater(() -> Controllers.showToast(
+                    i18n("xenon.install.versions.extra_assets.done", downloaded, extras.size())));
+        });
     }
 }

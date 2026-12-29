@@ -28,6 +28,9 @@ import determination.xenon.task.Task;
 import determination.xenon.ui.construct.DialogCloseEvent;
 import determination.xenon.ui.construct.JFXHyperlink;
 import determination.xenon.upgrade.RemoteVersion;
+import determination.xenon.upgrade.UpdateChecker;
+import javafx.geometry.Pos;
+import javafx.scene.layout.HBox;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 
@@ -41,7 +44,23 @@ public final class UpgradeDialog extends JFXDialogLayout {
         maxWidthProperty().bind(Controllers.getScene().widthProperty().multiply(0.7));
         maxHeightProperty().bind(Controllers.getScene().heightProperty().multiply(0.7));
 
-        setHeading(new Label(i18n("update.changelog")));
+        RemoteVersion.Importance importance = remoteVersion.importance();
+        Label headingLabel = new Label(i18n("update.changelog") + " v" + remoteVersion.version());
+        String badgeText = switch (importance) {
+            case CRITICAL -> i18n("update.importance.critical");
+            case IMPORTANT -> i18n("update.importance.important");
+            case NORMAL -> i18n("update.importance.normal");
+        };
+        String badgeStyle = switch (importance) {
+            case CRITICAL -> "-fx-background-color: #d32f2f; -fx-text-fill: white; -fx-padding: 2 8; -fx-background-radius: 10;";
+            case IMPORTANT -> "-fx-background-color: #ef6c00; -fx-text-fill: white; -fx-padding: 2 8; -fx-background-radius: 10;";
+            case NORMAL -> "-fx-background-color: #455a64; -fx-text-fill: white; -fx-padding: 2 8; -fx-background-radius: 10;";
+        };
+        Label badge = new Label(badgeText);
+        badge.setStyle(badgeStyle);
+        HBox headingBox = new HBox(10, headingLabel, badge);
+        headingBox.setAlignment(Pos.CENTER_LEFT);
+        setHeading(headingBox);
         setBody(new JFXSpinner());
 
         String releaseUrl = Metadata.DOWNLOAD_URL;
@@ -86,7 +105,16 @@ public final class UpgradeDialog extends JFXDialogLayout {
         cancelButton.getStyleClass().add("dialog-cancel");
         cancelButton.setOnAction(e -> fireEvent(new DialogCloseEvent()));
 
-        setActions(openInBrowser, updateButton, cancelButton);
+        if (!remoteVersion.force() && importance != RemoteVersion.Importance.CRITICAL) {
+            JFXButton skipButton = new JFXButton(i18n("update.skip_version"));
+            skipButton.setOnAction(e -> {
+                UpdateChecker.skipVersion(remoteVersion.version());
+                fireEvent(new DialogCloseEvent());
+            });
+            setActions(openInBrowser, skipButton, updateButton, cancelButton);
+        } else {
+            setActions(openInBrowser, updateButton, cancelButton);
+        }
         onEscPressed(this, cancelButton::fire);
     }
 }
