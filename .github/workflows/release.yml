@@ -39,29 +39,45 @@ jobs:
         env:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+          prerelease_suffix=""
+          if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-([0-9A-Za-z.-]+))?$ ]]; then
             version_root="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
             build_number="${BASH_REMATCH[3]}"
-            version="${version_root}.${build_number}"
+            prerelease_suffix="${BASH_REMATCH[4]}"
+            base_version="${version_root}.${build_number}"
+            version="${base_version}${prerelease_suffix}"
             tag_name="${GITHUB_REF_NAME}"
-          elif [[ -n "${INPUT_VERSION}" && "${INPUT_VERSION}" =~ ^v?([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+          elif [[ -n "${INPUT_VERSION}" && "${INPUT_VERSION}" =~ ^v?([0-9]+)\.([0-9]+)\.([0-9]+)(-([0-9A-Za-z.-]+))?$ ]]; then
             version_root="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
             build_number="${BASH_REMATCH[3]}"
-            version="${version_root}.${build_number}"
+            prerelease_suffix="${BASH_REMATCH[4]}"
+            base_version="${version_root}.${build_number}"
+            version="${base_version}${prerelease_suffix}"
             tag_name="v${version}"
           elif [[ -n "${INPUT_VERSION}" ]]; then
-            echo "Invalid version input: ${INPUT_VERSION} (expected X.Y.Z or vX.Y.Z)" >&2
+            echo "Invalid version input: ${INPUT_VERSION} (expected X.Y.Z[-pre] or vX.Y.Z[-pre])" >&2
             exit 1
           else
             version_root="$(grep '^versionRoot=' config/project.properties | cut -d'=' -f2)"
             build_number="0"
-            version="${version_root}.${build_number}"
+            base_version="${version_root}.${build_number}"
+            version="${base_version}"
             tag_name="v${version}"
+          fi
+          if [[ -n "${prerelease_suffix}" ]]; then
+            is_prerelease="true"
+            version_type="beta"
+          else
+            is_prerelease="false"
+            version_type="stable"
           fi
           echo "version_root=${version_root}" >> "$GITHUB_OUTPUT"
           echo "build_number=${build_number}" >> "$GITHUB_OUTPUT"
+          echo "base_version=${base_version}" >> "$GITHUB_OUTPUT"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "tag_name=${tag_name}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${is_prerelease}" >> "$GITHUB_OUTPUT"
+          echo "version_type=${version_type}" >> "$GITHUB_OUTPUT"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v5
@@ -73,17 +89,18 @@ jobs:
         env:
           VERSION_ROOT: ${{ steps.version.outputs.version_root }}
           BUILD_NUMBER: ${{ steps.version.outputs.build_number }}
-          VERSION_TYPE: stable
+          VERSION_TYPE: ${{ steps.version.outputs.version_type }}
         run: .\gradlew.bat -g .gradle-user-home --no-daemon :Xenon:shadowJar :Xenon:packageWindowsSingleFileExe
 
       - name: Prepare release assets
         id: assets
         shell: pwsh
         run: |
+          $baseVersion = "${{ steps.version.outputs.base_version }}"
           $version = "${{ steps.version.outputs.version }}"
           New-Item -ItemType Directory -Force release | Out-Null
           Copy-Item "Xenon/build/dist/Xenon.exe" "release/Xenon-$version.exe"
-          Copy-Item "Xenon/build/libs/Xenon-$version.jar" "release/Xenon-$version.jar"
+          Copy-Item "Xenon/build/libs/Xenon-$baseVersion.jar" "release/Xenon-$version.jar"
           $exeSha = (Get-FileHash "release/Xenon-$version.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
           $jarSha = (Get-FileHash "release/Xenon-$version.jar" -Algorithm SHA256).Hash.ToLowerInvariant()
           $releaseLines = @(
@@ -91,6 +108,9 @@ jobs:
             ""
           )
           $notesPath = "release-notes/v$version.md"
+          if (-not (Test-Path $notesPath)) {
+            $notesPath = "release-notes/v$baseVersion.md"
+          }
           if (Test-Path $notesPath) {
             $releaseLines += Get-Content -Path $notesPath
             $releaseLines += ""
@@ -121,6 +141,7 @@ jobs:
           tag_name: ${{ steps.version.outputs.tag_name }}
           target_commitish: ${{ github.sha }}
           name: Xenon ${{ steps.version.outputs.version }}
+          prerelease: ${{ steps.version.outputs.is_prerelease == 'true' }}
           body_path: release/RELEASE_NOTE.md
           files: |
             release/*.exe
