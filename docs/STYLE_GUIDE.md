@@ -14,25 +14,25 @@
 
 ## 2. 核心术语表
 
-| 规范写法（中文） | 规范写法（English） | 禁用 / 避免写法 | 说明 | 
-| ----- | ----- | ----- | ----- | 
-| Xenon | Xenon | xenon（句首/品牌名）、HMCL（非溯源语境） | 仅在开源致谢、GPLv3 许可溯源或历史兼容说明中提及 HMCL | 
-| Mindustry | Mindustry | mindustry（专有名词）、MC / Minecraft | 目标游戏全称，首字母大写 | 
-| 原版 / Vanilla | Vanilla | Original（表变体时） | 指 Anuken 官方正式版 | 
-| Bleeding-Edge（简称 BE） | Bleeding-Edge (BE) | bleeding edge、B.E. | 官方测试构建 | 
-| MindustryX | MindustryX | Mindustry X、Mindustry-X | 无空格 | 
-| CN-ARC | CN-ARC | CN ARC、cn-arc | 保留连字符与全大写 | 
-| Foo Client | Foo Client | FooClient、foo client | 保留空格与首字母大写 | 
-| Mod | mod（英文句中）/ Mod（中文句中与标题） | MOD（除非全大写缩写）、模组与 Mod 混用 | 中文文档统一优先使用 `Mod`（`scripts/mod-ranking/README.md` 等中文说明若使用“模组”，单篇内保持一致） | 
-| MDTBBS | MDTBBS | MDTbbs、MDT BBS、Mdtbbs | 社区与文件站统一全大写 `MDTBBS`（网址 `mdtbbs.cn` 除外） | 
-| MindAuth | MindAuth | mindauth、Mind Auth | MDTBBS OAuth 授权体系 | 
-| ScriptAgent4Mindustry（简称 ScriptAgent） | ScriptAgent4Mindustry (ScriptAgent) | Script Agent、scriptagent | 首次出现给全称并附仓库链接 | 
-| 实例 | instance | 版本目录（表概念时） | 包含版本清单、JAR 与数据目录的完整运行单元 | 
-| 数据目录 | data directory | 游戏目录、`.minecraft` | 对应 `-Dmindustry.data.dir` 与 `MINDUSTRY_DATA_DIR` | 
-| 蓝图（`.msch`） | schematic (`.msch`) | blueprint（仅作 UI 兼容说明除外） | Mindustry 官方英文术语为 `schematic` | 
-| 存档（`.msav`） | save (`.msav`) | world（Minecraft 遗留词） | 严禁使用 `world` 指代 Mindustry 存档 | 
-| 整合包（`.xenon`） | modpack (`.xenon`) | CurseForge / Modrinth 整合包 | Xenon 仅支持 `.xenon` 格式 | 
-| 便携模式 | portable mode | 绿色版（正文尽量用正式术语） | 对应 `Xenon.portable` 与 `XenonData/` | 
+| 规范写法（中文） | 规范写法（English） | 禁用 / 避免写法 | 说明 |
+| ----- | ----- | ----- | ----- |
+| Xenon | Xenon | xenon（句首/品牌名）、HMCL（非溯源语境） | 仅在开源致谢、GPLv3 许可溯源或历史兼容说明中提及 HMCL |
+| Mindustry | Mindustry | mindustry（专有名词）、MC / Minecraft | 目标游戏全称，首字母大写 |
+| 原版 / Vanilla | Vanilla | Original（表变体时） | 指 Anuken 官方正式版 |
+| Bleeding-Edge（简称 BE） | Bleeding-Edge (BE) | bleeding edge、B.E. | 官方测试构建 |
+| MindustryX | MindustryX | Mindustry X、Mindustry-X | 无空格 |
+| CN-ARC | CN-ARC | CN ARC、cn-arc | 保留连字符与全大写 |
+| Foo Client | Foo Client | FooClient、foo client | 保留空格与首字母大写 |
+| Mod | mod（英文句中）/ Mod（中文句中与标题） | MOD（除非全大写缩写）、模组与 Mod 混用 | 中文文档统一优先使用 `Mod`（`scripts/mod-ranking/README.md` 等中文说明若使用“模组”，单篇内保持一致） |
+| MDTBBS | MDTBBS | MDTbbs、MDT BBS、Mdtbbs | 社区与文件站统一全大写 `MDTBBS`（网址 `mdtbbs.cn` 除外） |
+| MindAuth | MindAuth | mindauth、Mind Auth | MDTBBS OAuth 授权体系 |
+| ScriptAgent4Mindustry（简称 ScriptAgent） | ScriptAgent4Mindustry (ScriptAgent) | Script Agent、scriptagent | 首次出现给全称并附仓库链接 |
+| 实例 | instance | 版本目录（表概念时） | 包含版本清单、JAR 与数据目录的完整运行单元 |
+| 数据目录 | data directory | 游戏目录、`.minecraft` | 对应 `-Dmindustry.data.dir` 与 `MINDUSTRY_DATA_DIR` |
+| 蓝图（`.msch`） | schematic (`.msch`) | blueprint（仅作 UI 兼容说明除外） | Mindustry 官方英文术语为 `schematic` |
+| 存档（`.msav`） | save (`.msav`) | world（Minecraft 遗留词） | 严禁使用 `world` 指代 Mindustry 存档 |
+| 整合包（`.xenon`） | modpack (`.xenon`) | CurseForge / Modrinth 整合包 | Xenon 仅支持 `.xenon` 格式 |
+| 便携模式 | portable mode | 绿色版（正文尽量用正式术语） | 对应 `Xenon.portable` 与 `XenonData/` |
 
 ## 3. 中英文混排与标点规范
 
@@ -62,11 +62,11 @@
 
 * **提示框**：GitHub 渲染文档优先使用标准 Callout 语法（`> [!NOTE]`、`> [!WARNING]`、`> [!TIP]`）。
 
-* **表格**：对比表需注明数据核对日期与图例说明（` /  / `）；单元格保持精炼，不在表内堆砌大段说明。
+* **表格**：对比表需注明数据核对日期与图例说明（`✅ / ⚠️ / ❌`）；单元格保持精炼，不在表内堆砌大段说明。
 
 * **截图与图片**：截图统一存放于 `docs/images/screenshots/`，必须提供有意义的 `alt` 文本，并注明截图对应的版本号与平台。
 
-* **链接**：仓库内文档交叉引用一律使用相对路径（如 `[用户手册](docs/USAGE.md)`）；外部链接必须使用完整 `https://` URL，禁止遗留死链或指向 `hmcl.net` 的帮助链接。
+* **链接**：仓库内文档交叉引用一律使用相对路径（如 `[用户手册](USAGE.md)`）；外部链接必须使用完整 `https://` URL，禁止遗留死链或指向 `hmcl.net` 的帮助链接。
 
 ## 5. 双语文档同步机制
 

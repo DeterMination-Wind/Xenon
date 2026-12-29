@@ -19,16 +19,16 @@ Xenon manages 5 Mindustry-desktop client variants — Vanilla, Bleeding-Edge, Mi
 
 ## Key Features
 
-- **GitHub mirror accelerator** — auto-picks the fastest mirror for China downloads
-- **5 client variants** — Vanilla / Bleeding-Edge / MindustryX / CN-ARC / Foo Client, side by side
+- **GitHub mirror accelerator** — auto-picks the fastest mirror for China downloads with speed/ETA display and collapsible task diagnostics
+- **5 client variants** — Vanilla / Bleeding-Edge / MindustryX / CN-ARC / Foo Client, side by side, with installed badges, version compatibility filtering and JAR integrity checks
+- **Isolation & launch guards** — Bleeding-Edge forced isolation, shared data directory upgrade/downgrade risk guard, in-place update lock, and multi-select batch instance grouping/deletion
 - **Steam Mindustry integration** — auto-discovers Windows Steam installs (incl. custom library folders)
-- **mindustry.top map browser** — browse and install maps from the [mindustry.top](https://mindustry.top) repository
-- **PostHog telemetry** — optional process-usage and crash statistics; player and install UUIDs are hashed locally before upload
-- **Log viewer** — "Logs" sidebar entry; crash-exit dialogs open the instance's `last_log.txt`
-- **Mod management** — wizard-based community mod installation per instance
+- **Map & schematic management** — browse [mindustry.top](https://mindustry.top) and MDTBBS resources, parse `.msav` / `.msch` with share codes, offline schematic thumbnails, mod-embedded map resource stats, and paginated resource lists
+- **Mod management** — community index, GitHub direct install, drag-and-drop import dialog, safe no-mods launch (`-Dmindustry.mods.skip=true`), and dependency fill / cycle detection
+- **Settings editor** — full-table `settings.bin` editor with per-setting global override toggles, 13 inline advanced-setting help tooltips, and automatic backup/restore
 - **UUID manager** — bind nicknames to UUIDs, injected at launch
-- **Save & schematic management** — `.msav` / `.msch` parsing with import, export and share code
-- **Crash analyzer** — scan crash logs, highlight mod frames, link to issue templates
+- **Crash analyzer & logs** — 13-rule crash diagnostics, highlighted mod frames, issue templates, and native drag-to-export for crash log files
+- **PostHog telemetry** — optional process-usage and crash statistics; installation IDs are hashed locally before upload
 - **Server management** — multi-instance, live console, auto-restart, config editor, map pool
 - **ScriptAgent integration** — one-click [ScriptAgent4Mindustry](https://github.com/way-zer/ScriptAgent4Mindustry) setup with hot-reload
 
@@ -43,9 +43,9 @@ See also: [User Guide](USAGE.md) · [Development & Build](DEVELOPMENT.md) · [St
 ## Build
 
 ```bash
-./gradlew :Xenon:shadowJar          # fat jar
-./gradlew :Xenon:packagePortable    # portable zip
-./gradlew :Xenon:packageAll         # platform native installers
+./gradlew -g .gradle-user-home :Xenon:shadowJar          # fat jar
+./gradlew -g .gradle-user-home :Xenon:packagePortable    # portable zip
+./gradlew -g .gradle-user-home :Xenon:packageAll         # platform native packages
 ```
 
 Requires JDK 17+.

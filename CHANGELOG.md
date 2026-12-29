@@ -4,6 +4,33 @@ All notable changes to Xenon will be documented in this file.
 
 ## [Unreleased]
 
+## [3.0.0] — 2026-12-29
+
+### Added
+
+- **BE forced isolation and shared data-directory guard**: Bleeding-Edge (BE) builds enforce isolated data directories by default; legacy builds without `MINDUSTRY_DATA_DIR` support show explicit warnings; shared data directories prompt before cross-version upgrades or downgrades.
+- **Instance update lock and pre-update checklist**: locks an instance against concurrent launches or updates while an in-place update or version switch is active, and previews automatic backup, lock status, and same-branch vs. cross-branch compatibility warnings.
+- **13-rule crash diagnosis and drag-to-export**: diagnoses 13 common Mindustry crash patterns (Java module access, VRAM/atlas limits, mod dependency/config/archive/version issues, truncated game JAR, incompatible save/map, audio init, Steam API, native JVM/driver crash, system OOM, and OpenGL context failure), highlights suspected mods, builds issue templates, and supports native drag-to-export for crash log files.
+- **Mod-embedded map resource analyzer**: analyzes local maps with enabled mod resource layers to report floor/wall ores, attribute floors, buildable area, liquid/mineable floors, core tiles, and effective dimensions.
+- **Safe no-mods launch**: one-click pure/no-mods mode (`-Dmindustry.mods.skip=true`) to isolate mod-induced crashes.
+- **Multi-select batch instance actions and drag-and-drop import dialog**: Ctrl/Shift multi-select batch grouping and batch deletion in the game list, plus a drop import dialog for `.jar`/`.zip`/`.msav`/`.msch` files and folders with target instance selection.
+- **Unified resource pagination**: 50-items-per-page pagination with jump-to-page and back-to-top across Mods, Maps, Saves, and Schematics panes.
+- **`settings.bin` per-setting global override and help tooltips**: per-setting global override checkbox column and inline `?` help descriptions for 13 common advanced settings.
+- **Version page and download diagnostics**: installed-version badges, direct Release page links, extra Release attachment downloads, version compatibility filtering, JAR integrity verification, formatted transfer speed/ETA, and collapsible task diagnostics.
+- **Update importance levels and Linux desktop integration**: `normal` / `important` / `critical` launcher update levels with "Skip this version" for non-critical updates, plus Linux `.desktop` entry generation and `.AppImage` self-update replacement.
+
+### Changed
+
+- Updated `docs/` guides, `FEATURE.md`, and both Chinese and English `README` feature highlights and competitor comparison tables (Xenon column re-checked 2026-12-29), noting HTTP 404 competitor repositories.
+
+### Fixed
+
+- Validated cached response body integrity when GitHub Release endpoints return HTTP 304.
+- Ignored macOS `__MACOSX/` and `.DS_Store` entries during mod parsing and filtered javadoc/sources/checksum assets when ranking desktop/client JARs in GitHub direct installs.
+- Guarded `.msch` and `.msav` binary parsers against non-positive schematic dimensions and truncated/out-of-bounds save wall runs.
+
+See the [bilingual release notes](release-notes/v3.0.0.md) for details.
+
 ## [2.2.4] — 2026-12-20
 
 ### Notes

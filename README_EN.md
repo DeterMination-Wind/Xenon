@@ -31,13 +31,13 @@ Captured from a real Xenon 2.1.0 session on Windows (light theme, local instance
 
 ## Highlights
 
-- **Instance isolation and versions**: Vanilla, BE, MindustryX, CN-ARC, Foo Client, local jars, and Steam installs can coexist with optional per-instance isolation.
-- **Install and download**: automatic Java and data-directory setup, resumable and pausable downloads, download source tiers, and mirror acceleration.
-- **Content**: domestic mod mirror index and resources, batch enable/disable, drag-and-drop import; WZ/MDTBBS maps and schematics can be browsed, installed, imported, and exported inside the launcher; table-style editing and backup of `settings.bin` outside the game.
+- **Instance isolation and versions**: Vanilla, BE, MindustryX, CN-ARC, Foo Client, local jars, and Steam installs can coexist with optional per-instance isolation; includes BE forced isolation, shared data-directory risk guards, in-place update locks, and multi-select batch grouping/deletion.
+- **Install and download**: automatic Java and data-directory setup, resumable and pausable downloads, download source tiers, mirror acceleration, installed-version badges, and extra Release attachment downloads.
+- **Content**: domestic mod mirror index and resources, batch enable/disable, drag-and-drop import dialog, and safe no-mods launch (`-Dmindustry.mods.skip=true`); pagination across all four resource panes, mod-embedded map resource stats, WZ/MDTBBS maps and schematics browsing/import/export, and table-style editing of `settings.bin` with per-setting global overrides, 13 advanced-setting `?` help tooltips, and automatic backups.
 - **Saves and cloud**: local backup/export, recycle bin, automatic backup after exiting long sessions; cloud saves support single-save snapshots with keep-both conflict copies, file-level delta snapshots, whole-instance archives, and per-instance automatic sync.
 - **MDTBBS multiplayer**: public room lobby, room creation by visibility scope and join permission, host approval, real-time events, friend invite/join actions, search-and-invite by username, and pseudo-LAN automatic discovery. Room creation, browsing, and approval happen in the launcher, and guests can join directly from Mindustry's in-game LAN list.
 - **Server management**: multiple server instances, live console, auto-restart, and automatic setup of the [ScriptAgent4Mindustry](https://github.com/way-zer/ScriptAgent4Mindustry) script environment.
-- **Diagnostics and maintenance**: export instance logs and crash reports, run compatibility checks, get memory recommendations, migrate instances, and restore items from the recycle bin — all outside the game.
+- **Diagnostics and maintenance**: 13-rule crash diagnosis, drag-to-export crash logs, collapsible task diagnostics, compatibility checks, memory recommendations, instance migration, and recycle bin recovery — all outside the game.
 
 ## Quick Start
 
@@ -52,7 +52,7 @@ Captured from a real Xenon 2.1.0 session on Windows (light theme, local instance
 Last updated: **v2.2.4** (2026-12-29)
 <!-- LAST_UPDATED:END -->
 
-> Compiled from public project documentation, sources and the GitHub REST API; re-checked 2026-11-27. Competitor capabilities change over time; treat each project as the source of truth.
+> Compiled from public project documentation, sources and the GitHub REST API; competitor columns re-checked 2026-11-27 (Xenon column re-checked 2026-12-29). Competitor capabilities change over time; treat each project as the source of truth.
 
 | Capability | Xenon | [BookMdtLauncher](https://github.com/ch-BookBanana/BookMdtLauncher) | [Copper Launcher](https://github.com/MDTCopper/launcher) | [MDL](https://github.com/colorgarden/mindustry_launcherMDL) | [MindustryLauncher](https://github.com/BalaM314/MindustryLauncher) |
 | --- | --- | --- | --- | --- | --- |
@@ -60,17 +60,17 @@ Last updated: **v2.2.4** (2026-12-29)
 | Mobile (Android) | ❌ Desktop launcher; [Xenon-Mobile](https://github.com/DeterMination-Wind/Xenon-Mobile) is maintained separately | ❌ | ✅ Bundled Java and Copper bridge (mod support in development) | ❌ | ❌ |
 | Game sources | Vanilla / BE / MindustryX / CN-ARC / Foo Client, local jar validated from `version.properties`, Steam import | Vanilla / MindustryX / MindustryARC | Vanilla / BE | Vanilla | Vanilla / BE / Foo Client, custom jar and source directory |
 | Java management | ✅ Multiple runtimes, auto-detection, Adoptium download, per-version match | ✅ Auto-detect and racing downloads | ✅ Multiple runtimes and auto-download | ✅ Scanning and memory allocation | ⚠️ Path configuration only |
-| Instance isolation | ✅ Per-instance data directory | ✅ | ✅ | ✅ | ⚠️ Version directory only |
-| Mod management | ✅ Community index, GitHub install, enable/disable, dependency fill and cycle detection | ❌ | ✅ Browse, enable/disable, search | ✅ Browse, search, install | ⚠️ Developer-oriented |
-| Mod batch / drag-and-drop | ✅ Batch enable/disable/delete, drag files and folders, automatic unpack | ❌ | ✅ Multi-select, drag in, Windows drag out | ❌ | ❌ |
-| Maps / schematics | ✅ mindustry.top, .msch, share codes, resource page, local schematic thumbnails | ❌ | ⚠️ Resource import/export, local blueprint/map preview render | ✅ Community schematics | ❌ |
+| Instance isolation | ✅ Per-instance data directory, shared-dir risk guard, BE forced isolation & update lock | ✅ | ✅ | ✅ | ⚠️ Version directory only |
+| Mod management | ✅ Community index, GitHub install, installed badge, enable/disable, dependency fill/cycle detection, safe no-mods launch | ❌ | ✅ Browse, enable/disable, search | ✅ Browse, search, install | ⚠️ Developer-oriented |
+| Mod batch / drag-and-drop | ✅ Batch enable/disable/delete, drag files/folders, import dialog, automatic unpack | ❌ | ✅ Multi-select, drag in, Windows drag out | ❌ | ❌ |
+| Maps / schematics | ✅ mindustry.top, .msch, share codes, resource page, pagination, local schematic thumbnails, mod map resource stats | ❌ | ⚠️ Resource import/export, local blueprint/map preview render | ✅ Community schematics | ❌ |
 | Saves | ✅ Backup (deduplicated, notes, filtering, restore), export, recycle bin, automatic backup | ❌ | ⚠️ Resources and cloud saves (in development) | ✅ Scan/parse/delete | ❌ |
 | Cloud saves | ✅ Single-save conflict handling + whole-instance archive + file-level delta (manifest) + automatic sync | ❌ | ⚠️ Whole archive/sync/conflict copies, delta/manifest snapshots (in development) | ❌ | ❌ |
-| settings.bin editing | ✅ Full table, search, automatic backup and restore | ❌ | ⚠️ Overrides some settings at launch | ✅ Table editing and backup | ❌ |
+| settings.bin editing | ✅ Full table, search, per-setting global override, 13 advanced-setting help tooltips, automatic backup and restore | ❌ | ⚠️ Overrides some settings at launch | ✅ Table editing and backup | ❌ |
 | Community and multiplayer | ✅ MDTBBS 1.8.0, public lobby, approval list, limits, realtime events, pseudo-LAN | ❌ | ⚠️ Relay proxy, pseudo-LAN and launch session handoff (in development) | ✅ EasyTier lobby | ❌ |
 | Extensions / login | ✅ MindAuth login, deep links, launch scripts, single-instance protocol, redacted `.xenon` export | ✅ Plugin system v3, typed settings.bin codec, GitHub App login, redacted export | ❌ | ❌ | ❌ |
 | Mod development workflow | ✅ Build, deploy, watch, auto-restart | ❌ | ❌ | ❌ | ✅ Compile and auto-restart |
-| Recycle bin / groups | ✅ Instance and save recycle bin, single-level groups | ❌ | ❌ | ❌ | ❌ |
+| Recycle bin / groups | ✅ Instance and save recycle bin, single-level groups, multi-select batch group/delete | ❌ | ❌ | ❌ | ❌ |
 | CLI / deep links / launch scripts | ✅ Headless CLI, `.bat/.sh`, three deep links | ❌ | ❌ | ❌ | ✅ CLI |
 | China download acceleration | ✅ Multi-mirror fallback, speed and ETA in progress, stalled-transfer failover | ⚠️ JDK mirror only | ✅ Per-category speed test and custom nodes | ✅ 6 proxies | ❌ |
 | Download source policy | ✅ Four tiers | ⚠️ No tier switch | ✅ Three tiers | ❌ | ❌ |
