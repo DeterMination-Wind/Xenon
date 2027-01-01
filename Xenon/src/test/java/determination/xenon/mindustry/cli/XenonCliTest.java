@@ -72,6 +72,16 @@ public final class XenonCliTest {
     }
 
     @Test
+    public void versionsRootUnwrapsQuotedGameDir(@TempDir Path dir) throws IOException {
+        Path config = dir.resolve("xenon.json");
+        Files.writeString(config, """
+                {"last":"alternate","configurations":{"alternate":{"gameDir":"  \\"custom-folder\\"  "}}}
+                """);
+        assertEquals(Path.of("custom-folder/versions").toAbsolutePath().normalize(),
+                XenonCli.versionsRoot(config));
+    }
+
+    @Test
     public void misplacedPrivacyFlagCannotBecomeAnExportPath() {
         assertEquals(Integer.valueOf(XenonCli.USAGE),
                 XenonCli.runIfCli(new String[]{"--export", "world", "--keep-personal"}));

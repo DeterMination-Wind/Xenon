@@ -42,6 +42,7 @@ import determination.xenon.mindustry.save.FullDataBackup;
 import determination.xenon.mindustry.save.SaveFileReader;
 import determination.xenon.setting.ConfigHolder;
 import determination.xenon.util.instance.LauncherInstance;
+import determination.xenon.util.io.PathUtils;
 import determination.xenon.util.instance.LauncherInstanceRegistry;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -981,7 +982,7 @@ public final class XenonCli {
             if (configurations != null && !selected.isBlank() && configurations.has(selected)) {
                 String gameDir = stringOf(configurations.getAsJsonObject(selected), "gameDir");
                 if (!gameDir.isBlank()) {
-                    return Path.of(gameDir).toAbsolutePath().normalize().resolve("versions");
+                    return PathUtils.parseConfigPath(gameDir).toAbsolutePath().normalize().resolve("versions");
                 }
             }
             throw new IOException("Cannot resolve the selected profile in " + config);

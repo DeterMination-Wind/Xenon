@@ -17,14 +17,18 @@
  */
 package determination.xenon.mindustry;
 
+import determination.xenon.util.io.PathUtils;
 import determination.xenon.util.platform.OperatingSystem;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
+
+import static determination.xenon.util.logging.Logger.LOG;
 
 /**
  * Persistent metadata for one installed Mindustry client jar that Xenon
@@ -151,11 +155,16 @@ public final class MindustryVersion {
     /** Resolve the actual jar file given this version's root directory. */
     public Path resolveJar(Path versionRoot) {
         Objects.requireNonNull(versionRoot, "versionRoot");
-        if (jarPath == null || jarPath.isEmpty()) {
+        if (jarPath == null || jarPath.isBlank()) {
             return versionRoot.resolve(id + ".jar");
         }
-        Path p = Path.of(jarPath);
-        return p.isAbsolute() ? p : versionRoot.resolve(jarPath);
+        try {
+            Path p = PathUtils.parseConfigPath(jarPath);
+            return p.isAbsolute() ? p : versionRoot.resolve(p);
+        } catch (InvalidPathException ex) {
+            LOG.warning("Invalid jarPath in instance config; falling back to " + id + ".jar", ex);
+            return versionRoot.resolve(id + ".jar");
+        }
     }
 
     /** Resolve the process working directory for this version. */
@@ -164,8 +173,13 @@ public final class MindustryVersion {
         if (workingDirectory == null || workingDirectory.isBlank()) {
             return versionRoot.toAbsolutePath().normalize();
         }
-        Path p = Path.of(workingDirectory);
-        return (p.isAbsolute() ? p : versionRoot.resolve(p)).toAbsolutePath().normalize();
+        try {
+            Path p = PathUtils.parseConfigPath(workingDirectory);
+            return (p.isAbsolute() ? p : versionRoot.resolve(p)).toAbsolutePath().normalize();
+        } catch (InvalidPathException ex) {
+            LOG.warning("Invalid workingDirectory in instance config; falling back to instance root", ex);
+            return versionRoot.toAbsolutePath().normalize();
+        }
     }
 
     /** Resolve the optional Java home override for this version. */
@@ -174,8 +188,13 @@ public final class MindustryVersion {
         if (javaHome == null || javaHome.isBlank()) {
             return null;
         }
-        Path p = Path.of(javaHome);
-        return (p.isAbsolute() ? p : resolveWorkingDirectory(versionRoot).resolve(p)).toAbsolutePath().normalize();
+        try {
+            Path p = PathUtils.parseConfigPath(javaHome);
+            return (p.isAbsolute() ? p : resolveWorkingDirectory(versionRoot).resolve(p)).toAbsolutePath().normalize();
+        } catch (InvalidPathException ex) {
+            LOG.warning("Invalid javaHome in instance config; ignoring override", ex);
+            return null;
+        }
     }
 
     /** Resolve the effective data directory for this version. */
@@ -186,10 +205,15 @@ public final class MindustryVersion {
             case GLOBAL:
                 return defaultMindustryDataDir();
             case CUSTOM:
-                if (customDataDir == null || customDataDir.isEmpty()) {
+                if (customDataDir == null || customDataDir.isBlank()) {
                     return versionRoot.resolve(".data");
                 }
-                return Path.of(customDataDir).toAbsolutePath().normalize();
+                try {
+                    return PathUtils.parseConfigPath(customDataDir).toAbsolutePath().normalize();
+                } catch (InvalidPathException ex) {
+                    LOG.warning("Invalid customDataDir in instance config; falling back to isolated .data", ex);
+                    return versionRoot.resolve(".data");
+                }
             default:
                 throw new IllegalStateException("Unknown policy " + dataDirPolicy);
         }

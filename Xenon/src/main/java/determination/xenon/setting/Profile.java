@@ -25,6 +25,7 @@ import javafx.beans.Observable;
 import javafx.beans.property.*;
 import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.util.ToStringBuilder;
+import determination.xenon.util.io.PathUtils;
 import determination.xenon.util.javafx.ObservableHelper;
 
 import java.lang.reflect.Type;
@@ -32,6 +33,7 @@ import java.nio.file.Path;
 import java.util.Optional;
 
 import static determination.xenon.ui.FXUtils.onInvalidating;
+import static determination.xenon.util.logging.Logger.LOG;
 
 /// A game directory that hosts Mindustry instances under `versions/`.
 ///
@@ -161,8 +163,7 @@ public final class Profile implements Observable {
         @Override
         public Profile deserialize(JsonElement json, Type typeOfT, JsonDeserializationContext context) throws JsonParseException {
             if (!(json instanceof JsonObject obj)) return null;
-            String gameDir = Optional.ofNullable(obj.get("gameDir")).map(JsonElement::getAsString)
-                    .orElseGet(() -> MindustryVersion.defaultMindustryDataDir().toString());
+            Path gameDir = resolveGameDir(obj.get("gameDir"));
 
             // `selectedMinecraftVersion` is the key HMCL wrote; keep reading it
             // so an existing installation keeps its selected instance.
@@ -172,9 +173,34 @@ public final class Profile implements Observable {
                     .orElse(null);
 
             return new Profile("Default",
-                    Path.of(gameDir),
+                    gameDir,
                     selectedVersion,
                     Optional.ofNullable(obj.get("useRelativePath")).map(JsonElement::getAsBoolean).orElse(false));
+        }
+
+        /// Resolves the configured game directory, falling back to the default
+        /// Mindustry data directory when the value is missing or malformed.
+        ///
+        /// <p>Config deserialization must never let a bad path string abort
+        /// launcher startup. Malformed values, including blank strings, quote-only
+        /// strings, and unmatched quotes, therefore log a warning and use the same
+        /// default as a missing `gameDir`.</p>
+        private static Path resolveGameDir(JsonElement gameDirElement) {
+            Path fallback = MindustryVersion.defaultMindustryDataDir();
+            if (gameDirElement == null || gameDirElement.isJsonNull()) {
+                return fallback;
+            }
+            if (!gameDirElement.isJsonPrimitive() || !gameDirElement.getAsJsonPrimitive().isString()) {
+                LOG.warning("Profile gameDir is not a string; falling back to " + fallback);
+                return fallback;
+            }
+            String rawGameDir = gameDirElement.getAsString();
+            try {
+                return PathUtils.parseConfigPath(rawGameDir);
+            } catch (RuntimeException ex) {
+                LOG.warning("Ignoring malformed profile gameDir; falling back to " + fallback, ex);
+                return fallback;
+            }
         }
     }
 }

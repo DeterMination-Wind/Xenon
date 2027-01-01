@@ -20,10 +20,14 @@ package determination.xenon.mindustry.server;
 import determination.xenon.mindustry.DataDirectoryPolicy;
 import determination.xenon.mindustry.MindustryVersion;
 import determination.xenon.mindustry.VersionVariant;
+import determination.xenon.util.io.PathUtils;
 import org.jetbrains.annotations.Nullable;
 
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.Objects;
+
+import static determination.xenon.util.logging.Logger.LOG;
 
 /**
  * Persistent metadata for one Mindustry dedicated-server instance Xenon
@@ -85,11 +89,16 @@ public final class ServerInstance {
     /** Resolve the actual server jar file given this instance's root directory. */
     public Path resolveJar(Path serverRoot) {
         Objects.requireNonNull(serverRoot, "serverRoot");
-        if (jarPath == null || jarPath.isEmpty()) {
+        if (jarPath == null || jarPath.isBlank()) {
             return serverRoot.resolve(id + ".jar");
         }
-        Path p = Path.of(jarPath);
-        return p.isAbsolute() ? p : serverRoot.resolve(jarPath);
+        try {
+            Path p = PathUtils.parseConfigPath(jarPath);
+            return p.isAbsolute() ? p : serverRoot.resolve(p);
+        } catch (InvalidPathException ex) {
+            LOG.warning("Invalid server jarPath in config; falling back to " + id + ".jar", ex);
+            return serverRoot.resolve(id + ".jar");
+        }
     }
 
     /** Resolve the effective data directory for this server. */
@@ -107,10 +116,15 @@ public final class ServerInstance {
             case GLOBAL:
                 return MindustryVersion.defaultMindustryDataDir();
             case CUSTOM:
-                if (customDataDir == null || customDataDir.isEmpty()) {
+                if (customDataDir == null || customDataDir.isBlank()) {
                     return serverRoot.resolve(".data");
                 }
-                return Path.of(customDataDir).toAbsolutePath().normalize();
+                try {
+                    return PathUtils.parseConfigPath(customDataDir).toAbsolutePath().normalize();
+                } catch (InvalidPathException ex) {
+                    LOG.warning("Invalid server customDataDir in config; falling back to isolated .data", ex);
+                    return serverRoot.resolve(".data");
+                }
             default:
                 throw new IllegalStateException("Unknown policy " + policy);
         }
