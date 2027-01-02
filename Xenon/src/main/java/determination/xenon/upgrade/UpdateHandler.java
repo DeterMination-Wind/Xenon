@@ -282,14 +282,21 @@ public final class UpdateHandler {
         target = requireTarget(target);
         if (isPackagedInstall(target.getParent())) throw new IOException("Packaged launchers require a bootstrap update");
         String workspace = System.getenv("XENON_UPDATE_WORK");
-        Path work = workspace == null
-                ? Files.createTempDirectory(target.getParent(), ".xenon-update-") : Path.of(workspace);
+        Path work = workspace == null ? null : Path.of(workspace);
         String expected = workspace == null ? null : System.getenv("XENON_UPDATE_SHA");
         if (workspace != null) {
             if (!Metadata.VERSION.equals(System.getenv("XENON_UPDATE_VERSION"))) {
+                deleteUpdateWorkspace(work);
                 throw new IOException("Downloaded launcher is not the requested version");
             }
-            verifyDownload(self, expected);
+            try {
+                verifyDownload(self, expected);
+            } catch (IOException failure) {
+                deleteUpdateWorkspace(work);
+                throw failure;
+            }
+        } else {
+            work = Files.createTempDirectory(target.getParent(), ".xenon-update-");
         }
         Path backup = Files.copy(target, work.resolve("previous.jar"), StandardCopyOption.COPY_ATTRIBUTES);
         if (Files.mismatch(target, backup) != -1) throw new IOException("Failed to copy previous launcher");
@@ -460,7 +467,27 @@ public final class UpdateHandler {
             awaitSignal(assistant, work.resolve("waiting"), LOCK_WAIT_MILLIS);
         } catch (IOException failure) {
             assistant.destroyForcibly();
+            try {
+                assistant.onExit().get(LOCK_WAIT_MILLIS, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                failure.addSuppressed(interrupted);
+            } catch (ExecutionException | java.util.concurrent.TimeoutException ex) {
+                failure.addSuppressed(ex);
+            }
+            deleteUpdateWorkspace(work);
             throw failure;
+        }
+    }
+
+    /// Removes the temporary workspace of an update that never started installing.
+    private static void deleteUpdateWorkspace(@Nullable Path work) {
+        if (work == null || work.getFileName() == null
+                || !work.getFileName().toString().startsWith(".xenon-update-")) {
+            return;
+        }
+        if (!FileUtils.deleteDirectoryQuietly(work)) {
+            LOG.warning("Failed to remove update workspace " + work);
         }
     }
 

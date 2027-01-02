@@ -75,6 +75,7 @@ jobs:
           echo "build_number=${build_number}" >> "$GITHUB_OUTPUT"
           echo "base_version=${base_version}" >> "$GITHUB_OUTPUT"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "prerelease_suffix=${prerelease_suffix}" >> "$GITHUB_OUTPUT"
           echo "tag_name=${tag_name}" >> "$GITHUB_OUTPUT"
           echo "is_prerelease=${is_prerelease}" >> "$GITHUB_OUTPUT"
           echo "version_type=${version_type}" >> "$GITHUB_OUTPUT"
@@ -89,6 +90,7 @@ jobs:
         env:
           VERSION_ROOT: ${{ steps.version.outputs.version_root }}
           BUILD_NUMBER: ${{ steps.version.outputs.build_number }}
+          VERSION_SUFFIX: ${{ steps.version.outputs.prerelease_suffix }}
           VERSION_TYPE: ${{ steps.version.outputs.version_type }}
         run: .\gradlew.bat -g .gradle-user-home --no-daemon :Xenon:shadowJar :Xenon:packageWindowsSingleFileExe
 
@@ -100,7 +102,7 @@ jobs:
           $version = "${{ steps.version.outputs.version }}"
           New-Item -ItemType Directory -Force release | Out-Null
           Copy-Item "Xenon/build/dist/Xenon.exe" "release/Xenon-$version.exe"
-          Copy-Item "Xenon/build/libs/Xenon-$baseVersion.jar" "release/Xenon-$version.jar"
+          Copy-Item "Xenon/build/libs/Xenon-$version.jar" "release/Xenon-$version.jar"
           $exeSha = (Get-FileHash "release/Xenon-$version.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
           $jarSha = (Get-FileHash "release/Xenon-$version.jar" -Algorithm SHA256).Hash.ToLowerInvariant()
           $releaseLines = @(
@@ -124,6 +126,30 @@ jobs:
             "| Xenon-$version.jar | ``$jarSha`` |"
           )
           $releaseLines | Set-Content -Path release/RELEASE_NOTE.md -Encoding UTF8
+
+      - name: Verify embedded launcher version
+        shell: pwsh
+        env:
+          EXPECTED_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $jar = "release/Xenon-$env:EXPECTED_VERSION.jar"
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($jar)
+          try {
+            $entry = $zip.Entries | Where-Object { $_.FullName -eq 'assets/xenon.properties' }
+            if (-not $entry) { throw "assets/xenon.properties is missing from $jar" }
+            $reader = New-Object System.IO.StreamReader($entry.Open())
+            try { $content = $reader.ReadToEnd() } finally { $reader.Close() }
+            if ($content -notmatch '(?m)^xenon\.version=(.+)$') {
+              throw "xenon.version is missing from $jar"
+            }
+            $actual = $Matches[1].Trim()
+            if ($actual -ne $env:EXPECTED_VERSION) {
+              throw "Embedded launcher version '$actual' does not match release version '$env:EXPECTED_VERSION'"
+            }
+          } finally {
+            $zip.Dispose()
+          }
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@v6

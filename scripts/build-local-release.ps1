@@ -17,10 +17,11 @@
 #
 # Usage:
 #   pwsh -NoProfile -File scripts/build-local-release.ps1 -Version 2.1.0
+#   pwsh -NoProfile -File scripts/build-local-release.ps1 -Version 3.0.0-beta.1
 #   pwsh -NoProfile -File scripts/build-local-release.ps1 -Version 2.1.0 -SkipExe
 #   pwsh -NoProfile -File scripts/build-local-release.ps1 -Version 2.1.0 -Destination D:\dist\Xenon
 #
-# The version may be omitted when HEAD is exactly on a release tag (vX.Y.Z).
+# The version may be omitted when HEAD is exactly on a release tag (vX.Y.Z or vX.Y.Z-pre).
 
 [CmdletBinding()]
 param(
@@ -58,8 +59,8 @@ function Resolve-Version {
     if ($text.StartsWith('v')) {
         $text = $text.Substring(1)
     }
-    if ($text -notmatch '^(\d+)\.(\d+)\.(\d+)$') {
-        throw "Invalid version '$text'; expected x.y.z"
+    if ($text -notmatch '^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?$') {
+        throw "Invalid version '$text'; expected x.y.z or x.y.z-pre"
     }
     return $text
 }
@@ -98,8 +99,11 @@ function Write-Sha256 {
 }
 
 $Version = Resolve-Version -Requested $Version
-$versionRoot = ($Version -split '\.')[0] + '.' + ($Version -split '\.')[1]
-$buildNumber = ($Version -split '\.')[2]
+$coreVersion = ($Version -split '-', 2)[0]
+$prereleaseSuffix = if ($Version.Contains('-')) { '-' + (($Version -split '-', 2)[1]) } else { '' }
+$versionRoot = ($coreVersion -split '\.')[0] + '.' + ($coreVersion -split '\.')[1]
+$buildNumber = ($coreVersion -split '\.')[2]
+$versionType = if ($prereleaseSuffix) { 'beta' } else { 'stable' }
 
 if ($Destination.Trim().Length -eq 0) {
     $Destination = Join-Path (Split-Path -Parent $repo) '构建\Xenon'
@@ -121,7 +125,8 @@ if (-not $SkipExe) {
 Write-Host "Building Xenon $Version from $repo" -ForegroundColor Cyan
 $env:VERSION_ROOT = $versionRoot
 $env:BUILD_NUMBER = $buildNumber
-$env:VERSION_TYPE = 'stable'
+$env:VERSION_SUFFIX = $prereleaseSuffix
+$env:VERSION_TYPE = $versionType
 
 Push-Location $repo
 try {
